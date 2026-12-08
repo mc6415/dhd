@@ -5,14 +5,78 @@
 A keyboard-first file manager for Wayland, written in Rust with iced. Named after the Stargate
 Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best effort.
 
-- Every action has a key, and every key can be rebound. Vim-style keys by default, a
+<p align="center">
+  <img src="assets/screenshots/hero.png" alt="DHD showing a project's source folder: places, bookmarks and drives on the left, three tabs, two files marked, and a syntax-highlighted preview of the Rust file under the cursor">
+</p>
+
+- **Every action has a key, and every key can be rebound.** Vim-style keys by default, a
   conventional set (arrows, Ctrl+C/V, F2) one config line away.
-- Themes are small CSS files: a few colours to begin with, rules for any part of the window
+- **Themes are small CSS files**: a few colours to begin with, rules for any part of the window
   when you want more. Thirteen come built in, and by default DHD follows your desktop's colours
   (Matugen and the like) with no setup.
-- Lua plugins add commands and previewers.
-- Fuzzy file finding, frecency jumping, a command palette, tabs, split panes, Miller columns.
-- It can stand in for the system's Open and Save dialogs.
+- **Lua plugins** add commands, previewers, places in the sidebar and items in the menus.
+- **Finding things**: fuzzy file finding, search inside files, frecency jumping, a filter on
+  names, a command palette.
+- **Room to work**: tabs, split panes, Miller columns, previews of text, code, pictures, PDFs,
+  video and archives.
+- **Part of the desktop**: drives and servers, the trash, drag and drop, a clipboard shared with
+  other programs. It can stand in for the system's Open and Save dialogs.
+
+## A look round
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="assets/screenshots/find.png" alt="A list over the window with 'dial' typed and two matching files, the matched letters lit">
+      <p><b>Find a file</b> under the folder you are in by typing bits of its name (<kbd>f</kbd>).</p>
+    </td>
+    <td width="50%">
+      <img src="assets/screenshots/palette.png" alt="The command palette with 'tab' typed: New tab, Close tab, Next tab and more, each with its keys on the right">
+      <p><b>The command palette</b> lists everything DHD can do, with the keys for it (<kbd>:</kbd>).</p>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <img src="assets/screenshots/keys.png" alt="A panel at the foot of the window listing the keys that can follow g, each with what it does">
+      <p><b>Keys that explain themselves</b>: press the first of two and DHD shows what can follow.</p>
+    </td>
+    <td>
+      <img src="assets/screenshots/picture.png" alt="A Pictures folder with an SVG under the cursor and the drawing shown in the preview pane">
+      <p><b>Previews</b> of pictures and drawings, code, PDFs, video and what is inside an archive.</p>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <img src="assets/screenshots/split.png" alt="Two file lists side by side, Downloads and a source folder, with a preview of a Markdown file">
+      <p><b>Two lists side by side</b> (<kbd>w</kbd>), to copy, move or drag between.</p>
+    </td>
+    <td>
+      <img src="assets/screenshots/miller.png" alt="The parent folder in a column of its own beside the file list">
+      <p><b>Miller columns</b>: the folder you came from stays in view beside the one you are in.</p>
+    </td>
+  </tr>
+</table>
+
+### In other colours
+
+<table>
+  <tr>
+    <td width="33%"><img src="assets/screenshots/theme-catppuccin-mocha.png" alt="DHD in the Catppuccin Mocha theme"><p align="center">catppuccin-mocha</p></td>
+    <td width="33%"><img src="assets/screenshots/theme-tokyo-night.png" alt="DHD in the Tokyo Night theme"><p align="center">tokyo-night</p></td>
+    <td width="33%"><img src="assets/screenshots/theme-gruvbox-dark.png" alt="DHD in the Gruvbox dark theme"><p align="center">gruvbox-dark</p></td>
+  </tr>
+  <tr>
+    <td><img src="assets/screenshots/theme-nord.png" alt="DHD in the Nord theme"><p align="center">nord</p></td>
+    <td><img src="assets/screenshots/theme-catppuccin-latte.png" alt="DHD in the Catppuccin Latte theme"><p align="center">catppuccin-latte</p></td>
+    <td><img src="assets/screenshots/theme-solarized-light.png" alt="DHD in the Solarized light theme"><p align="center">solarized-light</p></td>
+  </tr>
+</table>
+
+Six of the thirteen; the first picture on this page is `dhd-dark`. `T` chooses among them with
+a live preview, and [a theme of your own](#themes) is a few lines of CSS.
+
+The pictures are drawn by the test suite from the same code that draws the window, of a
+pretend home folder. `dist/screenshots.sh` draws them again.
 
 `BRIEF.md` is the plan, `DECISIONS.md` the choices made while building it.
 

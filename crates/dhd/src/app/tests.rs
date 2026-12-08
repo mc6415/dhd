@@ -25,6 +25,9 @@ pub(super) static EJECTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::ne
 pub(super) static STUCK: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 thread_local! {
+    /// A folder standing in for the home folder, where a test wants one.
+    pub(super) static HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
     /// Text the app put on the clipboard.
     pub(super) static COPIED: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -1434,6 +1437,12 @@ fn each_folder_on_the_command_line_gets_a_tab() {
 
 /// Renders the window as it stands into `target/screenshots/<name>-….png`.
 fn shoot(h: &Harness, name: &str) {
+    shoot_sized(h, name, INITIAL_WINDOW);
+}
+
+/// As [`shoot`], of a window of another size. The app is told the size
+/// with `Message::Resized`; this is only how much of it is drawn.
+fn shoot_sized(h: &Harness, name: &str, size: (f32, f32)) {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
     fs::create_dir_all(&directory).unwrap();
     // An existing image would be compared against instead of replaced.
@@ -1446,7 +1455,7 @@ fn shoot(h: &Harness, name: &str) {
 
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
-        iced::Size::new(INITIAL_WINDOW.0, INITIAL_WINDOW.1),
+        iced::Size::new(size.0, size.1),
         h.app.view(),
     );
     let snapshot = ui.snapshot(&h.app.theme()).unwrap();
@@ -6571,4 +6580,318 @@ fn drives_and_servers_in_the_sidebar_have_menus() {
     pick_from_menu(&mut h, "Disconnect");
     assert!(EJECTED.lock().unwrap().contains(&root.join("alpha")));
     assert_eq!(h.app.status.text, "Disconnected from me@build (sftp)");
+}
+
+/// The size of the window in the README's pictures.
+const README_WINDOW: (f32, f32) = (1280.0, 780.0);
+
+const README_CODE: &str = r#"//! Dialling: seven glyphs, then the gate.
+
+use crate::address::Address;
+use crate::chevron::Chevron;
+use crate::ring::Ring;
+
+/// How long a chevron takes to lock.
+const LOCK: Duration = Duration::from_millis(900);
+
+pub struct Dial {
+    ring: Ring,
+    locked: Vec<Chevron>,
+}
+
+impl Dial {
+    pub fn new(ring: Ring) -> Self {
+        let locked = Vec::with_capacity(7);
+        Self { ring, locked }
+    }
+
+    /// Spins to each glyph in turn.
+    pub fn dial(
+        &mut self,
+        to: &Address,
+    ) -> Result<Wormhole> {
+        for glyph in to.glyphs() {
+            self.ring.spin_to(glyph)?;
+            thread::sleep(LOCK);
+            let chevron = Chevron::lock(glyph);
+            self.locked.push(chevron);
+        }
+        match self.locked.len() {
+            7 => Ok(Wormhole::open(to)),
+            n => Err(Error::Incomplete(n)),
+        }
+    }
+}
+"#;
+
+/// A home folder with a project in it, for the pictures in the README, so
+/// that none of them shows a test's `alpha` and `beta` or a path under
+/// `/tmp`. The window is in the project's `src`.
+fn readme_scene(mode: &str) -> Harness {
+    use dhd_core::devices::Volume;
+
+    let mut h = Harness::new();
+    let home = h.root.join("home");
+    HOME.with_borrow_mut(|at| *at = Some(home.clone()));
+    for folder in [
+        "Desktop",
+        "Documents/letters",
+        "Downloads/fonts",
+        "Music",
+        "Pictures/screenshots",
+        "Pictures/wallpapers",
+        "Videos",
+        "Projects/dhd",
+        "Projects/dotfiles",
+        "Projects/dialer/assets",
+        "Projects/dialer/docs",
+        "Projects/dialer/tests",
+        "Projects/dialer/src/gate",
+        "Projects/dialer/src/glyphs",
+        "Projects/dialer/src/net",
+    ] {
+        fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    // Files of a size, with nothing in them worth previewing.
+    for (path, bytes) in [
+        ("Projects/dialer/Cargo.lock", 18_412),
+        ("Projects/dialer/Cargo.toml", 642),
+        ("Projects/dialer/LICENSE", 35_149),
+        ("Projects/dialer/README.md", 4_207),
+        ("Projects/dialer/assets/ring.svg", 9_120),
+        ("Projects/dialer/docs/addresses.md", 2_950),
+        ("Projects/dialer/tests/dialling.rs", 3_304),
+        ("Projects/dialer/src/address.rs", 2_318),
+        ("Projects/dialer/src/chevron.rs", 1_764),
+        ("Projects/dialer/src/config.rs", 3_087),
+        ("Projects/dialer/src/error.rs", 911),
+        ("Projects/dialer/src/lib.rs", 486),
+        ("Projects/dialer/src/main.rs", 1_203),
+        ("Projects/dialer/src/ring.rs", 5_672),
+        ("Projects/dialer/src/wormhole.rs", 4_409),
+        ("Projects/dialer/src/gate/mod.rs", 2_200),
+        ("Projects/dialer/src/glyphs/table.rs", 7_015),
+        ("Projects/dialer/src/net/mod.rs", 1_480),
+        ("Downloads/archlinux-2026.12.01.iso", 1_342_177_280),
+        ("Downloads/dialer-0.3.0.tar.gz", 2_462_310),
+        ("Downloads/holiday-photos.zip", 418_204_672),
+        ("Downloads/invoice-november.pdf", 184_320),
+        ("Downloads/fonts/Inter.zip", 6_100_000),
+        ("Documents/letters/landlord.odt", 21_000),
+        ("Pictures/screenshots/desktop.png", 912_000),
+    ] {
+        fs::File::create(home.join(path))
+            .unwrap()
+            .set_len(bytes)
+            .unwrap();
+    }
+    fs::write(home.join("Projects/dialer/src/dial.rs"), README_CODE).unwrap();
+    fs::write(
+        home.join("Downloads/meeting-notes.md"),
+        "# Release 0.3\n\n\
+         - Dialling works end to end; the ring no\n  longer overshoots the seventh glyph.\n\
+         - Addresses are checked before the first\n  chevron locks, not after the last.\n\
+         - Still to do: the iris, and a test for\n  an address that is one glyph short.\n\n\
+         ## Next\n\n\
+         Tag on Friday if the tests stay green.\n",
+    )
+    .unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/dhd.svg"),
+        home.join("Pictures/dhd.svg"),
+    )
+    .unwrap();
+    // Pictures drawn here: ripples, bands and a haze.
+    let (wide, high) = (640u32, 400u32);
+    let shade = |value: f32| (value.clamp(0.0, 1.0) * 255.0) as u8;
+    image::RgbaImage::from_fn(wide, high, |x, y| {
+        let (dx, dy) = (
+            x as f32 / wide as f32 - 0.5,
+            (y as f32 / high as f32 - 0.5) * 0.625,
+        );
+        let far = (dx * dx + dy * dy).sqrt();
+        let ripple = (far * 90.0).sin() * 0.5 + 0.5;
+        let glow = (1.0 - far * 3.2).max(0.0);
+        let inside = if far < 0.29 { 1.0 } else { 0.0 };
+        image::Rgba([
+            shade(0.04 + inside * (glow * 0.5 + ripple * 0.12)),
+            shade(0.07 + inside * (0.25 + glow * 0.55 + ripple * 0.2)),
+            shade(0.12 + inside * (0.5 + glow * 0.45 + ripple * 0.25)),
+            255,
+        ])
+    })
+    .save(home.join("Pictures/event-horizon.png"))
+    .unwrap();
+    image::RgbaImage::from_fn(wide, high, |x, y| {
+        let (across, down) = (x as f32 / wide as f32, y as f32 / high as f32);
+        let ridge = ((across * 9.0 + (down * 6.0).sin()).sin() * 0.5 + 0.5) * down;
+        image::Rgba([
+            shade(0.95 - down * 0.25 + ridge * 0.1),
+            shade(0.62 - down * 0.3 + ridge * 0.22),
+            shade(0.38 - down * 0.25 + ridge * 0.1),
+            255,
+        ])
+    })
+    .save(home.join("Pictures/dunes.png"))
+    .unwrap();
+    image::RgbaImage::from_fn(wide, high, |x, y| {
+        let (across, down) = (x as f32 / wide as f32, y as f32 / high as f32);
+        let haze = ((across * 7.0).sin() * (down * 5.0).cos() + (across * 3.0 + down * 4.0).sin())
+            * 0.25
+            + 0.5;
+        image::Rgba([
+            shade(0.18 + haze * 0.55),
+            shade(0.08 + haze * 0.2),
+            shade(0.3 + haze * 0.5),
+            255,
+        ])
+    })
+    .save(home.join("Pictures/nebula.png"))
+    .unwrap();
+
+    // Not everything made in the same minute: an age from each name.
+    fn age(folder: &Path) {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                age(&path);
+            }
+            let sum: u64 = entry
+                .file_name()
+                .as_encoded_bytes()
+                .iter()
+                .map(|byte| u64::from(*byte))
+                .sum();
+            let minutes = sum * 7919 % (60 * 24 * 75);
+            let when = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+            fs::File::open(&path).unwrap().set_modified(when).unwrap();
+        }
+    }
+    age(&home);
+
+    let place = |name: &str, path: &Path| {
+        format!(
+            "  {{ name = \"{name}\", path = \"{}\" }},\n",
+            path.display()
+        )
+    };
+    let mut places = place("Home", &home);
+    for name in [
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Music",
+        "Pictures",
+        "Videos",
+    ] {
+        places += &place(name, &home.join(name));
+    }
+    places += &place("Root", Path::new("/"));
+    places += &place("Trash", &h.app.bin.home());
+    h.write_config(&format!(
+        "[layout]\nmode = \"{mode}\"\npreview_width = 420\n\n[sidebar]\nplaces = [\n{places}]\n"
+    ));
+
+    for bookmarked in ["Projects/dialer", "Pictures/wallpapers"] {
+        h.send(Message::GoTo(home.join(bookmarked)));
+        h.keys("b");
+    }
+    let volume = |name: &str, mount_point: Option<PathBuf>, size| Volume {
+        device: home.join("dev").join(name),
+        drive: home.join("dev").join(name),
+        name: name.to_string(),
+        mount_point,
+        removable: true,
+        size,
+        filesystem: "exfat".to_string(),
+    };
+    let drives = vec![
+        volume("Backup", Some(h.root.join("alpha")), 1_000_204_886_016),
+        volume("SD card", None, 63_864_569_856),
+    ];
+    h.send(Message::Devices(Ok(drives)));
+    h.send(Message::Resized(iced::Size::new(
+        README_WINDOW.0,
+        README_WINDOW.1,
+    )));
+    h.send(Message::GoTo(home.join("Projects/dialer/src")));
+    h.app.status = Status::default();
+    h.cursor_to("dial.rs");
+    h
+}
+
+/// The pictures in the README. Run `dist/screenshots.sh`, which runs this
+/// and puts them where the README looks for them.
+#[test]
+#[ignore = "writes images for a person to look at"]
+fn renders_screenshots_for_the_readme() {
+    let shoot = |h: &Harness, name: &str| shoot_sized(h, &format!("readme-{name}"), README_WINDOW);
+    let home = |h: &Harness| h.root.join("home");
+
+    // Tabs, marks, a preview of code.
+    let mut h = readme_scene("single");
+    for folder in ["Downloads", "Pictures"] {
+        h.send(Message::Run(Action::NewTab));
+        h.send(Message::GoTo(home(&h).join(folder)));
+    }
+    h.send(Message::Run(Action::NextTab));
+    for marked in ["chevron.rs", "ring.rs"] {
+        h.cursor_to(marked);
+        h.keys("space");
+    }
+    h.cursor_to("dial.rs");
+    shoot(&h, "hero");
+
+    // The keys that can follow one already pressed.
+    h.keys("g");
+    shoot(&h, "keys");
+    h.keys("esc");
+
+    // Finding a file, and the palette of everything there is to do.
+    h.send(Message::GoTo(home(&h).join("Projects/dialer")));
+    h.keys("f");
+    h.send(Message::PickerInput("dial".into()));
+    shoot(&h, "find");
+    h.keys("esc :");
+    h.send(Message::PickerInput("tab".into()));
+    shoot(&h, "palette");
+    h.keys("esc");
+
+    // Two lists side by side.
+    let mut h = readme_scene("single");
+    h.keys("w");
+    h.send(Message::GoTo(home(&h).join("Downloads")));
+    h.cursor_to("meeting-notes.md");
+    shoot(&h, "split");
+
+    // A picture.
+    let mut h = readme_scene("single");
+    h.send(Message::GoTo(home(&h).join("Pictures")));
+    h.cursor_to("dhd.svg");
+    shoot(&h, "picture");
+
+    // The parent folder in a column of its own.
+    let h = readme_scene("miller");
+    shoot(&h, "miller");
+
+    // Some of the themes.
+    for theme in [
+        "catppuccin-latte",
+        "catppuccin-mocha",
+        "gruvbox-dark",
+        "nord",
+        "solarized-light",
+        "tokyo-night",
+    ] {
+        let mut h = readme_scene("single");
+        h.keys("T");
+        h.send(Message::PickerInput(theme.to_string()));
+        h.send(Message::PickerSubmit);
+        h.app.status = Status::default();
+        h.cursor_to("chevron.rs");
+        h.keys("space");
+        h.cursor_to("dial.rs");
+        shoot(&h, &format!("theme-{theme}"));
+    }
+    HOME.with_borrow_mut(|at| *at = None);
 }

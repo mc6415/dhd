@@ -842,3 +842,17 @@ of it; nine findings, all mended, listed in `MORNING.md` under "A second pair of
   `Keys.md` and is listed in `config.example.toml`; every part and state of the theme engine is
   in `Theme-reference.md`; every key of the example config is in `Configuration.md`; and no
   page links to one that is not there.
+
+## Pictures in the README (2026-12-08) **(Claude)**
+
+- The README's pictures are drawn by an ignored test, `renders_screenshots_for_the_readme`,
+  with the software renderer and no window, and `dist/screenshots.sh` rounds their corners
+  and puts them in `assets/screenshots/`. They are the same view code as the real window, so
+  they stay true as it changes, and anyone can draw them again. They are not photographs of
+  a running window: a shadow, the desktop behind and a pointer are not in them.
+- They show a pretend home folder with a small project in it, built under the temporary
+  folder. So that the path bar says "Home / Projects / …", every lookup of the home folder in
+  the `dhd` crate now goes through one function, `app::home_dir()`, which a test can point
+  elsewhere. Outside tests it is `dirs::home_dir()` as before.
+- No picture of the properties dialog: it names the file's owner, which would be the account
+  that drew it.

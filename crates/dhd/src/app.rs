@@ -2324,7 +2324,7 @@ impl App {
     }
 
     fn place_items(&self) -> Vec<picker::Item> {
-        let home = dirs::home_dir();
+        let home = home_dir();
         let mut items: Vec<picker::Item> = self
             .places
             .iter()
@@ -4136,7 +4136,7 @@ impl App {
     pub(crate) fn key_hints(&self) -> Vec<(String, String)> {
         // Waiting for a letter: the letters there are, and whose they are.
         if let Some(Prompt::Letter { .. }) = &self.prompt {
-            let home = dirs::home_dir();
+            let home = home_dir();
             return self
                 .letters
                 .iter()
@@ -4195,7 +4195,7 @@ impl App {
                 else {
                     return Task::none();
                 };
-                let completion = goto::complete(input, &cwd, dirs::home_dir().as_deref());
+                let completion = goto::complete(input, &cwd, home_dir().as_deref());
                 *input = completion.text;
                 self.status = match completion.candidates.as_slice() {
                     [] => Status::error("No folder there starts like that"),
@@ -4578,7 +4578,7 @@ impl App {
     /// Opens the folder jumper: every folder visited before, most frecent
     /// first, other than the current one.
     fn open_jump(&mut self) -> Task<Message> {
-        let home = dirs::home_dir();
+        let home = home_dir();
         let cwd = &self.browser().cwd;
         let items = self
             .frecency
@@ -4798,7 +4798,7 @@ impl App {
                 };
                 operation::focus(PROMPT_ID)
             }
-            Action::GoHome => match dirs::home_dir() {
+            Action::GoHome => match home_dir() {
                 Some(home) => self.list(home, Focus::Top, History::Push),
                 None => Task::none(),
             },
@@ -5358,7 +5358,7 @@ impl App {
             Some(Prompt::ConfirmOverwrite { path }) => self.choose(vec![path]),
             Some(Prompt::ExtractTo { archives, input }) => {
                 let cwd = self.browser().cwd.clone();
-                let folder = goto::resolve(&input, &cwd, dirs::home_dir().as_deref());
+                let folder = goto::resolve(&input, &cwd, home_dir().as_deref());
                 let complaint = if input.trim().is_empty() {
                     Some("Type the folder to extract to".to_string())
                 } else if folder.exists() && !folder.is_dir() {
@@ -5377,7 +5377,7 @@ impl App {
             }
             Some(Prompt::GoTo { input }) => {
                 let cwd = self.browser().cwd.clone();
-                let path = goto::resolve(&input, &cwd, dirs::home_dir().as_deref());
+                let path = goto::resolve(&input, &cwd, home_dir().as_deref());
                 if path.is_dir() {
                     self.list(path, Focus::Top, History::Push)
                 } else if let (true, Some(parent)) = (path.exists(), path.parent()) {
@@ -6416,7 +6416,7 @@ fn config_places(sidebar: &dhd_config::Sidebar) -> Vec<Place> {
     let Some(places) = &sidebar.places else {
         return dhd_core::default_places();
     };
-    let home = dirs::home_dir();
+    let home = home_dir();
     places
         .iter()
         .map(|place| {
@@ -6643,6 +6643,20 @@ pub(crate) fn name_fits(typed: &str, name: &str) -> bool {
     } else {
         dhd_core::glob::matches(&format!("*{typed}*"), name)
     }
+}
+
+/// The home folder. Asked for here and nowhere else, so that a test can
+/// stand a folder of its own in for it.
+#[cfg(not(test))]
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    dirs::home_dir()
+}
+
+#[cfg(test)]
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    tests::HOME
+        .with_borrow(Clone::clone)
+        .or_else(dirs::home_dir)
 }
 
 /// Whether the files a clipboard holds are these: every one of these is

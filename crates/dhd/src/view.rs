@@ -423,7 +423,7 @@ impl App {
         use dhd_core::run::Kind;
 
         let name = crate::app::bookmark_name(path);
-        let place = format::tilde(path, dirs::home_dir().as_deref());
+        let place = format::tilde(path, crate::app::home_dir().as_deref());
         let (heading, about, detail) = match (&runnable.kind, runnable.allowed) {
             (Kind::Launcher { name, exec, .. }, _) => (
                 format!("Start {name}?"),
@@ -707,7 +707,7 @@ impl App {
         let title = self.part(&[dialog[0], ("title", &[])]);
         let note = self.part(&[dialog[0], ("note", &[])]);
         let problem = self.part(&[dialog[0], ("note", &["problem"])]);
-        let home = dirs::home_dir();
+        let home = crate::app::home_dir();
         let place = |path: &std::path::Path| format::tilde(path, home.as_deref());
 
         let heading = match props.paths.as_slice() {
@@ -1492,7 +1492,7 @@ impl App {
     fn breadcrumbs(&self) -> Element<'_, Message> {
         let style = &self.style;
         let cwd = &self.browser().cwd;
-        let home = dirs::home_dir();
+        let home = crate::app::home_dir();
 
         let trash = self.trash_home();
         let mut steps: Vec<(String, std::path::PathBuf)> = Vec::new();
@@ -1773,7 +1773,7 @@ impl App {
             let was_in = binned.from.parent().unwrap_or(&binned.from);
             facts.push(format!(
                 "was in {}",
-                format::tilde(was_in, dirs::home_dir().as_deref())
+                format::tilde(was_in, crate::app::home_dir().as_deref())
             ));
             if binned.when.is_some() {
                 facts.push(format!("trashed {}", format::date(binned.when)));
@@ -2203,7 +2203,7 @@ impl App {
 
         let mut list = Column::new().width(Length::Fill).height(Length::Fill);
         if titled {
-            let home = dirs::home_dir();
+            let home = crate::app::home_dir();
             let look = self.part(&[files[0], ("title", when(focused, &["focused"]))]);
             list = list.push(
                 container(self.words(&look, format::tilde(&browser.cwd, home.as_deref())))
