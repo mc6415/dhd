@@ -487,7 +487,7 @@ kept as they were.
     both now find a system install as well as a per-user one.
   - `options=(!lto)`: the built-in Lua is C linked by rustc.
   - Built with `makepkg` to check it; never installed.
-  - `license` is a placeholder (`LicenseRef-unlicensed`): no licence has been chosen.
+  - `license` was a placeholder until a licence was chosen (see "The licence").
 - **New file and new folder take paths** (choice 14). **(user)**: keep both keys, and let
   `test/test.txt` make the folder and the file. **(Claude)**: a name ending in `/` is a folder on
   either key; `..`, a leading `/` and empty names are refused; a path that fails part-way
@@ -532,7 +532,13 @@ kept as they were.
   light in `docs/icons.png`. `cp docs/icons/folder.svg dist/dhd.svg` switches.
 - Plain gradients only, no filters, so Qt's and GTK's SVG renderers both draw it.
 
-## Not done, waiting on the user
+## The licence (2026-12-08)
 
-- **A commit of the review's changes**, and any push: neither was asked for.
-- **A licence**: the PKGBUILD carries a placeholder.
+- **GPL-3.0-or-later**, chosen by the user on Claude's recommendation: DHD is an application,
+  not a library, so copyleft costs users and distributions nothing and keeps changed versions
+  open; it is what Dolphin, Nautilus and Thunar use; and every dependency (MIT, Apache-2.0,
+  two MPL-2.0 crates) is compatible with it. The alternative weighed was MIT OR Apache-2.0.
+  `LICENSE`, the Cargo manifests, the PKGBUILD and the README carry it.
+- Everything in the repository is under it, the example plugins, built-in themes and example
+  config included. Putting those under MIT, so nobody wonders about a theme they copied, was
+  suggested and not decided.

@@ -50,8 +50,7 @@ cd dist && makepkg -si                 # builds, runs the tests, installs with p
 ```
 
 `dist/PKGBUILD` builds from the checkout it sits in; its first lines say how to point it at a
-published release instead, for a package repository or a distribution of your own. It names no
-licence yet: choose one before giving the package to anyone.
+published release instead, for a package repository or a distribution of your own.
 
 ## Keys
 
@@ -211,3 +210,13 @@ dhd --pick file|files|folder|folders|save [--title …] [--filter "Images:*.png,
 
 prints what was chosen, one path a line, and exits with 1 when nothing was. `dhd-portal` wraps
 this as an xdg-desktop-portal file chooser; `dist/portal.sh enable` switches it on.
+
+## Licence
+
+Copyright (C) 2026 Michael Coombes
+
+DHD is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. It is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. The full text is in `LICENSE`.

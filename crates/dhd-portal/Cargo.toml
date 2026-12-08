@@ -2,6 +2,7 @@
 name = "dhd-portal"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Open and Save dialogs for other programs, shown by DHD (xdg-desktop-portal backend)"
 
 [dependencies]

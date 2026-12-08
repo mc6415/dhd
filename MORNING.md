@@ -409,7 +409,7 @@ Specifically unproven: which terminal `g s` finds on your machine; redo of somet
 from the real trash; `--icons` with a real icon theme.
 
 **Not done:** the review's changes are not committed (one commit exists, `81db92c`, from before
-them), and nothing is pushed. The PKGBUILD names no licence; choose one before sharing a
-package.
+them), and nothing is pushed. (Since then: both commits are made and pushed, and DHD is
+GPL-3.0-or-later.)
 
 - Later on 2026-12-08: the review, and everything it changed.

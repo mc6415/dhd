@@ -19,10 +19,7 @@ pkgrel=1
 pkgdesc="Keyboard-first file manager for Wayland, with Lua plugins and CSS themes"
 arch=('x86_64' 'aarch64')
 url="https://example.org/dhd"
-# No licence has been chosen for DHD yet. Name one here (an SPDX
-# identifier, such as 'MIT' or 'GPL-3.0-or-later') before giving the
-# package to anyone.
-license=('LicenseRef-unlicensed')
+license=('GPL-3.0-or-later')
 depends=('gcc-libs' 'glibc' 'wayland' 'libxkbcommon' 'libarchive' 'util-linux')
 makedepends=('cargo')
 optdepends=(
