@@ -116,6 +116,7 @@ impl Desktop {
                 "places",
             ),
             Icon::Drive => (&["drive-harddisk", "drive-removable-media"], "devices"),
+            Icon::Trash => (&["user-trash"], "places"),
             _ => return None,
         };
         self.get(names, size, context)
@@ -142,6 +143,7 @@ pub enum Icon {
     Videos,
     Drive,
     Network,
+    Trash,
     Eject,
     Back,
     Forward,
@@ -151,7 +153,7 @@ pub enum Icon {
     Close,
 }
 
-const ALL: [Icon; 25] = [
+const ALL: [Icon; 26] = [
     Icon::Folder,
     Icon::File,
     Icon::Image,
@@ -170,6 +172,7 @@ const ALL: [Icon; 25] = [
     Icon::Videos,
     Icon::Drive,
     Icon::Network,
+    Icon::Trash,
     Icon::Eject,
     Icon::Back,
     Icon::Forward,
@@ -219,6 +222,7 @@ impl Icon {
             Icon::Videos => "videos",
             Icon::Drive => "drive",
             Icon::Network => "network",
+            Icon::Trash => "trash",
             Icon::Eject => "eject",
             Icon::Back => "back",
             Icon::Forward => "forward",
@@ -323,6 +327,9 @@ impl Icon {
             Icon::Network => {
                 r#"<circle cx="8" cy="8" r="6.200"/><path d="M1.800 8h12.400M8 1.800C5.800 4 5.800 12 8 14.200M8 1.800c2.200 2.200 2.200 10.200 0 12.400"/>"#
             }
+            Icon::Trash => {
+                r#"<path d="M2.700 4.300h10.600M6.200 4.300V2.700h3.600v1.600M4 4.300l.6 8.300c0 .6.500 1 1 1h4.800c.6 0 1-.4 1-1l.6-8.300"/><path d="M6.700 6.900v3.900M9.300 6.900v3.900"/>"#
+            }
             Icon::Eject => {
                 r#"<path d="M8 3.300 12.800 9.400H3.200z"/><path d="M3.300 12.600h9.400"/>"#
             }
@@ -378,6 +385,7 @@ impl Icon {
             "pictures" => Icon::Pictures,
             "videos" => Icon::Videos,
             "root" => Icon::Drive,
+            "trash" => Icon::Trash,
             _ => Icon::Folder,
         }
     }

@@ -33,6 +33,15 @@ all_destinations = false
 # is started in the folder being shown. Empty tries $TERMINAL, then
 # xdg-terminal-exec, then the terminals it knows of.
 terminal = ""
+# What opening a program does (a compiled one, an AppImage, a script that is
+# marked as runnable, a .desktop launcher):
+#   "ask"   asks first: y runs it, t runs it in a terminal, n does not
+#   "run"   runs it; one not yet marked as runnable is still asked about
+#   "open"  hands it to the desktop like any other file
+programs = "ask"
+# Files can be dragged out of the window and dropped into it. Turning it off
+# takes hold at the next start.
+drag_and_drop = true
 
 [theme]
 # The theme. Themes are CSS files: see "Themes" in the README, or run
@@ -139,6 +148,7 @@ preset = "vim"
 # Actions: cursor_down cursor_up cursor_top cursor_bottom page_down page_up
 # open open_with open_folder_with parent_dir go_home go_to devices places
 # bookmark set_letter go_to_letter terminal eject connect choose next_filter
+# go_trash restore empty_trash menu
 # back forward toggle_mark mark_all
 # yank cut paste copy_path trash delete undo redo rename new_dir new_file
 # extract extract_to compress

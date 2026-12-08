@@ -22,7 +22,7 @@ use dhd_core::{Control, Entry, ListOptions, Name, Place, SortKey, ops, search};
 use dhd_plugin::{Custom, Effect, Host};
 use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::{Event, Subscription, Task, Theme, event, window};
+use iced::{Event, Point, Subscription, Task, Theme, event, mouse, window};
 
 use crate::Args;
 use crate::browser::{Browser, BrowserId, Focus, History, Listing, Peek, Tab, modified};
@@ -50,6 +50,8 @@ pub enum Message {
         key: Key,
         modifiers: Modifiers,
         captured: bool,
+        /// The key is being held down, and this is it repeating.
+        repeat: bool,
     },
     Resized(iced::Size),
     Watch,
@@ -74,6 +76,25 @@ pub enum Message {
         browser: BrowserId,
         index: usize,
     },
+    /// The window's Wayland display and surface, for drag and drop.
+    #[cfg_attr(test, allow(dead_code))]
+    Native(Option<(usize, usize)>),
+    /// The mouse has moved far enough with the button down, which went
+    /// down at this moment, to be dragging something.
+    DragBegin(std::time::Instant),
+    /// Files were dropped on the window.
+    Dropped(crate::dnd::Event),
+    /// A menu was asked for with the mouse.
+    MenuOpen(MenuOn),
+    /// An item of the menu was chosen.
+    MenuPick(usize),
+    MenuClose,
+    /// An answer, from its dialog, to what becomes of pasted things whose
+    /// names are taken; or that the paste is off.
+    ClashAnswer(Option<ops::Clash>),
+    /// An answer to "run this program?" from its dialog: how to run it, or
+    /// not to.
+    RunAnswer(Option<RunAs>),
     RowOpened {
         browser: BrowserId,
         index: usize,
@@ -301,6 +322,25 @@ pub enum Prompt {
     ConfirmDelete {
         paths: Vec<PathBuf>,
     },
+    /// Asking what to do with pasted things whose names are taken.
+    Clash {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        cut: bool,
+        /// The sources that something of the same name is in the way of.
+        clashing: Vec<PathBuf>,
+    },
+    /// Asking whether to remove things from the trash for good, named by
+    /// where the trash keeps them: some, or with `everything` all of it.
+    ConfirmPurge {
+        paths: Vec<PathBuf>,
+        everything: bool,
+    },
+    /// Asking whether to run the program that was opened, and how.
+    Run {
+        path: PathBuf,
+        runnable: dhd_core::run::Runnable,
+    },
     /// Waiting for a letter: to go to the folder that has it (`jump`), or
     /// to give it to the folder being shown.
     Letter {
@@ -342,12 +382,20 @@ enum Op {
     Copy {
         sources: Vec<PathBuf>,
         dest: PathBuf,
+        /// What to do where a name is taken.
+        clash: ops::Clash,
     },
     Move {
         sources: Vec<PathBuf>,
         dest: PathBuf,
+        clash: ops::Clash,
     },
     Trash(Vec<PathBuf>),
+    /// Puts things in the trash back where they were, named by where the
+    /// trash keeps them.
+    PutBack(Vec<PathBuf>),
+    /// Removes things from the trash for good.
+    Purge(Vec<PathBuf>),
     Delete(Vec<PathBuf>),
     Rename {
         path: PathBuf,
@@ -420,6 +468,29 @@ enum Turn {
 }
 
 impl OpDone {
+    /// Says what became of the things whose names were taken.
+    fn with_clashes(mut self, clash: ops::Clash, replaced: usize, left: usize) -> Self {
+        if replaced > 0 {
+            self.message.push_str(&format!(
+                ", {} replaced and now in the trash",
+                count(replaced, "item")
+            ));
+        }
+        if clash == ops::Clash::Skip && left > 0 {
+            let as_was = if left == 1 { "it was" } else { "they were" };
+            if self.message.starts_with("Nothing to do") {
+                self.message =
+                    format!("{} already there and left as {as_was}", count(left, "item"));
+            } else {
+                self.message.push_str(&format!(
+                    ", {} already there and left as {as_was}",
+                    count(left, "item")
+                ));
+            }
+        }
+        self
+    }
+
     /// Notes how the operation can be taken back, if it did anything.
     fn undoable(mut self, what: &'static str, undo: Option<Undo>) -> Self {
         self.undo = undo
@@ -436,7 +507,8 @@ impl Op {
             Op::Copy { .. } => "Copying",
             Op::Move { .. } => "Moving",
             Op::Trash(_) => "Trashing",
-            Op::Delete(_) => "Deleting",
+            Op::PutBack(_) => "Putting back",
+            Op::Delete(_) | Op::Purge(_) => "Deleting",
             Op::Rename { .. } | Op::BulkRename(_) => "Renaming",
             Op::NewDir { .. } | Op::NewFile { .. } => "Creating",
             Op::Extract(_) | Op::ExtractTo { .. } => "Extracting",
@@ -450,7 +522,11 @@ impl Op {
     fn total(&self) -> usize {
         match self {
             Op::Copy { sources, .. } | Op::Move { sources, .. } => sources.len(),
-            Op::Trash(paths) | Op::Delete(paths) | Op::Extract(paths) => paths.len(),
+            Op::Trash(paths)
+            | Op::Delete(paths)
+            | Op::Extract(paths)
+            | Op::PutBack(paths)
+            | Op::Purge(paths) => paths.len(),
             Op::ExtractTo { archives, .. } => archives.len(),
             Op::BulkRename(plan) => plan
                 .iter()
@@ -549,16 +625,39 @@ impl Op {
             };
 
         match self {
-            Op::Copy { sources, dest } => {
-                let report = ops::copy_into(&sources, &dest, control);
-                let undo = Undo::Discard(report.done.clone());
-                batch("Copied", report, false).undoable("copy", Some(undo))
+            Op::Copy {
+                sources,
+                dest,
+                clash,
+            } => {
+                let report = ops::copy_into_with(&sources, &dest, clash, bin, control);
+                // Only what the copy made: a folder it was merged into
+                // was there before and stays.
+                let undo = Undo::Discard(report.made.clone());
+                let (replaced, left) = (report.replaced.len(), report.skipped.len());
+                batch("Copied", report, false)
+                    .with_clashes(clash, replaced, left)
+                    .undoable("copy", Some(undo))
             }
-            Op::Move { sources, dest } => {
-                let report = ops::move_into(&sources, &dest, control);
+            Op::Move {
+                sources,
+                dest,
+                clash,
+            } => {
+                let report = ops::move_into_with(&sources, &dest, clash, bin, control);
                 let undo = Undo::of_moves(&report);
-                batch("Moved", report, true).undoable("move", undo)
+                let (replaced, left) = (report.replaced.len(), report.skipped.len());
+                batch("Moved", report, true)
+                    .with_clashes(clash, replaced, left)
+                    .undoable("move", undo)
             }
+            Op::PutBack(kept) => {
+                let report = dhd_core::undo::put_back(&kept, bin, control);
+                let undo = Undo::Discard(report.done.clone());
+                batch("Put back", report, false).undoable("putting back", Some(undo))
+            }
+            // Gone for good: there is nothing to take back.
+            Op::Purge(kept) => batch("Deleted", dhd_core::undo::purge(&kept, bin, control), false),
             Op::Trash(paths) => {
                 let report = ops::trash(&paths, bin, control);
                 let undo = Undo::Restore(report.done.clone());
@@ -690,7 +789,25 @@ pub struct App {
     /// Operations in progress, oldest first.
     pub(crate) jobs: Vec<Job>,
     /// Where trashed things go: the desktop's trash.
+    /// The menu that is up, if one is.
+    pub(crate) menu: Option<Menu>,
+    /// Drag and drop, once the window is up and if the compositor has it.
+    dnd: Option<crate::dnd::Dnd>,
+    /// It has been asked for, whether or not it came.
+    dnd_asked: bool,
+    drops: Drops,
+    /// The file list that files being dragged over the window would land
+    /// in, while they are over one.
+    pub(crate) drop_over: Option<BrowserId>,
+    /// The folder the drag out of this window began in, while it lasts.
+    dragging_from: Option<PathBuf>,
+    /// The row the mouse last went down on, and when: what a drag that
+    /// begins then is a drag of.
+    pressed_row: Option<(BrowserId, usize, std::time::Instant)>,
     bin: Arc<dyn Bin>,
+    /// What the trash held when it was last listed, by where each thing is
+    /// kept: where it came from and when.
+    binned: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, dhd_core::undo::Binned>>>,
     /// The operations that can be taken back, the newest last.
     undo_stack: Vec<(&'static str, Undo)>,
     /// What was taken back and can be done again, the newest last.
@@ -778,7 +895,7 @@ pub struct App {
     pub(crate) maximized: bool,
 
     pub(crate) window_width: f32,
-    window_height: f32,
+    pub(crate) window_height: f32,
 }
 
 impl App {
@@ -842,7 +959,8 @@ impl App {
         let sorts_file = args.state_dir.as_ref().map(|dir| dir.join("sorts"));
         let recent_apps_file = args.state_dir.as_ref().map(|dir| dir.join("open-with"));
         let letters_file = args.state_dir.as_ref().map(|dir| dir.join("letters"));
-        let places = places_for(&config.sidebar, &plugins);
+        let bin = the_bin(args.state_dir.as_deref());
+        let places = places_for(&config.sidebar, &plugins, &bin.home());
         let place_groups = groups_for(&plugins);
 
         // One tab for each directory named on the command line.
@@ -924,7 +1042,15 @@ impl App {
             active,
             last_browser_id,
             jobs: Vec::new(),
-            bin: the_bin(args.state_dir.as_deref()),
+            menu: None,
+            dnd: None,
+            dnd_asked: false,
+            drops: Drops::new(),
+            drop_over: None,
+            dragging_from: None,
+            pressed_row: None,
+            bin,
+            binned: Arc::default(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             letters: letters_file
@@ -1031,6 +1157,9 @@ impl App {
         ];
         if !self.jobs.is_empty() {
             subscriptions.push(iced::time::every(PROGRESS_INTERVAL).map(|_| Message::Progress));
+        }
+        if self.config.general.drag_and_drop {
+            subscriptions.push(Subscription::run_with(self.drops.clone(), dropped));
         }
         Subscription::batch(subscriptions)
     }
@@ -1247,10 +1376,18 @@ impl App {
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
+            // Enter held a moment too long on a program must not answer
+            // the question it has just raised.
+            Message::Key { repeat: true, .. }
+                if matches!(self.prompt, Some(Prompt::Run { .. } | Prompt::Clash { .. })) =>
+            {
+                Task::none()
+            }
             Message::Key {
                 key,
                 modifiers,
                 captured,
+                ..
             } => {
                 // The keyboard has taken over from the mouse.
                 self.hover = None;
@@ -1295,7 +1432,9 @@ impl App {
                     browser.viewport_height = None;
                 }
                 // A window that fills the screen has square corners.
-                with_window(window::is_maximized).map(Message::Maximized)
+                let maximized = with_window(window::is_maximized).map(Message::Maximized);
+                // The window is up, so drag and drop can be asked for.
+                Task::batch([maximized, self.want_dnd()])
             }
             Message::Maximized(maximized) => {
                 self.maximized = maximized;
@@ -1372,7 +1511,10 @@ impl App {
                 Frame::Minimize => with_window(|id| window::minimize(id, true)),
                 Frame::Close => self.quit(),
             },
-            Message::Watch => self.watch(),
+            Message::Watch => {
+                let watched = self.watch();
+                Task::batch([watched, self.want_dnd()])
+            }
             // Nothing changes; the update makes the window redraw.
             Message::Progress => Task::none(),
             Message::CloseRequested => self.quit(),
@@ -1458,8 +1600,29 @@ impl App {
                 Task::none()
             }
             Message::RowPressed { browser, index } => {
-                self.press_row(browser, index);
+                if self.press_row(browser, index) {
+                    self.pressed_row = Some((browser, index, std::time::Instant::now()));
+                }
                 Task::none()
+            }
+            Message::Native(handles) => {
+                self.start_dnd(handles);
+                Task::none()
+            }
+            Message::DragBegin(pressed_at) => {
+                self.drag_row(pressed_at);
+                Task::none()
+            }
+            Message::Dropped(crate::dnd::Event::Over { x, own, .. }) => {
+                self.drop_over = self.landing(x as f32, own);
+                Task::none()
+            }
+            Message::Dropped(crate::dnd::Event::Left) => {
+                self.drop_over = None;
+                Task::none()
+            }
+            Message::Dropped(crate::dnd::Event::Dropped { paths, x, y, own }) => {
+                self.drop_in(paths, Point::new(x as f32, y as f32), own)
             }
             Message::RowOpened { browser, index } => {
                 if self.press_row(browser, index) {
@@ -1519,6 +1682,9 @@ impl App {
                 Some(
                     Prompt::ConfirmDelete { .. }
                     | Prompt::ConfirmOverwrite { .. }
+                    | Prompt::ConfirmPurge { .. }
+                    | Prompt::Clash { .. }
+                    | Prompt::Run { .. }
                     | Prompt::Letter { .. }
                     | Prompt::BulkRename(_),
                 )
@@ -1554,6 +1720,26 @@ impl App {
                 None => Task::none(),
             },
             Message::PickerChoose(position) => self.choose_from_picker(position),
+            Message::ClashAnswer(answer) => self.answer_clash(answer),
+            Message::MenuOpen(on) => {
+                let at = POINTER.lock().ok().map(|at| *at);
+                self.open_menu(on, at)
+            }
+            Message::MenuPick(index) => self.pick_menu(index),
+            Message::MenuClose => {
+                self.menu = None;
+                Task::none()
+            }
+            // A button of the "run this?" dialog, or a click outside it,
+            // which is a no.
+            Message::RunAnswer(Some(how)) => self.answer_run(how),
+            Message::RunAnswer(None) => {
+                if let Some(Prompt::Run { .. }) = self.prompt {
+                    self.prompt = None;
+                    self.status = Status::default();
+                }
+                Task::none()
+            }
             Message::PickerClose => self.dismiss_picker(),
             Message::Walked(root, walked) => {
                 self.on_walked(root, &walked);
@@ -2011,6 +2197,627 @@ impl App {
         };
     }
 
+    /// Opens a file: with the desktop's application for it, unless it is a
+    /// program, which is run, after asking unless the config says not to.
+    fn open_file(&mut self, path: PathBuf) -> Task<Message> {
+        use dhd_config::Programs;
+
+        let found = match self.config.general.programs {
+            Programs::Open => None,
+            Programs::Ask | Programs::Run => dhd_core::run::runnable(&path),
+        };
+        match found {
+            None => self.open_with_the_desktop(path),
+            Some(runnable) if self.config.general.programs == Programs::Run && runnable.allowed => {
+                self.start(path, runnable, false)
+            }
+            Some(runnable) => {
+                self.status = Status::default();
+                self.prompt = Some(Prompt::Run { path, runnable });
+                Task::none()
+            }
+        }
+    }
+
+    fn open_with_the_desktop(&mut self, path: PathBuf) -> Task<Message> {
+        let name = bookmark_name(&path);
+        match open_externally(&path) {
+            Ok(()) => {
+                self.status = Status::info(format!("Opened {name}"));
+                let opened = dhd_plugin::Detail::Path(path);
+                self.tell("open", Told::Happened, vec![("opened", opened)])
+            }
+            Err(error) => {
+                self.status = Status::error(format!("Could not open {name}: {error}"));
+                Task::none()
+            }
+        }
+    }
+
+    // --- Drag and drop ---------------------------------------------------
+
+    /// Puts files into the folder in front: copies, or with `cut` moves.
+    /// Where a name is taken, what happens is asked first.
+    fn paste(&mut self, paths: Vec<PathBuf>, cut: bool) -> Task<Message> {
+        let dest = self.browser().cwd.clone();
+        let clashing = ops::clashes(&paths, &dest);
+        let asks = !clashing.is_empty();
+        self.prompt = Some(Prompt::Clash {
+            sources: paths,
+            dest,
+            cut,
+            clashing,
+        });
+        if asks {
+            self.status = Status::default();
+            Task::none()
+        } else {
+            self.answer_clash(Some(ops::Clash::KeepBoth))
+        }
+    }
+
+    /// Asks for drag and drop, the first time it is wanted and not before
+    /// there is a window to ask.
+    fn want_dnd(&mut self) -> Task<Message> {
+        if self.dnd_asked || !self.config.general.drag_and_drop {
+            return Task::none();
+        }
+        self.dnd_asked = true;
+        self.ask_for_dnd()
+    }
+
+    /// Asks the window for what drag and drop needs of it.
+    #[cfg(not(test))]
+    fn ask_for_dnd(&self) -> Task<Message> {
+        with_window(|id| window::run(id, native)).map(Message::Native)
+    }
+
+    /// Tests have no window, and must not reach the desktop.
+    #[cfg(test)]
+    fn ask_for_dnd(&self) -> Task<Message> {
+        Task::none()
+    }
+
+    fn start_dnd(&mut self, handles: Option<(usize, usize)>) {
+        let Some((display, surface)) = handles else {
+            return;
+        };
+        let send = self.drops.send.clone();
+        // SAFETY: these are the live window's own display and surface,
+        // handed over by the window toolkit, and the window lasts as long
+        // as the program does.
+        self.dnd = unsafe {
+            crate::dnd::Dnd::start(display, surface, move |event| {
+                let _ = send.unbounded_send(event);
+            })
+        };
+    }
+
+    /// Makes a drag of the press that began at `pressed_at`, if it began
+    /// on a row: of that row, or of everything marked if it is among them.
+    fn drag_row(&mut self, pressed_at: std::time::Instant) {
+        let Some((browser, index, row_at)) = self.pressed_row.take() else {
+            return;
+        };
+        // The same press, heard of two ways.
+        let apart = pressed_at
+            .max(row_at)
+            .duration_since(pressed_at.min(row_at));
+        if apart > Duration::from_millis(400)
+            || !self.config.general.drag_and_drop
+            || self.prompt.is_some()
+            || self.picker.is_some()
+            || self.menu.is_some()
+        {
+            return;
+        }
+        let Some(pane) = self.tab().panes.iter().find(|pane| pane.id == browser) else {
+            return;
+        };
+        let Some(entry) = pane.entries.get(index) else {
+            return;
+        };
+        let paths = if pane.marked.contains(&entry.path) {
+            pane.targets()
+        } else {
+            vec![entry.path.clone()]
+        };
+        // With the view split there is somewhere in the window to drop
+        // them: the other pane. Not from the trash, which is put back from.
+        let within = self.tab().is_split() && !pane.cwd.starts_with(self.bin.home());
+        self.dragging_from = Some(pane.cwd.clone());
+        self.begin_drag(paths, within);
+    }
+
+    #[cfg(not(test))]
+    fn begin_drag(&self, paths: Vec<PathBuf>, within: bool) {
+        if let Some(dnd) = &self.dnd {
+            dnd.drag(paths, within);
+        }
+    }
+
+    /// Tests have no compositor to drag across: what would be dragged is
+    /// only written down.
+    #[cfg(test)]
+    fn begin_drag(&self, paths: Vec<PathBuf>, within: bool) {
+        let _ = &self.dnd;
+        tests::DRAGGED.with_borrow_mut(|dragged| dragged.push((paths, within)));
+    }
+
+    /// The file list that files dragged to this distance from the window's
+    /// left edge would land in. Off the lists it is the one in front; and
+    /// for a drag that began in this window, never a list showing the
+    /// folder it began in, where a drop would change nothing.
+    fn landing(&self, x: f32, own: bool) -> Option<BrowserId> {
+        let id = self.pane_at(x).unwrap_or(self.browser().id);
+        let pane = self.tab().panes.iter().find(|pane| pane.id == id)?;
+        let back_home = own && self.dragging_from.as_ref() == Some(&pane.cwd);
+        if pane.cwd.starts_with(self.bin.home()) || back_home {
+            return None;
+        }
+        Some(id)
+    }
+
+    /// Takes files dropped on the window, at `at` in it. From somewhere
+    /// else they are copied into the list they were dropped on. Dragged
+    /// from one of this window's panes to another, what to do is asked
+    /// where they were dropped: move or copy.
+    fn drop_in(&mut self, paths: Vec<PathBuf>, at: Point, own: bool) -> Task<Message> {
+        let landing = self.landing(at.x, own);
+        let onto = self.pane_at(at.x).unwrap_or(self.browser().id);
+        let into_trash = self
+            .tab()
+            .panes
+            .iter()
+            .any(|pane| pane.id == onto && pane.cwd.starts_with(self.bin.home()));
+        self.drop_over = None;
+        if own {
+            self.dragging_from = None;
+        }
+        if self.prompt.is_some() || self.picker.is_some() {
+            self.status = Status::info("Answer what is asked first, then drop again");
+            return Task::none();
+        }
+        self.menu = None;
+        let Some(browser) = landing else {
+            if into_trash {
+                self.status =
+                    Status::info("Nothing is dropped into the trash. Use trash on it instead");
+            }
+            return Task::none();
+        };
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| path.symlink_metadata().is_ok())
+            .collect();
+        if paths.is_empty() {
+            return Task::none();
+        }
+        if !own {
+            return self.land(paths, browser, false);
+        }
+        let item = |title: &str, keys: &str, what: MenuDo| MenuItem::Do {
+            title: title.to_string(),
+            keys: keys.to_string(),
+            what,
+        };
+        self.pending.clear();
+        self.menu = Some(Menu {
+            at: Some(at),
+            items: vec![
+                item(
+                    "Move here",
+                    "enter",
+                    MenuDo::Land {
+                        paths: paths.clone(),
+                        browser,
+                        cut: true,
+                    },
+                ),
+                item(
+                    "Copy here",
+                    "",
+                    MenuDo::Land {
+                        paths,
+                        browser,
+                        cut: false,
+                    },
+                ),
+                MenuItem::Line,
+                item("Cancel", "esc", MenuDo::Nothing),
+            ],
+            cursor: 0,
+        });
+        Task::none()
+    }
+
+    /// Puts files into a file list of the tab in front, which then has the
+    /// keyboard: moves them there, or copies them.
+    fn land(&mut self, paths: Vec<PathBuf>, browser: BrowserId, cut: bool) -> Task<Message> {
+        let tab = &mut self.tabs[self.active];
+        let Some(pane) = tab.panes.iter().position(|pane| pane.id == browser) else {
+            return Task::none();
+        };
+        tab.focus = pane;
+        // What has gone elsewhere is no longer marked where it was.
+        for pane in &mut tab.panes {
+            pane.marked.retain(|marked| !paths.contains(marked));
+        }
+        self.paste(paths, cut)
+    }
+
+    // --- Menus -----------------------------------------------------------
+
+    /// Puts up the menu for a row, a folder or a place.
+    fn open_menu(&mut self, on: MenuOn, at: Option<Point>) -> Task<Message> {
+        if self.prompt.is_some() || self.picker.is_some() {
+            return Task::none();
+        }
+        let items = match on {
+            MenuOn::Row { browser, index } => {
+                if !self.press_row(browser, index) {
+                    return Task::none();
+                }
+                // A click on something that is not marked is about that
+                // thing alone; on one that is, about everything marked.
+                let clicked = self.browser().current().map(|entry| entry.path.clone());
+                if clicked.is_some_and(|path| !self.browser().marked.contains(&path)) {
+                    self.browser_mut().marked.clear();
+                }
+                self.row_menu()
+            }
+            MenuOn::Folder(browser) => {
+                let tab = &mut self.tabs[self.active];
+                let Some(pane) = tab.panes.iter().position(|pane| pane.id == browser) else {
+                    return Task::none();
+                };
+                tab.focus = pane;
+                self.folder_menu()
+            }
+            MenuOn::Place(path) => self.place_menu(&path),
+        };
+        let first = items
+            .iter()
+            .position(|item| *item != MenuItem::Line)
+            .unwrap_or(0);
+        self.pending.clear();
+        self.menu = Some(Menu {
+            at,
+            items,
+            cursor: first,
+        });
+        Task::none()
+    }
+
+    /// A menu item that does what an action does, naming the action's key.
+    fn menu_action(&self, action: Action) -> MenuItem {
+        self.menu_item(action.title(), action)
+    }
+
+    /// The same under a title that fits the menu better than the action's.
+    fn menu_item(&self, title: &str, action: Action) -> MenuItem {
+        MenuItem::Do {
+            title: title.to_string(),
+            keys: self
+                .keymap
+                .keys_for(action)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            what: MenuDo::Action(action),
+        }
+    }
+
+    /// What can be done with the entry the cursor is on, or with the
+    /// marked ones.
+    fn row_menu(&self) -> Vec<MenuItem> {
+        let Some(entry) = self.browser().current() else {
+            return self.folder_menu();
+        };
+        let several = self.browser().marked.len() > 1;
+        if self.in_trash() {
+            return vec![
+                self.menu_item("Put back", Action::Restore),
+                self.menu_item("Delete for good", Action::Delete),
+                MenuItem::Line,
+                self.menu_item("Copy", Action::Yank),
+                self.menu_action(Action::CopyPath),
+                MenuItem::Line,
+                self.menu_action(Action::EmptyTrash),
+            ];
+        }
+        let picking = self.pick.is_some();
+        let mut items = vec![self.menu_action(Action::Open)];
+        if entry.is_dir && !several && !picking {
+            items.push(MenuItem::Do {
+                title: "Open in a new tab".to_string(),
+                keys: String::new(),
+                what: MenuDo::OpenInTab(entry.path.clone()),
+            });
+        }
+        if !entry.is_dir && !picking {
+            items.push(self.menu_item("Open with…", Action::OpenWith));
+        }
+        items.push(MenuItem::Line);
+        items.push(self.menu_action(Action::Cut));
+        items.push(self.menu_item("Copy", Action::Yank));
+        if self.yanked.is_some() {
+            items.push(self.menu_action(Action::Paste));
+        }
+        items.push(self.menu_item("Copy the path", Action::CopyPath));
+        items.push(MenuItem::Line);
+        items.push(self.menu_item(
+            if several {
+                "Rename together…"
+            } else {
+                "Rename…"
+            },
+            Action::Rename,
+        ));
+        if archive::is_archive(&entry.name) {
+            items.push(self.menu_item("Extract here", Action::Extract));
+            items.push(self.menu_item("Extract to…", Action::ExtractTo));
+        }
+        items.push(self.menu_item("Compress…", Action::Compress));
+        items.push(MenuItem::Line);
+        items.push(self.menu_action(Action::Trash));
+        items.push(self.menu_action(Action::Delete));
+        items
+    }
+
+    /// What can be done in the folder the list shows.
+    fn folder_menu(&self) -> Vec<MenuItem> {
+        if self.browser().cwd.starts_with(self.bin.home()) {
+            return vec![
+                self.menu_action(Action::EmptyTrash),
+                MenuItem::Line,
+                self.menu_action(Action::Refresh),
+            ];
+        }
+        let mut items = vec![
+            self.menu_item("New folder…", Action::NewDir),
+            self.menu_item("New file…", Action::NewFile),
+        ];
+        if self.yanked.is_some() {
+            items.push(self.menu_action(Action::Paste));
+        }
+        items.push(MenuItem::Line);
+        items.push(self.menu_action(Action::Terminal));
+        items.push(self.menu_item("Open this folder with…", Action::OpenFolderWith));
+        let cwd = &self.browser().cwd;
+        let bookmarked = self.bookmarks.iter().any(|mark| mark.path == *cwd);
+        if !self.places.iter().any(|place| place.path == *cwd) {
+            items.push(self.menu_item(
+                if bookmarked {
+                    "Remove the bookmark"
+                } else {
+                    "Bookmark this folder"
+                },
+                Action::Bookmark,
+            ));
+        }
+        items.push(MenuItem::Line);
+        items.push(self.menu_action(Action::MarkAll));
+        items.push(self.menu_item(
+            if self.show_hidden {
+                "Hide hidden files"
+            } else {
+                "Show hidden files"
+            },
+            Action::ToggleHidden,
+        ));
+        items.push(self.menu_action(Action::Refresh));
+        items
+    }
+
+    /// What can be done with a folder in the sidebar.
+    fn place_menu(&self, path: &Path) -> Vec<MenuItem> {
+        let plain = |title: &str, what: MenuDo| MenuItem::Do {
+            title: title.to_string(),
+            keys: String::new(),
+            what,
+        };
+        let mut items = vec![
+            plain("Open", MenuDo::Open(path.to_path_buf())),
+            plain("Open in a new tab", MenuDo::OpenInTab(path.to_path_buf())),
+        ];
+        if self.bookmarks.iter().any(|mark| mark.path == path) {
+            items.push(MenuItem::Line);
+            items.push(plain(
+                "Remove the bookmark",
+                MenuDo::RemoveBookmark(path.to_path_buf()),
+            ));
+        }
+        if path == self.bin.home() {
+            items.push(MenuItem::Line);
+            items.push(self.menu_action(Action::EmptyTrash));
+        }
+        items
+    }
+
+    /// Does what an item of the menu stands for, and puts the menu away.
+    fn pick_menu(&mut self, index: usize) -> Task<Message> {
+        let Some(menu) = self.menu.take() else {
+            return Task::none();
+        };
+        match menu.items.get(index) {
+            Some(MenuItem::Do { what, .. }) => match what.clone() {
+                MenuDo::Action(action) => self.run(action),
+                MenuDo::Open(path) => self.list(path, Focus::Top, History::Push),
+                MenuDo::OpenInTab(path) => {
+                    let opened = self.new_tab();
+                    let listed = self.list(path, Focus::Top, History::Push);
+                    Task::batch([opened, listed])
+                }
+                MenuDo::RemoveBookmark(path) => {
+                    if self.bookmarks.iter().any(|mark| mark.path == path) {
+                        self.toggle_bookmark_of(path);
+                    }
+                    Task::none()
+                }
+                MenuDo::Land {
+                    paths,
+                    browser,
+                    cut,
+                } => self.land(paths, browser, cut),
+                MenuDo::Nothing => Task::none(),
+            },
+            Some(MenuItem::Line) | None => Task::none(),
+        }
+    }
+
+    /// Keys while a menu is up: along it, into it, or away from it.
+    fn on_menu_key(&mut self, chord: Chord) -> Task<Message> {
+        use dhd_config::KeyName;
+
+        let Some(menu) = &mut self.menu else {
+            return Task::none();
+        };
+        match chord.key {
+            KeyName::Down | KeyName::Char('j') | KeyName::Tab => menu.step(1),
+            KeyName::Up | KeyName::Char('k') => menu.step(-1),
+            KeyName::Enter | KeyName::Char('l') | KeyName::Right | KeyName::Space => {
+                let index = menu.cursor;
+                return self.pick_menu(index);
+            }
+            // Any other key puts it away and does nothing more.
+            _ => self.menu = None,
+        }
+        Task::none()
+    }
+
+    /// Whether the list in front is the trash itself.
+    pub(crate) fn in_trash(&self) -> bool {
+        self.browser().cwd == self.bin.home()
+    }
+
+    /// Where the trash is listed from.
+    pub(crate) fn trash_home(&self) -> PathBuf {
+        self.bin.home()
+    }
+
+    /// Where something listed in the trash was, and when it went there.
+    pub(crate) fn binned(&self, kept: &Path) -> Option<dhd_core::undo::Binned> {
+        let known = self.binned.lock().ok()?;
+        known.get(kept).cloned()
+    }
+
+    /// Pastes, now that it is known what to do where a name is taken; or
+    /// with no answer, does not.
+    fn answer_clash(&mut self, answer: Option<ops::Clash>) -> Task<Message> {
+        let Some(Prompt::Clash {
+            sources, dest, cut, ..
+        }) = self.prompt.take()
+        else {
+            return Task::none();
+        };
+        let Some(clash) = answer else {
+            self.status = Status::default();
+            return Task::none();
+        };
+        self.spawn(if cut {
+            Op::Move {
+                sources,
+                dest,
+                clash,
+            }
+        } else {
+            Op::Copy {
+                sources,
+                dest,
+                clash,
+            }
+        })
+    }
+
+    /// Acts on the answer to "run this?".
+    fn answer_run(&mut self, how: RunAs) -> Task<Message> {
+        let Some(Prompt::Run { path, runnable }) = self.prompt.take() else {
+            return Task::none();
+        };
+        match how {
+            RunAs::Itself => self.start(path, runnable, false),
+            RunAs::InTerminal => self.start(path, runnable, true),
+            RunAs::File => self.open_with_the_desktop(path),
+        }
+    }
+
+    /// Starts a program, in a terminal if asked or if it asks for one, in
+    /// its own folder. One not yet marked as runnable is marked first.
+    fn start(
+        &mut self,
+        path: PathBuf,
+        runnable: dhd_core::run::Runnable,
+        in_terminal: bool,
+    ) -> Task<Message> {
+        use dhd_core::run::{self, Kind};
+
+        let name = match &runnable.kind {
+            Kind::Launcher { name, .. } => name.clone(),
+            Kind::Program | Kind::Script => bookmark_name(&path),
+        };
+        if !runnable.allowed
+            && let Err(error) = run::allow(&path)
+        {
+            self.status = Status::error(format!("Could not mark {name} as a program: {error}"));
+            return Task::none();
+        }
+        let command = run::command(&runnable.kind, &path);
+        let folder = run::folder(&runnable.kind, &path);
+        let in_terminal =
+            in_terminal || matches!(runnable.kind, Kind::Launcher { terminal: true, .. });
+        let started = if in_terminal {
+            self.launch_in_terminal(&command, folder.as_deref())
+        } else {
+            launch_in(&command, folder.as_deref())
+        };
+        // The list shows the file as it is now, marked or not.
+        let refreshed = if runnable.allowed {
+            Task::none()
+        } else {
+            self.refresh()
+        };
+        match started {
+            Ok(()) => {
+                self.status = Status::info(format!("Started {name}"));
+                let opened = dhd_plugin::Detail::Path(path);
+                let told = self.tell("open", Told::Happened, vec![("opened", opened)]);
+                Task::batch([refreshed, told])
+            }
+            Err(error) => {
+                self.status = Status::error(format!("Could not start {name}: {error}"));
+                refreshed
+            }
+        }
+    }
+
+    /// Runs a command in a terminal, which stays up once the command ends
+    /// so that what it wrote can be read.
+    fn launch_in_terminal(
+        &self,
+        command: &[std::ffi::OsString],
+        folder: Option<&Path>,
+    ) -> std::io::Result<()> {
+        // Tests keep to the config: the environment is the machine's.
+        let preferred = if cfg!(test) {
+            None
+        } else {
+            std::env::var("TERMINAL").ok()
+        };
+        let mut last = std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no terminal was found; name one as terminal under [general]",
+        );
+        for terminal in terminals(&self.config.general.terminal, preferred.as_deref()) {
+            match launch_in(&in_terminal(&terminal, command), folder) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
+    }
+
     // --- Plugins ----------------------------------------------------------
 
     /// Runs a plugin's command in the background, telling it where the
@@ -2070,12 +2877,12 @@ impl App {
                         tasks.push(self.list(parent, Focus::Path(path), History::Push));
                     }
                 }
+                // A plugin opens a file as the user would: a program is
+                // asked about, not started behind their back.
                 Effect::Open(path) => {
-                    if let Err(error) = open_externally(&path) {
-                        said = Some(Status::error(format!(
-                            "Could not open {}: {error}",
-                            path.display()
-                        )));
+                    tasks.push(self.open_file(path));
+                    if self.status.is_error {
+                        said = Some(self.status.clone());
                     }
                 }
                 Effect::Clipboard(text) => tasks.push(copy_to_clipboard(text)),
@@ -2144,7 +2951,7 @@ impl App {
         self.plugins = load_plugins(self.plugin_dir.as_deref());
         // What the plugins as they were put in the window goes with them,
         // and the ones there now are told where they are.
-        self.places = places_for(&self.config.sidebar, &self.plugins);
+        self.places = places_for(&self.config.sidebar, &self.plugins, &self.bin.home());
         self.place_groups = groups_for(&self.plugins);
         self.segments.clear();
         self.event_cwd = None;
@@ -2196,6 +3003,9 @@ impl App {
             return Task::none();
         };
 
+        if self.menu.is_some() {
+            return self.on_menu_key(chord);
+        }
         if self.picker.is_some() {
             return self.on_picker_key(chord);
         }
@@ -2338,6 +3148,10 @@ impl App {
     /// keeps the list for the next run.
     fn toggle_bookmark(&mut self) {
         let cwd = self.browser().cwd.clone();
+        self.toggle_bookmark_of(cwd);
+    }
+
+    fn toggle_bookmark_of(&mut self, cwd: PathBuf) {
         let name = bookmark_name(&cwd);
         if let Some(position) = self.bookmarks.iter().position(|mark| mark.path == cwd) {
             self.bookmarks.remove(position);
@@ -2535,8 +3349,34 @@ impl App {
                     BULK_FIND_ID
                 })
             }
+            (Some(Prompt::Run { .. }), KeyName::Char('y' | 'Y') | KeyName::Enter) if plain => {
+                self.answer_run(RunAs::Itself)
+            }
+            (Some(Prompt::Clash { .. }), KeyName::Char('k' | 'K') | KeyName::Enter) if plain => {
+                self.answer_clash(Some(ops::Clash::KeepBoth))
+            }
+            (Some(Prompt::Clash { .. }), KeyName::Char('r' | 'R')) if plain => {
+                self.answer_clash(Some(ops::Clash::Replace))
+            }
+            (Some(Prompt::Clash { .. }), KeyName::Char('s' | 'S')) if plain => {
+                self.answer_clash(Some(ops::Clash::Skip))
+            }
+            (Some(Prompt::Run { .. }), KeyName::Char('t' | 'T')) if plain => {
+                self.answer_run(RunAs::InTerminal)
+            }
+            (Some(Prompt::Run { runnable, .. }), KeyName::Char('o' | 'O'))
+                if plain && runnable.kind == dhd_core::run::Kind::Script =>
+            {
+                self.answer_run(RunAs::File)
+            }
             (
-                Some(Prompt::ConfirmDelete { .. } | Prompt::ConfirmOverwrite { .. }),
+                Some(
+                    Prompt::ConfirmDelete { .. }
+                    | Prompt::ConfirmOverwrite { .. }
+                    | Prompt::ConfirmPurge { .. }
+                    | Prompt::Clash { .. }
+                    | Prompt::Run { .. },
+                ),
                 KeyName::Char('n' | 'N'),
             ) if plain => {
                 self.prompt = None;
@@ -2544,7 +3384,11 @@ impl App {
                 Task::none()
             }
             (
-                Some(Prompt::ConfirmDelete { .. } | Prompt::ConfirmOverwrite { .. }),
+                Some(
+                    Prompt::ConfirmDelete { .. }
+                    | Prompt::ConfirmOverwrite { .. }
+                    | Prompt::ConfirmPurge { .. },
+                ),
                 KeyName::Char('y' | 'Y') | KeyName::Enter,
             ) if plain => self.submit_prompt(),
             (Some(Prompt::Letter { jump }), KeyName::Char(letter))
@@ -2886,6 +3730,30 @@ impl App {
     // --- Actions ----------------------------------------------------------
 
     fn run(&mut self, action: Action) -> Task<Message> {
+        // The trash is looked into, not worked in: things are put back or
+        // deleted from it, and that is all.
+        let home = self.bin.home();
+        if self.browser().cwd.starts_with(&home) {
+            let inside = self.browser().cwd != home;
+            let refused = match action {
+                Action::Paste
+                | Action::NewDir
+                | Action::NewFile
+                | Action::Rename
+                | Action::Cut
+                | Action::Extract
+                | Action::ExtractTo
+                | Action::Compress => Some("Nothing is changed in the trash. Put it back first"),
+                Action::Trash | Action::Delete | Action::Restore if inside => {
+                    Some("Go back to the trash itself to put this back or delete it")
+                }
+                _ => None,
+            };
+            if let Some(why) = refused {
+                self.status = Status::info(why);
+                return Task::none();
+            }
+        }
         match action {
             Action::CursorDown => self.move_cursor(1),
             Action::CursorUp => self.move_cursor(-1),
@@ -2911,18 +3779,7 @@ impl App {
                     Some(_) => return self.choose_here(),
                     None => {}
                 }
-                match open_externally(&entry.path) {
-                    Ok(()) => {
-                        self.status = Status::info(format!("Opened {}", entry.name));
-                        let opened = dhd_plugin::Detail::Path(entry.path);
-                        self.tell("open", Told::Happened, vec![("opened", opened)])
-                    }
-                    Err(error) => {
-                        self.status =
-                            Status::error(format!("Could not open {}: {error}", entry.name));
-                        Task::none()
-                    }
-                }
+                self.open_file(entry.path)
             }
             Action::ParentDir => {
                 let cwd = self.browser().cwd.clone();
@@ -3031,23 +3888,13 @@ impl App {
                 self.browser_mut().marked.clear();
                 Task::none()
             }
-            Action::Paste => {
-                let dest = self.browser().cwd.clone();
-                match self.yanked.clone() {
-                    Some(Yank { paths, cut: true }) => self.spawn(Op::Move {
-                        sources: paths,
-                        dest,
-                    }),
-                    Some(Yank { paths, cut: false }) => self.spawn(Op::Copy {
-                        sources: paths,
-                        dest,
-                    }),
-                    None => {
-                        self.status = Status::info("Nothing yanked");
-                        Task::none()
-                    }
+            Action::Paste => match self.yanked.clone() {
+                Some(Yank { paths, cut }) => self.paste(paths, cut),
+                None => {
+                    self.status = Status::info("Nothing yanked");
+                    Task::none()
                 }
-            }
+            },
             Action::Undo => match self.undo_stack.pop() {
                 Some((what, step)) => self.spawn(Op::Undo {
                     what,
@@ -3105,6 +3952,17 @@ impl App {
                 }
                 Task::none()
             }
+            // In the trash both mean the same: gone for good, after asking.
+            Action::Trash | Action::Delete if self.in_trash() => {
+                let paths = self.browser().targets();
+                if !paths.is_empty() {
+                    self.prompt = Some(Prompt::ConfirmPurge {
+                        paths,
+                        everything: false,
+                    });
+                }
+                Task::none()
+            }
             Action::Trash => {
                 let paths = self.browser().targets();
                 if paths.is_empty() {
@@ -3119,6 +3977,51 @@ impl App {
                     self.prompt = Some(Prompt::ConfirmDelete { paths });
                 }
                 Task::none()
+            }
+            Action::GoTrash => self.list(self.bin.home(), Focus::Top, History::Push),
+            Action::Restore => {
+                if !self.in_trash() {
+                    self.status = Status::info("Only what is in the trash can be put back");
+                    return Task::none();
+                }
+                let paths = self.browser().targets();
+                if paths.is_empty() {
+                    return Task::none();
+                }
+                self.browser_mut().marked.clear();
+                self.spawn(Op::PutBack(paths))
+            }
+            Action::EmptyTrash => {
+                match self.bin.list() {
+                    Ok(items) if items.is_empty() => {
+                        self.status = Status::info("The trash is empty");
+                    }
+                    Ok(items) => {
+                        self.status = Status::default();
+                        self.prompt = Some(Prompt::ConfirmPurge {
+                            paths: items.into_iter().map(|item| item.kept).collect(),
+                            everything: true,
+                        });
+                    }
+                    Err(error) => {
+                        self.status =
+                            Status::error(format!("Could not look in the trash: {error}"));
+                    }
+                }
+                Task::none()
+            }
+            // With a key the menu is for what the cursor is on.
+            Action::Menu => {
+                let browser = self.browser();
+                let on = if browser.current().is_some() {
+                    MenuOn::Row {
+                        browser: browser.id,
+                        index: browser.cursor,
+                    }
+                } else {
+                    MenuOn::Folder(browser.id)
+                };
+                self.open_menu(on, None)
             }
             // With several entries marked, rename them together.
             Action::Rename if self.browser().marked.len() > 1 => {
@@ -3310,6 +4213,10 @@ impl App {
                 self.prompt = Some(Prompt::Letter { jump });
                 Task::none()
             }
+            Some(asked @ Prompt::Run { .. }) => {
+                self.prompt = Some(asked);
+                self.answer_run(RunAs::Itself)
+            }
             Some(Prompt::Rename { path, input }) => self.spawn(Op::Rename { path, name: input }),
             Some(Prompt::BulkRename(bulk)) => {
                 let (changing, problems) = bulk.counts();
@@ -3398,6 +4305,14 @@ impl App {
             Some(Prompt::ConfirmDelete { paths }) => {
                 self.browser_mut().marked.clear();
                 self.spawn(Op::Delete(paths))
+            }
+            Some(Prompt::ConfirmPurge { paths, .. }) => {
+                self.browser_mut().marked.clear();
+                self.spawn(Op::Purge(paths))
+            }
+            Some(asked @ Prompt::Clash { .. }) => {
+                self.prompt = Some(asked);
+                self.answer_clash(Some(ops::Clash::KeepBoth))
             }
             Some(Prompt::Search { input, origin }) => {
                 if input.is_empty() {
@@ -3603,6 +4518,9 @@ impl App {
     fn quit(&mut self) -> Task<Message> {
         if self.jobs.is_empty() {
             self.save_session();
+            // Its thread shares the window's connection to the compositor,
+            // and has to be off it before the window goes.
+            self.dnd = None;
             return iced::exit();
         }
         let stop = self.keymap.keys_for(Action::Stop).join(" or ");
@@ -3776,12 +4694,21 @@ impl App {
             focus,
             history,
         };
+        // The trash lists what is in every drive's trash, under the names
+        // the things had.
+        let (bin, binned) = (self.bin.clone(), self.binned.clone());
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || dhd_core::list_dir(&path, &options))
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|result| result.map_err(|error| error.to_string()))
+                tokio::task::spawn_blocking(move || {
+                    if path == bin.home() {
+                        list_bin(bin.as_ref(), &options, &binned)
+                    } else {
+                        dhd_core::list_dir(&path, &options)
+                    }
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()))
             },
             move |result| Message::Listed(listing.clone(), result),
         )
@@ -4047,7 +4974,7 @@ impl App {
             self.show_hidden = config.general.show_hidden;
         }
         if config.sidebar != self.config.sidebar {
-            self.places = places_for(&config.sidebar, &self.plugins);
+            self.places = places_for(&config.sidebar, &self.plugins, &self.bin.home());
         }
         // A sort order chosen while running holds until the config's changes.
         if (
@@ -4322,8 +5249,20 @@ fn read_session(file: &Path) -> Session {
 
 /// The places the sidebar starts with: the config's or the usual ones, then
 /// any that plugins add.
-fn places_for(sidebar: &dhd_config::Sidebar, plugins: &dhd_plugin::Host) -> Vec<Place> {
+fn places_for(
+    sidebar: &dhd_config::Sidebar,
+    plugins: &dhd_plugin::Host,
+    trash: &Path,
+) -> Vec<Place> {
     let mut places = config_places(sidebar);
+    // The usual places end with the trash. A list written in the config is
+    // taken as written: the trash is a place like any other to add to it.
+    if sidebar.places.is_none() {
+        places.push(Place {
+            name: "Trash".to_string(),
+            path: trash.to_path_buf(),
+        });
+    }
     for added in plugins
         .places()
         .iter()
@@ -4514,13 +5453,38 @@ fn on_event(event: Event, status: event::Status, _window: window::Id) -> Option<
         Event::Keyboard(keyboard::Event::KeyPressed {
             modified_key,
             modifiers,
+            repeat,
             ..
         }) => Some(Message::Key {
             key: modified_key,
             modifiers,
             captured: status == event::Status::Captured,
+            repeat,
         }),
         Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
+        // Remembered for the menu a right click asks for; no message,
+        // unless the button is down and this is far enough to be a drag.
+        Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            if let Ok(mut at) = POINTER.lock() {
+                *at = position;
+            }
+            let mut pressed = PRESSED.lock().ok()?;
+            let (from, when) = (*pressed)?;
+            if from.distance(position) < DRAG_AFTER {
+                return None;
+            }
+            *pressed = None;
+            Some(Message::DragBegin(when))
+        }
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+            let at = POINTER.lock().ok().map(|at| *at)?;
+            *PRESSED.lock().ok()? = Some((at, std::time::Instant::now()));
+            None
+        }
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            *PRESSED.lock().ok()? = None;
+            None
+        }
         _ => None,
     }
 }
@@ -4600,6 +5564,212 @@ fn terminals(setting: &str, preferred: Option<&str>) -> Vec<Vec<std::ffi::OsStri
         .map(words)
         .filter(|command| !command.is_empty())
         .collect()
+}
+
+/// What is in the trash, as a folder's entries: each where the trash keeps
+/// it, under the name it had. `known` is told where each came from.
+fn list_bin(
+    bin: &dyn Bin,
+    options: &ListOptions,
+    known: &std::sync::Mutex<std::collections::HashMap<PathBuf, dhd_core::undo::Binned>>,
+) -> dhd_core::Result<Vec<Entry>> {
+    let items = bin.list()?;
+    let mut entries: Vec<Entry> = items
+        .iter()
+        .filter_map(|item| {
+            let mut entry = Entry::from_path(&item.kept).ok()?;
+            if let Some(name) = item.from.file_name() {
+                entry.name = name.to_string_lossy().into_owned();
+            }
+            // Hidden or not, it is in the trash and is shown there.
+            entry.hidden = false;
+            Some(entry)
+        })
+        .collect();
+    dhd_core::listing::sort_entries(&mut entries, options);
+    if let Ok(mut known) = known.lock() {
+        *known = items
+            .into_iter()
+            .map(|item| (item.kept.clone(), item))
+            .collect();
+    }
+    Ok(entries)
+}
+
+/// The command that has a terminal run another, and wait for enter once
+/// it ends: a program that prints and exits would otherwise be gone
+/// before it could be read.
+fn in_terminal(
+    terminal: &[std::ffi::OsString],
+    command: &[std::ffi::OsString],
+) -> Vec<std::ffi::OsString> {
+    const WAIT: &str = "\"$@\"; status=$?; \
+         printf '\\n[%s ended with status %s. Press enter to close.]' \"$1\" \"$status\"; \
+         read -r _";
+    let program = terminal
+        .first()
+        .map(Path::new)
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // How each takes the command to run: most as xterm does, with -e,
+    // some as plain words after their own.
+    let flag: &[&str] = match program.as_str() {
+        "xdg-terminal-exec" | "kitty" | "foot" | "footclient" => &[],
+        "gnome-terminal" | "ptyxis" | "kgx" => &["--"],
+        _ => &["-e"],
+    };
+    terminal
+        .iter()
+        .cloned()
+        .chain(flag.iter().map(Into::into))
+        .chain(["sh", "-c", WAIT, "sh"].map(Into::into))
+        .chain(command.iter().cloned())
+        .collect()
+}
+
+/// Where the mouse last was. Kept beside the app and not in it, so that
+/// moving the mouse sends no message and redraws nothing; it is read when
+/// a menu is asked for.
+static POINTER: std::sync::Mutex<Point> = std::sync::Mutex::new(Point::ORIGIN);
+
+/// Where the left button went down and when, while it is down and until a
+/// drag has been made of it. Kept beside the app for the same reason.
+static PRESSED: std::sync::Mutex<Option<(Point, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+/// How far the mouse moves with the button down before it is a drag.
+const DRAG_AFTER: f32 = 8.0;
+
+/// What is dropped on the window, on its way from the thread that hears of
+/// it to the app. The far end is taken once, by the subscription.
+#[derive(Clone)]
+struct Drops {
+    send: iced::futures::channel::mpsc::UnboundedSender<crate::dnd::Event>,
+    receive: Arc<
+        std::sync::Mutex<
+            Option<iced::futures::channel::mpsc::UnboundedReceiver<crate::dnd::Event>>,
+        >,
+    >,
+}
+
+impl Drops {
+    fn new() -> Self {
+        let (send, receive) = iced::futures::channel::mpsc::unbounded();
+        Self {
+            send,
+            receive: Arc::new(std::sync::Mutex::new(Some(receive))),
+        }
+    }
+}
+
+impl std::hash::Hash for Drops {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        "drops".hash(state);
+    }
+}
+
+/// The drops as messages, for as long as the window is up.
+fn dropped(drops: &Drops) -> impl iced::futures::Stream<Item = Message> + use<> {
+    use iced::futures::StreamExt;
+
+    let receive = drops.receive.lock().ok().and_then(|mut far| far.take());
+    iced::futures::stream::iter(receive)
+        .flatten()
+        .map(Message::Dropped)
+}
+
+/// The window's Wayland display and surface, as the numbers they are, for
+/// the drag and drop that talks to the compositor itself.
+#[cfg(not(test))]
+fn native(window: &dyn window::Window) -> Option<(usize, usize)> {
+    use window::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+
+    let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let RawWindowHandle::Wayland(surface) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    Some((
+        display.display.as_ptr() as usize,
+        surface.surface.as_ptr() as usize,
+    ))
+}
+
+/// What a menu was asked for on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuOn {
+    /// A row of a file list.
+    Row { browser: BrowserId, index: usize },
+    /// The folder a list shows: the room under its rows.
+    Folder(BrowserId),
+    /// A place, bookmark or other folder in the sidebar.
+    Place(PathBuf),
+}
+
+/// A menu over the window: what can be done with what was clicked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Menu {
+    /// Where its corner goes. Asked for with a key, it has no place of
+    /// its own and sits in the middle.
+    pub at: Option<Point>,
+    pub items: Vec<MenuItem>,
+    /// The item the keyboard is on.
+    pub cursor: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuItem {
+    /// A line between groups.
+    Line,
+    Do {
+        title: String,
+        /// The key that does the same, if one is bound.
+        keys: String,
+        what: MenuDo,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuDo {
+    Action(Action),
+    Open(PathBuf),
+    OpenInTab(PathBuf),
+    RemoveBookmark(PathBuf),
+    /// Puts files that were dragged there into a file list: moves them,
+    /// or copies them.
+    Land {
+        paths: Vec<PathBuf>,
+        browser: BrowserId,
+        cut: bool,
+    },
+    /// Only puts the menu away.
+    Nothing,
+}
+
+impl Menu {
+    /// Moves the keyboard's place by one item, over the lines and round
+    /// the ends.
+    fn step(&mut self, by: isize) {
+        let count = self.items.len() as isize;
+        let mut at = self.cursor as isize;
+        for _ in 0..count {
+            at = (at + by).rem_euclid(count);
+            if self.items[at as usize] != MenuItem::Line {
+                self.cursor = at as usize;
+                return;
+            }
+        }
+    }
+}
+
+/// How the question "run this?" was answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunAs {
+    Itself,
+    InTerminal,
+    /// Not run: opened like any other file.
+    File,
 }
 
 /// Reads what [`App::set_letter`] wrote: a letter, a tab, a folder.

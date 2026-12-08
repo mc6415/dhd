@@ -20,6 +20,7 @@ pub mod ops;
 pub mod places;
 pub mod preview;
 pub mod remote;
+pub mod run;
 pub mod search;
 pub mod space;
 pub mod undo;

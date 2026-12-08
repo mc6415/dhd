@@ -411,6 +411,37 @@ fn words(exec: &str) -> Vec<String> {
     words
 }
 
+/// The command that starts an application on nothing: its `Exec` line
+/// without the places it leaves for files.
+pub fn command(exec: &str) -> Vec<OsString> {
+    words(exec)
+        .into_iter()
+        .filter(|word| {
+            !matches!(
+                word.as_str(),
+                "%f" | "%F"
+                    | "%u"
+                    | "%U"
+                    | "%i"
+                    | "%c"
+                    | "%k"
+                    | "%d"
+                    | "%D"
+                    | "%n"
+                    | "%N"
+                    | "%v"
+                    | "%m"
+            )
+        })
+        .map(|word| {
+            word.replace("%f", "")
+                .replace("%u", "")
+                .replace("%%", "%")
+                .into()
+        })
+        .collect()
+}
+
 /// The commands that start an application on some files: one command with
 /// them all when it takes a list (`%F`, `%U`), else one for each file.
 pub fn commands(exec: &str, files: &[PathBuf]) -> Vec<Vec<OsString>> {

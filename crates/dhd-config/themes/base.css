@@ -43,6 +43,7 @@
 
 /* A file list. .title is the folder's path over each list of a split tab;
  * .heading is a column title; .note is "Empty folder". */
+.files:drop { background: color-mix(in srgb, var(--accent) 10%, var(--background)); }
 .files .title { background: var(--surface); color: var(--muted); }
 .files .title:focused { color: var(--accent); }
 .files .heading { color: var(--muted); }
@@ -83,14 +84,25 @@
 .pick .button:primary { color: var(--accent); border-color: var(--accent); }
 
 /* What floats over the window: the picker (command palette, finders),
- * the bulk-rename dialog and the key hints. */
+ * the dialogs (bulk rename, "run this program?") and the key hints. */
 .picker, .dialog, .hints { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .dialog { border-radius: 8px; }
+.menu { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.menu .item { border-radius: var(--radius); }
+.menu .item:hover, .menu .item:active { background: var(--selection); }
+.menu .item:danger { color: var(--danger); }
+.menu .item .key { color: var(--muted); }
 .picker .row { border-radius: var(--radius); }
 .picker .row:hover { background: color-mix(in srgb, var(--selection) 45%, var(--surface)); }
 .picker .row:selected { background: var(--selection); }
 .picker .row .detail, .picker .note { color: var(--muted); }
 .picker .row .match { background: var(--search); }
+.dialog .title { font-weight: bold; }
+.dialog .button { border: 1px solid var(--border); border-radius: var(--radius); }
+.dialog .button:hover { background: var(--border); }
+.dialog .button:primary { background: var(--selection); border-color: var(--accent); }
+.dialog .button:primary:hover { background: color-mix(in srgb, var(--accent) 30%, var(--selection)); }
+.dialog .button .key { color: var(--muted); }
 .dialog .label { color: var(--accent); }
 .dialog .old, .dialog .note, .dialog .new:unchanged { color: var(--muted); }
 .dialog .new:problem, .dialog .note:problem { color: var(--danger); }

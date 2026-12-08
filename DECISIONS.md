@@ -532,6 +532,105 @@ kept as they were.
   light in `docs/icons.png`. `cp docs/icons/folder.svg dist/dhd.svg` switches.
 - Plain gradients only, no filters, so Qt's and GTK's SVG renderers both draw it.
 
+## Running programs (2026-12-08)
+
+Found by the user on first use as the default file manager: opening a program gave KDE's
+"launching executables is not allowed in this context", because DHD handed every file to the
+desktop's opener. All **(Claude)**:
+
+- **DHD runs programs itself.** A program is a compiled binary or AppImage, a script that is
+  marked as runnable, or a `.desktop` launcher. Told by how the file starts, never by its name
+  or its permissions alone, so a photo on a drive where everything is marked runnable is still
+  a photo, and shared libraries are not offered.
+- **It asks first**, in a dialog over the dimmed window with a button for each answer and its
+  key: No `n`, In a terminal `t`, Run `enter` (`y` too), and for a script Open as text `o`. A
+  click outside is a no. It began as a line in the status bar; the user found that too easy to
+  miss (2026-12-08). A held-down enter that opened the dialog does not also answer it: only a
+  fresh press does. Themes style it as `.dialog .title`, `.dialog .button` (`:hover`,
+  `:primary`) and `.dialog .button .key`. Asking is the default because a file manager that runs
+  whatever is under the cursor on one key press is a trap; `[general] programs = "run"` skips
+  the question, and `"open"` gives the old behaviour.
+- **A download not yet marked as runnable** (the usual state of a fresh AppImage) is always
+  asked about, whatever the setting, and marked when the answer is yes.
+- **In a terminal**, the terminal stays up until enter is pressed once the program ends, so
+  output can be read. It is the same terminal `g s` finds.
+- Programs start in their own folder; a launcher where its `Path` says.
+- A plugin's `dhd.open` goes the same way: it cannot run a program without the question.
+- `xdg-utils` moved from optional to required in the PKGBUILD: every other file still opens
+  through `xdg-open`.
+
+## What a default file manager needs (2026-12-08)
+
+The user asked what was missing next to other file managers, and then for the first four on the
+list. All **(Claude)** unless said.
+
+**Pasting where a name is taken**
+
+- It asks, in the same kind of dialog as running a program: Keep both (`enter`), Replace (`r`),
+  Skip (`s`), Cancel (`n`, `esc`, a click outside). One answer covers every clash in the paste;
+  there is no question per file.
+- **Keep both is the answer enter gives**, because it is what pasting always did and loses
+  nothing.
+- **Replace sends what was there to the trash**, never deletes it. A folder pasted onto a folder
+  is merged: what only the old one held stays, and only files inside that clash are replaced.
+- **Undo** takes away exactly what the paste made (never a folder that was merged into) or moves
+  things back, remaking a folder that went with a move. What was replaced stays in the trash to
+  be put back by hand: undo does not restore it.
+- A copy pasted into the folder it came from is a duplicate and is not asked about.
+
+**The trash**
+
+- It is a place at the foot of the sidebar, a key (`g b`) and a step in the path bar. A sidebar
+  written out in the config is taken as written; the trash's folder can be added to it.
+- **It is one list for every drive's trash**, shown under the names the things had (hidden ones
+  too), with where the one under the cursor was and when it went, in the status bar. It is the
+  ordinary file list, so marking, sorting, searching and the preview all work in it.
+- `R` puts back, and that can be undone. `d` and `D` both delete for good there, after a y/n
+  question. `g X` empties it from anywhere, after asking.
+- **Nothing is changed in it**: no paste, new file, rename, cut, extract or compress. Folders in
+  it can be looked into, but putting back and deleting are done from the trash itself.
+
+**The right-click menu**
+
+- A right click on a row, on the empty part of a list, or on a folder in the sidebar. `g m`
+  (`shift+f10`) brings up the row's menu in the middle of the window.
+- **Every item names its key**, so the menu teaches the keyboard. It lists what fits what was
+  clicked: Extract only on archives, Paste only when something is yanked, Put back in the trash.
+- A click on something unmarked is about that alone and drops the marks; on one of several
+  marked, about them all.
+- `j`/`k` or the arrows move along it, `enter` chooses, any other key puts it away.
+- Where the mouse is comes from a note kept beside the app, so moving the mouse still sends no
+  message and redraws nothing.
+- Themes style it as `.menu`, `.menu .item` (`:hover`, `:active`, `:danger`), `.menu .item .key`.
+- Not in it yet: plugin commands.
+
+**Drag and drop**
+
+- **DHD speaks to the compositor itself.** winit, under iced, has no drag and drop on Wayland in
+  either direction. `crates/dhd/src/dnd.rs` uses the window's own Wayland connection with a
+  queue and a thread of its own, which is how the clipboard library iced uses works. New direct
+  dependencies: `wayland-client` (already in the build) and `libc`.
+- Files travel as `text/uri-list`, and going out also as plain paths for terminals and editors.
+- **Out:** the mouse going down on a row and moving 8 pixels makes a drag of that row, or of
+  everything marked if the row is among them. What takes the files chooses a copy or a move.
+- **In:** files dropped on the window are copied into the list they are dropped on (off the
+  lists, the one with the keyboard), with the same question as a paste where names are taken.
+  Always a copy: a move by a stray drop is the worse mistake.
+- **Between panes** (asked for by the user the same day): with the view split, a drag that
+  began in one pane may be dropped on the other. The pane that would take it is tinted
+  (`.files:drop` in themes), and where it is dropped a menu asks: Move here (`enter`), Copy
+  here, Cancel. Asking, as KDE's file managers do, because a drag has no modifier keys DHD can
+  count on to tell a move from a copy. A drop on the pane it came from, or on a pane showing
+  the same folder, does nothing. Which pane is under the pointer is worked out from the
+  window's width and the configured layout, the same sums that size the columns.
+- **Not yet:** dropping onto a particular folder row or sidebar place; a picture under the mouse
+  while dragging. The first needs the window to know which row is under a point.
+- `[general] drag_and_drop = false` turns it off.
+- **Untried in a real window when written.** The lists of addresses and the app's side are
+  tested; the talk with the compositor cannot be without one. A mistake there is a protocol
+  error, which closes the window, so the switch is the way out until it has been used for a
+  while.
+
 ## The licence (2026-12-08)
 
 - **GPL-3.0-or-later**, chosen by the user on Claude's recommendation: DHD is an application,

@@ -33,6 +33,9 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     pub(super) static OPENED: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The files each drag out of the window would have carried.
+    pub(super) static DRAGGED: std::cell::RefCell<Vec<(Vec<PathBuf>, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 struct Harness {
@@ -343,6 +346,7 @@ fn key_message(token: &str, captured: bool) -> Message {
         key,
         modifiers,
         captured,
+        repeat: false,
     }
 }
 
@@ -434,7 +438,10 @@ fn yank_and_paste_copies_marked_entries() {
     assert!(h.app.yanked.is_some(), "a copy can be pasted again");
     assert!(!h.app.status.is_error, "{}", h.app.status.text);
 
+    // The names are taken now, so what to do is asked; enter keeps both.
     h.keys("p");
+    assert!(matches!(h.app.prompt, Some(Prompt::Clash { .. })));
+    h.keys("enter");
     assert_eq!(
         h.names(),
         ["one (1).txt", "one.txt", "three.tar (1).gz", "three.tar.gz"],
@@ -1589,6 +1596,7 @@ fn a_stopped_copy_reports_what_it_did() {
     let done = Op::Copy {
         sources: vec![source],
         dest: dir.path().to_path_buf(),
+        clash: ops::Clash::KeepBoth,
     }
     .run(&control, &bin);
     assert_eq!(done.message, "Stopped before anything was done");
@@ -1597,6 +1605,7 @@ fn a_stopped_copy_reports_what_it_did() {
     let done = Op::Move {
         sources: vec![dir.path().join("a.txt")],
         dest: dir.path().join("elsewhere"),
+        clash: ops::Clash::KeepBoth,
     }
     .run(&control, &bin);
     assert!(
@@ -3025,7 +3034,7 @@ fn a_prefix_key_shows_what_can_follow() {
     let hints = h.app.key_hints();
     assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
     assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
-    assert_eq!(hints.len(), 11);
+    assert_eq!(hints.len(), 14);
     let _ = h.app.view();
     // Finishing the binding, or leaving it, puts them away.
     h.keys("g");
@@ -4265,4 +4274,882 @@ fn renders_screenshots_of_a_theme_with_rules() {
     h.keys("space");
     h.cursor_to("beta");
     shoot(&h, "theme-with-rules");
+}
+
+#[test]
+fn opening_a_program_asks_and_then_runs_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut h = Harness::new();
+    // The first bytes of a compiled program, which is all that is read.
+    let mut compiled = b"\x7fELF\x02\x01\x01\x00".to_vec();
+    compiled.extend([0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0x3e, 0]);
+    let make = |name: &str, bytes: &[u8], mode: u32| {
+        let path = h.root.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        path
+    };
+    let tool = make("tool", &compiled, 0o755);
+    let download = make("Thing.AppImage", &compiled, 0o644);
+    let script = make("build.sh", b"#!/bin/sh\necho hi\n", 0o755);
+    let launcher = make(
+        "Editor.desktop",
+        b"[Desktop Entry]\nType=Application\nName=My Editor\nExec=my-editor --new %F\nPath=/opt\n",
+        0o644,
+    );
+    let root = h.root.clone();
+    h.send(Message::GoTo(root.clone()));
+    let launched = || LAUNCHED.with_borrow(Vec::clone);
+    let here = format!("in {}", root.display());
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    OPENED.with_borrow_mut(Vec::clear);
+
+    // It is asked about first, and "no" or escape leaves it be.
+    h.cursor_to("tool");
+    h.keys("l");
+    assert!(matches!(h.app.prompt, Some(Prompt::Run { .. })));
+    let _ = h.app.view();
+    h.keys("j");
+    assert_eq!(
+        h.app.browser().current().unwrap().name,
+        "tool",
+        "the question has the keyboard"
+    );
+    h.keys("n");
+    assert!(h.app.prompt.is_none());
+    h.keys("l esc");
+    assert!(h.app.prompt.is_none());
+    assert_eq!(launched(), [] as [Vec<String>; 0]);
+
+    // The dialog's buttons answer as the keys do, and a click outside it
+    // is a no.
+    h.keys("l");
+    h.send(Message::RunAnswer(None));
+    assert!(h.app.prompt.is_none());
+    assert_eq!(launched(), [] as [Vec<String>; 0]);
+    h.keys("l");
+    h.send(Message::RunAnswer(Some(crate::app::RunAs::Itself)));
+    assert_eq!(launched().len(), 1);
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    // A stray click's answer, with no question up, does nothing.
+    h.send(Message::RunAnswer(Some(crate::app::RunAs::Itself)));
+    assert_eq!(launched(), [] as [Vec<String>; 0]);
+
+    // Enter held down a moment too long opens the question and does not
+    // answer it: only a fresh press does.
+    h.keys("enter");
+    let Message::Key { key, modifiers, .. } = key_message("enter", false) else {
+        unreachable!()
+    };
+    for _ in 0..3 {
+        h.send(Message::Key {
+            key: key.clone(),
+            modifiers,
+            captured: false,
+            repeat: true,
+        });
+    }
+    assert!(h.app.prompt.is_some(), "still asking");
+    assert_eq!(launched(), [] as [Vec<String>; 0]);
+    h.keys("n");
+
+    // "y", or enter, runs it where it is. The desktop is never asked to.
+    h.keys("l y");
+    assert_eq!(launched(), [vec![text(&tool), here.clone()]]);
+    assert_eq!(h.app.status.text, "Started tool");
+    h.keys("l enter");
+    assert_eq!(launched().len(), 2);
+    OPENED.with_borrow(|opened| assert!(opened.is_empty()));
+
+    // "t" runs it in a terminal that waits to be read: the one the
+    // config names, or the first there is.
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    h.keys("l t");
+    let command = launched().remove(0);
+    assert_eq!(command[..3], ["xdg-terminal-exec", "sh", "-c"]);
+    assert!(
+        command[3].contains("Press enter to close"),
+        "{}",
+        command[3]
+    );
+    assert_eq!(command[4..], ["sh".to_string(), text(&tool), here.clone()]);
+    h.write_config("[general]\nterminal = \"kitty --single-instance\"\n");
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    h.cursor_to("tool");
+    h.keys("l t");
+    assert_eq!(
+        launched()[0][..4],
+        ["kitty", "--single-instance", "sh", "-c"]
+    );
+    // Each terminal is given the command the way it takes one.
+    h.write_config("[general]\nterminal = \"/usr/bin/alacritty\"\n");
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    h.cursor_to("tool");
+    h.keys("l t");
+    assert_eq!(launched()[0][..4], ["/usr/bin/alacritty", "-e", "sh", "-c"]);
+
+    // A download is not yet marked as one that may run: saying yes marks
+    // it, and then runs it.
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    h.cursor_to("Thing.AppImage");
+    h.keys("l");
+    let _ = h.app.view();
+    assert_eq!(
+        fs::metadata(&download).unwrap().permissions().mode() & 0o111,
+        0
+    );
+    h.keys("y");
+    assert_eq!(
+        fs::metadata(&download).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(launched(), [vec![text(&download), here.clone()]]);
+
+    // A script can be opened as the text it is, which a program cannot.
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    h.cursor_to("build.sh");
+    h.keys("l");
+    let _ = h.app.view();
+    h.keys("o");
+    OPENED.with_borrow(|opened| assert_eq!(*opened, std::slice::from_ref(&script)));
+    assert_eq!(launched(), [] as [Vec<String>; 0]);
+    h.cursor_to("tool");
+    h.keys("l o");
+    assert!(h.app.prompt.is_some(), "o is no answer for a program");
+    h.keys("n");
+
+    // A launcher starts what it names, where it asks to be started.
+    h.cursor_to("Editor.desktop");
+    h.keys("l");
+    let _ = h.app.view();
+    h.keys("y");
+    assert_eq!(launched(), [["my-editor", "--new", "in /opt"]]);
+    assert_eq!(h.app.status.text, "Started My Editor");
+    let _ = launcher;
+
+    // The config can say to run without asking, though a download is
+    // still asked about; or to leave programs to the desktop, as before.
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    OPENED.with_borrow_mut(Vec::clear);
+    fs::set_permissions(&download, fs::Permissions::from_mode(0o644)).unwrap();
+    h.write_config("[general]\nprograms = \"run\"\n");
+    h.cursor_to("tool");
+    h.keys("l");
+    assert!(h.app.prompt.is_none());
+    assert_eq!(launched(), [vec![text(&tool), here.clone()]]);
+    h.cursor_to("Thing.AppImage");
+    h.keys("l");
+    assert!(h.app.prompt.is_some());
+    h.keys("n");
+    h.write_config("[general]\nprograms = \"open\"\n");
+    h.cursor_to("tool");
+    h.keys("l");
+    assert!(h.app.prompt.is_none());
+    OPENED.with_borrow(|opened| assert_eq!(*opened, std::slice::from_ref(&tool)));
+
+    // Any other file goes to the desktop, as it always did.
+    h.write_config("");
+    OPENED.with_borrow_mut(Vec::clear);
+    h.cursor_to("one.txt");
+    h.keys("l");
+    OPENED.with_borrow(|opened| assert_eq!(*opened, [root.join("one.txt")]));
+}
+
+/// The dialog that asks whether to run a program, to look at.
+#[test]
+#[ignore = "writes images to target/screenshots"]
+fn renders_screenshots_of_running_a_program() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut h = Harness::new();
+    let mut compiled = b"\x7fELF\x02\x01\x01\x00".to_vec();
+    compiled.extend([0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0x3e, 0]);
+    for (name, bytes, mode) in [
+        ("Thing.AppImage", compiled.as_slice(), 0o644),
+        ("tool", compiled.as_slice(), 0o755),
+        ("build.sh", b"#!/bin/sh\necho hi\n".as_slice(), 0o755),
+    ] {
+        let path = h.root.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    h.send(Message::GoTo(h.root.clone()));
+    h.cursor_to("tool");
+    h.keys("l");
+    shoot(&h, "run-program");
+    h.keys("n");
+    h.cursor_to("build.sh");
+    h.keys("l");
+    shoot(&h, "run-script");
+    h.keys("n");
+    h.cursor_to("Thing.AppImage");
+    h.keys("l");
+    shoot(&h, "run-download");
+    h.keys("n");
+
+    // What is asked when pasted names are taken.
+    fs::write(h.root.join("beta/one.txt"), "old").unwrap();
+    fs::create_dir(h.root.join("beta/alpha")).unwrap();
+    for name in ["alpha", "one.txt", "two.txt"] {
+        h.cursor_to(name);
+        h.keys("space");
+    }
+    h.keys("y");
+    h.cursor_to("beta");
+    h.keys("l p");
+    shoot(&h, "paste-clash");
+    h.keys("n h");
+
+    // The menu a right click brings up, and the trash.
+    let id = h.app.browser().id;
+    h.cursor_to("two.txt");
+    h.keys("d");
+    h.cursor_to("build.sh");
+    h.keys("d");
+    let index = h.names().iter().position(|n| *n == "three.tar.gz").unwrap();
+    h.send(Message::MenuOpen(MenuOn::Row { browser: id, index }));
+    if let Some(menu) = &mut h.app.menu {
+        menu.at = Some(iced::Point::new(430.0, 230.0));
+    }
+    shoot(&h, "menu");
+    h.send(Message::MenuClose);
+    h.keys("g b");
+    shoot(&h, "trash");
+}
+
+#[test]
+fn pasting_onto_taken_names_asks_what_to_do() {
+    let mut h = Harness::new();
+    let (root, beta) = (h.root.clone(), h.root.join("beta"));
+    let read = |path: PathBuf| fs::read_to_string(path).unwrap();
+    fs::write(root.join("one.txt"), "new one").unwrap();
+    fs::write(root.join("alpha/inner.txt"), "new inner").unwrap();
+    fs::create_dir(beta.join("alpha")).unwrap();
+    fs::write(beta.join("one.txt"), "old one").unwrap();
+    fs::write(beta.join("alpha/inner.txt"), "old inner").unwrap();
+    fs::write(beta.join("alpha/mine.txt"), "only here").unwrap();
+    h.send(Message::GoTo(root.clone()));
+    for name in ["alpha", "one.txt", "two.txt"] {
+        h.cursor_to(name);
+        h.keys("space");
+    }
+    h.keys("y");
+    h.cursor_to("beta");
+    h.keys("l");
+
+    // Two of the three are in the way: nothing happens until it is said
+    // what should.
+    h.keys("p");
+    let Some(Prompt::Clash { clashing, .. }) = &h.app.prompt else {
+        panic!("{:?}", h.app.prompt);
+    };
+    assert_eq!(*clashing, [root.join("alpha"), root.join("one.txt")]);
+    let _ = h.app.view();
+    assert_eq!(h.names(), ["alpha", "one.txt"]);
+    // No, escape, and a click outside the dialog all call it off.
+    h.keys("n p esc p");
+    h.send(Message::ClashAnswer(None));
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.names(), ["alpha", "one.txt"]);
+    assert_eq!(read(beta.join("one.txt")), "old one");
+
+    // Skipping pastes only what nothing is in the way of.
+    h.keys("p s");
+    assert_eq!(h.names(), ["alpha", "one.txt", "two.txt"]);
+    assert_eq!(read(beta.join("one.txt")), "old one");
+    assert_eq!(
+        h.app.status.text,
+        "Copied 1 item, 2 items already there and left as they were"
+    );
+
+    // Replacing puts what was there in the trash. The folder is merged:
+    // what only the old one held is still there.
+    h.keys("p r");
+    assert!(!h.app.status.is_error, "{}", h.app.status.text);
+    assert_eq!(
+        h.app.status.text,
+        "Copied 3 items, 3 items replaced and now in the trash"
+    );
+    assert_eq!(h.names(), ["alpha", "one.txt", "two.txt"]);
+    assert_eq!(read(beta.join("one.txt")), "new one");
+    assert_eq!(read(beta.join("alpha/inner.txt")), "new inner");
+    assert_eq!(read(beta.join("alpha/mine.txt")), "only here");
+    assert_eq!(
+        read(root.join("one.txt")),
+        "new one",
+        "a copy keeps the source"
+    );
+    assert_eq!(h.app.bin.list().unwrap().len(), 3, "nothing is lost");
+
+    // Undoing takes away what the paste made, and never the folder that
+    // was there before it.
+    h.keys("u");
+    assert!(!beta.join("one.txt").exists());
+    assert!(!beta.join("alpha/inner.txt").exists());
+    assert_eq!(read(beta.join("alpha/mine.txt")), "only here");
+
+    // A cut that replaces moves, and the cut is spent.
+    fs::write(beta.join("one.txt"), "in the way").unwrap();
+    h.send(Message::GoTo(root.clone()));
+    h.cursor_to("one.txt");
+    h.keys("x");
+    h.cursor_to("beta");
+    h.keys("l p r");
+    assert_eq!(read(beta.join("one.txt")), "new one");
+    assert!(!root.join("one.txt").exists());
+    assert!(h.app.yanked.is_none());
+    // Keeping both is what enter gives.
+    fs::write(root.join("one.txt"), "another").unwrap();
+    h.send(Message::GoTo(root.clone()));
+    h.cursor_to("one.txt");
+    h.keys("y");
+    h.cursor_to("beta");
+    h.keys("l p enter");
+    assert_eq!(read(beta.join("one (1).txt")), "another");
+}
+
+#[test]
+fn the_trash_is_looked_into_put_back_from_and_emptied() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    fs::write(root.join("one.txt"), "one").unwrap();
+    assert_eq!(h.app.places.last().unwrap().name, "Trash");
+    let trash = h.app.trash_home();
+    assert_eq!(h.app.places.last().unwrap().path, trash);
+
+    // Only the trash holds anything to put back, and empty says so.
+    h.keys("R");
+    assert_eq!(
+        h.app.status.text,
+        "Only what is in the trash can be put back"
+    );
+    h.keys("g X");
+    assert_eq!(h.app.status.text, "The trash is empty");
+    assert!(h.app.prompt.is_none());
+
+    for name in ["one.txt", "two.txt", "three.tar.gz"] {
+        h.cursor_to(name);
+        h.keys("d");
+    }
+    fs::write(root.join(".secret"), "s").unwrap();
+    h.keys(".");
+    h.cursor_to(".secret");
+    h.keys("d .");
+
+    // It lists what is in it under the names the things had, hidden or
+    // not, and says where the one under the cursor was.
+    h.keys("g b");
+    assert_eq!(h.app.browser().cwd, trash);
+    assert!(h.app.in_trash());
+    assert_eq!(h.names(), [".secret", "one.txt", "three.tar.gz", "two.txt"]);
+    h.cursor_to("one.txt");
+    let binned = h
+        .app
+        .binned(&h.app.browser().current().unwrap().path)
+        .unwrap();
+    assert_eq!(binned.from, root.join("one.txt"));
+    let _ = h.app.view();
+
+    // Nothing is made, pasted or renamed in it.
+    for keys in ["a", "A", "r", "p", "x", "E"] {
+        h.keys(keys);
+        assert_eq!(
+            h.app.status.text, "Nothing is changed in the trash. Put it back first",
+            "{keys}"
+        );
+        assert!(h.app.prompt.is_none(), "{keys}");
+    }
+
+    // One goes back where it was, and that can be undone.
+    h.cursor_to("one.txt");
+    h.keys("R");
+    assert_eq!(h.app.status.text, "Put back 1 item");
+    assert_eq!(fs::read_to_string(root.join("one.txt")).unwrap(), "one");
+    assert_eq!(h.names(), [".secret", "three.tar.gz", "two.txt"]);
+    h.keys("u");
+    assert!(!root.join("one.txt").exists());
+    assert_eq!(h.names(), [".secret", "one.txt", "three.tar.gz", "two.txt"]);
+    // Several marked ones go back together.
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("two.txt");
+    h.keys("space R");
+    assert!(root.join("one.txt").exists() && root.join("two.txt").exists());
+    assert_eq!(h.names(), [".secret", "three.tar.gz"]);
+
+    // Deleting here is for good, so it asks; trash and delete mean the same.
+    h.cursor_to("three.tar.gz");
+    h.keys("d");
+    assert!(matches!(
+        h.app.prompt,
+        Some(Prompt::ConfirmPurge {
+            everything: false,
+            ..
+        })
+    ));
+    let _ = h.app.view();
+    h.keys("n");
+    assert_eq!(h.names(), [".secret", "three.tar.gz"]);
+    h.keys("D y");
+    assert_eq!(h.app.status.text, "Deleted 1 item");
+    assert_eq!(h.names(), [".secret"]);
+    assert!(
+        h.app
+            .undo_stack
+            .last()
+            .is_none_or(|(what, _)| *what != "delete")
+    );
+
+    // Emptying takes the rest, from wherever it is asked.
+    h.send(Message::GoTo(root.clone()));
+    h.cursor_to("one.txt");
+    h.keys("d g X");
+    let Some(Prompt::ConfirmPurge {
+        paths,
+        everything: true,
+    }) = &h.app.prompt
+    else {
+        panic!("{:?}", h.app.prompt);
+    };
+    assert_eq!(paths.len(), 2);
+    let _ = h.app.view();
+    h.keys("y");
+    assert!(h.app.bin.list().unwrap().is_empty());
+    h.keys("g b");
+    assert_eq!(h.names(), [] as [&str; 0]);
+}
+
+/// The titles of the menu that is up, with a dash for each line.
+fn menu_titles(h: &Harness) -> Vec<String> {
+    let menu = h.app.menu.as_ref().expect("a menu is up");
+    menu.items
+        .iter()
+        .map(|item| match item {
+            MenuItem::Do { title, .. } => title.clone(),
+            MenuItem::Line => "-".to_string(),
+        })
+        .collect()
+}
+
+/// Chooses the item of the menu with this title.
+fn pick_from_menu(h: &mut Harness, wanted: &str) {
+    let index = menu_titles(h)
+        .iter()
+        .position(|title| title == wanted)
+        .unwrap_or_else(|| panic!("no {wanted} in {:?}", menu_titles(h)));
+    h.send(Message::MenuPick(index));
+}
+
+#[test]
+fn a_right_click_brings_up_a_menu_for_what_was_clicked() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    let id = h.app.browser().id;
+    let row = |h: &Harness, name: &str| MenuOn::Row {
+        browser: id,
+        index: h.names().iter().position(|n| *n == name).unwrap(),
+    };
+
+    // A click on something that is not marked is about that alone: the
+    // cursor goes there and the marks are dropped.
+    h.cursor_to("alpha");
+    h.keys("space space");
+    assert_eq!(h.app.browser().marked.len(), 2);
+    h.send(Message::MenuOpen(row(&h, "one.txt")));
+    assert_eq!(h.under_cursor(), "one.txt");
+    assert!(h.app.browser().marked.is_empty());
+    assert_eq!(
+        menu_titles(&h),
+        [
+            "Open",
+            "Open with…",
+            "-",
+            "Cut",
+            "Copy",
+            "Copy the path",
+            "-",
+            "Rename…",
+            "Compress…",
+            "-",
+            "Move to trash",
+            "Delete permanently"
+        ]
+    );
+    // Each names the key that does the same.
+    let menu = h.app.menu.clone().unwrap();
+    assert!(menu.items.contains(&MenuItem::Do {
+        title: "Cut".to_string(),
+        keys: "x".to_string(),
+        what: MenuDo::Action(Action::Cut),
+    }));
+    let _ = h.app.view();
+
+    // The keyboard goes along it, over the lines and round the ends, and
+    // the list underneath stays where it is.
+    assert_eq!(menu.cursor, 0);
+    h.keys("j j");
+    assert_eq!(h.app.menu.as_ref().unwrap().cursor, 3);
+    h.keys("k k k");
+    assert_eq!(h.app.menu.as_ref().unwrap().cursor, 11);
+    assert_eq!(h.under_cursor(), "one.txt");
+    // Any other key, or a click elsewhere, puts it away and does nothing.
+    h.keys("x");
+    assert!(h.app.menu.is_none() && h.app.yanked.is_none());
+    h.send(Message::MenuOpen(row(&h, "one.txt")));
+    h.send(Message::MenuClose);
+    assert!(h.app.menu.is_none());
+
+    // Choosing does what the item says.
+    h.send(Message::MenuOpen(row(&h, "one.txt")));
+    pick_from_menu(&mut h, "Move to trash");
+    assert!(h.app.menu.is_none());
+    assert!(!root.join("one.txt").exists());
+    // With enter too, on the item the keyboard is on.
+    h.send(Message::MenuOpen(row(&h, "two.txt")));
+    h.keys("j j j enter");
+    assert_eq!(
+        h.app.yanked.as_ref().map(|yank| yank.paths.clone()),
+        Some(vec![root.join("two.txt")])
+    );
+
+    // A click on one of several marked is about them all.
+    h.cursor_to("alpha");
+    h.keys("space space");
+    h.send(Message::MenuOpen(row(&h, "alpha")));
+    assert_eq!(h.app.browser().marked.len(), 2);
+    assert!(menu_titles(&h).contains(&"Rename together…".to_string()));
+    assert!(
+        menu_titles(&h).contains(&"Paste".to_string()),
+        "something is yanked"
+    );
+    h.send(Message::MenuClose);
+    h.keys("esc");
+
+    // An archive can be unpacked, and a folder opened in a tab of its own.
+    h.send(Message::MenuOpen(row(&h, "three.tar.gz")));
+    assert!(menu_titles(&h).contains(&"Extract here".to_string()));
+    h.send(Message::MenuOpen(row(&h, "alpha")));
+    assert!(!menu_titles(&h).contains(&"Open with…".to_string()));
+    pick_from_menu(&mut h, "Open in a new tab");
+    assert_eq!(h.app.tabs.len(), 2);
+    assert_eq!(h.app.browser().cwd, root.join("alpha"));
+
+    // Under the rows the menu is the folder's.
+    let id = h.app.browser().id;
+    h.send(Message::MenuOpen(MenuOn::Folder(id)));
+    let titles = menu_titles(&h);
+    assert_eq!(titles[..3], ["New folder…", "New file…", "Paste"]);
+    assert!(titles.contains(&"Bookmark this folder".to_string()));
+    let _ = h.app.view();
+    pick_from_menu(&mut h, "Bookmark this folder");
+    assert_eq!(h.app.bookmarks.len(), 1);
+
+    // A folder in the sidebar has one, and a bookmark can be taken away
+    // from it without going there.
+    h.send(Message::GoTo(root.clone()));
+    h.send(Message::MenuOpen(MenuOn::Place(root.join("alpha"))));
+    assert_eq!(
+        menu_titles(&h),
+        ["Open", "Open in a new tab", "-", "Remove the bookmark"]
+    );
+    pick_from_menu(&mut h, "Remove the bookmark");
+    assert!(h.app.bookmarks.is_empty());
+    assert_eq!(h.app.browser().cwd, root);
+    h.send(Message::MenuOpen(MenuOn::Place(root.join("beta"))));
+    pick_from_menu(&mut h, "Open");
+    assert_eq!(h.app.browser().cwd, root.join("beta"));
+
+    // The trash's own offers to empty it, and what is in it to be put back.
+    let trash = h.app.trash_home();
+    h.send(Message::MenuOpen(MenuOn::Place(trash.clone())));
+    assert_eq!(menu_titles(&h).last().unwrap(), "Empty the trash");
+    pick_from_menu(&mut h, "Open");
+    let id = h.app.browser().id;
+    h.send(Message::MenuOpen(MenuOn::Row {
+        browser: id,
+        index: 0,
+    }));
+    assert_eq!(menu_titles(&h)[..2], ["Put back", "Delete for good"]);
+    pick_from_menu(&mut h, "Put back");
+    assert!(root.join("one.txt").exists());
+
+    // A key asks for the menu of what the cursor is on, or of the folder
+    // when it is empty; and a question that is up keeps the screen.
+    h.keys("g m");
+    assert_eq!(menu_titles(&h)[0], "Empty the trash");
+    assert_eq!(h.app.menu.as_ref().unwrap().at, None);
+    let _ = h.app.view();
+    h.keys("esc");
+    h.send(Message::GoTo(root.clone()));
+    h.cursor_to("two.txt");
+    h.keys("D");
+    h.send(Message::MenuOpen(row(&h, "two.txt")));
+    assert!(h.app.menu.is_none());
+}
+
+#[test]
+fn files_are_dragged_out_and_dropped_in() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    let id = h.app.browser().id;
+    let index = |h: &Harness, name: &str| h.names().iter().position(|n| *n == name).unwrap();
+    let dragged = || DRAGGED.with_borrow(Vec::clone);
+    let press = |h: &mut Harness, name: &str| {
+        let index = index(h, name);
+        h.send(Message::RowPressed { browser: id, index });
+    };
+    DRAGGED.with_borrow_mut(Vec::clear);
+
+    // The mouse going down on a row and moving off makes a drag of it.
+    press(&mut h, "one.txt");
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    // With one list there is nowhere in the window to drop it.
+    assert_eq!(dragged(), [(vec![root.join("one.txt")], false)]);
+    // The press is spent: moving on does not drag again.
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    assert_eq!(dragged().len(), 1);
+    // A press that was somewhere else, or long ago, is no drag of a row.
+    press(&mut h, "one.txt");
+    let earlier = std::time::Instant::now() - Duration::from_secs(5);
+    h.send(Message::DragBegin(earlier));
+    assert_eq!(dragged().len(), 1);
+
+    // On one of several marked, everything marked goes; on one that is
+    // not, that one alone, and the marks stay.
+    h.cursor_to("alpha");
+    h.keys("space space");
+    press(&mut h, "beta");
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    assert_eq!(dragged()[1].0, [root.join("alpha"), root.join("beta")]);
+    press(&mut h, "two.txt");
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    assert_eq!(dragged()[2].0, [root.join("two.txt")]);
+    assert_eq!(h.app.browser().marked.len(), 2);
+    h.keys("esc");
+    // Nothing is dragged from under a question.
+    h.cursor_to("two.txt");
+    h.keys("D");
+    press(&mut h, "one.txt");
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    assert_eq!(dragged().len(), 3);
+    h.keys("n");
+
+    // What is dropped on the window is copied into the folder in front.
+    let elsewhere = root.parent().unwrap().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("dropped.txt"), "from outside").unwrap();
+    fs::write(elsewhere.join("one.txt"), "another one").unwrap();
+    let drop = |paths: Vec<PathBuf>| {
+        Message::Dropped(crate::dnd::Event::Dropped {
+            paths,
+            x: 10.0,
+            y: 10.0,
+            own: false,
+        })
+    };
+    h.send(drop(vec![
+        elsewhere.join("dropped.txt"),
+        elsewhere.join("gone.txt"),
+    ]));
+    assert_eq!(h.app.status.text, "Copied 1 item");
+    assert_eq!(
+        fs::read_to_string(root.join("dropped.txt")).unwrap(),
+        "from outside"
+    );
+    assert!(elsewhere.join("dropped.txt").exists(), "a drop copies");
+    // Where the name is taken it asks, as a paste does.
+    h.send(drop(vec![elsewhere.join("one.txt")]));
+    assert!(matches!(h.app.prompt, Some(Prompt::Clash { .. })));
+    // A second drop waits for the answer.
+    h.send(drop(vec![elsewhere.join("dropped.txt")]));
+    assert_eq!(
+        h.app.status.text,
+        "Answer what is asked first, then drop again"
+    );
+    h.keys("r");
+    assert_eq!(
+        fs::read_to_string(root.join("one.txt")).unwrap(),
+        "another one"
+    );
+
+    // Nothing is dropped into the trash.
+    h.keys("g b");
+    h.send(drop(vec![elsewhere.join("dropped.txt")]));
+    assert!(
+        h.app
+            .status
+            .text
+            .starts_with("Nothing is dropped into the trash")
+    );
+    assert!(
+        h.app.bin.list().unwrap().len() == 1,
+        "only what was replaced"
+    );
+}
+
+#[test]
+fn files_are_dragged_from_one_pane_to_the_other() {
+    use crate::dnd::Event;
+
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    DRAGGED.with_borrow_mut(Vec::clear);
+    // Two lists side by side: the root on the left, beta on the right.
+    h.keys("w");
+    let (left, right) = (h.app.tab().panes[0].id, h.app.tab().panes[1].id);
+    h.keys("tab");
+    h.cursor_to("beta");
+    h.keys("l tab");
+    assert_eq!(h.app.tab().panes[1].cwd, root.join("beta"));
+    assert_eq!(h.app.browser().id, left);
+
+    // Where each list is, from the window and the layout: the sidebar is
+    // on the left of them and the preview on the right.
+    let sidebar = h.app.config.layout.sidebar_width + 1.0;
+    let lists = h.app.window_width - sidebar - h.app.config.layout.preview_width - 1.0;
+    let (in_left, in_right) = (sidebar + lists * 0.25, sidebar + lists * 0.75);
+    assert_eq!(h.app.pane_at(in_left), Some(left));
+    assert_eq!(h.app.pane_at(in_right), Some(right));
+    assert_eq!(h.app.pane_at(sidebar - 5.0), None);
+    assert_eq!(h.app.pane_at(sidebar + lists + 5.0), None);
+
+    // A drag that begins with the view split may come back to the window.
+    let index = h.names().iter().position(|n| *n == "one.txt").unwrap();
+    h.cursor_to("two.txt");
+    h.keys("space");
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.send(Message::RowPressed {
+        browser: left,
+        index,
+    });
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    let (paths, within) = DRAGGED.with_borrow(|dragged| dragged[0].clone());
+    assert_eq!(paths, [root.join("one.txt"), root.join("two.txt")]);
+    assert!(within);
+
+    // Over the other list, that list says it would take them; over the one
+    // they came from nothing does, since a drop there changes nothing.
+    let over = |x: f32| {
+        Message::Dropped(Event::Over {
+            x: x as f64,
+            y: 300.0,
+            own: true,
+        })
+    };
+    let drop = |paths: &[PathBuf], x: f32| {
+        Message::Dropped(Event::Dropped {
+            paths: paths.to_vec(),
+            x: x as f64,
+            y: 300.0,
+            own: true,
+        })
+    };
+    h.send(over(in_left));
+    assert_eq!(h.app.drop_over, None);
+    h.send(over(in_right));
+    assert_eq!(h.app.drop_over, Some(right));
+    let _ = h.app.view();
+    h.send(Message::Dropped(Event::Left));
+    assert_eq!(h.app.drop_over, None);
+
+    // Dropped where they came from, nothing happens.
+    h.send(over(in_left));
+    h.send(drop(&paths, in_left));
+    assert!(h.app.menu.is_none() && h.app.prompt.is_none());
+    assert!(root.join("one.txt").exists());
+
+    // Dropped on the other list, what to do is asked there.
+    h.send(Message::RowPressed {
+        browser: left,
+        index,
+    });
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    h.send(over(in_right));
+    h.send(drop(&paths, in_right));
+    assert_eq!(h.app.drop_over, None);
+    assert_eq!(menu_titles(&h), ["Move here", "Copy here", "-", "Cancel"]);
+    assert_eq!(
+        h.app.menu.as_ref().unwrap().at,
+        Some(iced::Point::new(in_right, 300.0))
+    );
+    let _ = h.app.view();
+    // Cancel leaves everything where it was.
+    pick_from_menu(&mut h, "Cancel");
+    assert!(root.join("one.txt").exists() && !root.join("beta/one.txt").exists());
+
+    // Copy keeps what was dragged; the list it went to has the keyboard.
+    h.send(drop(&paths, in_right));
+    pick_from_menu(&mut h, "Copy here");
+    assert_eq!(h.app.status.text, "Copied 2 items");
+    assert_eq!(h.app.browser().id, right);
+    assert!(root.join("one.txt").exists() && root.join("beta/one.txt").exists());
+    // Move is what enter gives. The names are taken now, so that is asked
+    // about as for any paste; and what was moved is no longer marked.
+    h.send(drop(&paths, in_right));
+    h.keys("enter");
+    assert!(matches!(
+        h.app.prompt,
+        Some(Prompt::Clash { cut: true, .. })
+    ));
+    h.keys("r");
+    assert!(!root.join("one.txt").exists() && !root.join("two.txt").exists());
+    assert!(root.join("beta/two.txt").exists());
+    assert!(h.app.tab().panes[0].marked.is_empty());
+    // Undo puts them back in the list they came from.
+    h.keys("u");
+    assert!(root.join("one.txt").exists() && root.join("two.txt").exists());
+
+    // What comes from another program lands in the list it is dropped on,
+    // not the one with the keyboard.
+    let elsewhere = root.parent().unwrap().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("dropped.txt"), "from outside").unwrap();
+    h.keys("tab");
+    assert_eq!(h.app.browser().id, left);
+    h.send(Message::Dropped(Event::Dropped {
+        paths: vec![elsewhere.join("dropped.txt")],
+        x: in_right as f64,
+        y: 300.0,
+        own: false,
+    }));
+    assert!(root.join("beta/dropped.txt").exists());
+    assert!(!root.join("dropped.txt").exists());
+    // Off the lists, on the sidebar say, it is the one with the keyboard.
+    h.keys("tab");
+    h.send(Message::Dropped(Event::Dropped {
+        paths: vec![elsewhere.join("dropped.txt")],
+        x: 20.0,
+        y: 300.0,
+        own: false,
+    }));
+    assert!(root.join("dropped.txt").exists());
+}
+
+/// A drag between the panes of a split view, to look at.
+#[test]
+#[ignore = "writes images to target/screenshots"]
+fn renders_screenshots_of_a_drag_between_panes() {
+    let mut h = Harness::new();
+    h.keys("w tab");
+    h.cursor_to("beta");
+    h.keys("l tab");
+    let (left, right) = (h.app.tab().panes[0].id, h.app.tab().panes[1].id);
+    let index = h.names().iter().position(|n| *n == "one.txt").unwrap();
+    h.send(Message::RowPressed {
+        browser: left,
+        index,
+    });
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    h.app.drop_over = Some(right);
+    shoot(&h, "drag-over-pane");
+    h.send(Message::Dropped(crate::dnd::Event::Dropped {
+        paths: vec![h.root.join("one.txt")],
+        x: 640.0,
+        y: 260.0,
+        own: true,
+    }));
+    shoot(&h, "drag-dropped");
 }

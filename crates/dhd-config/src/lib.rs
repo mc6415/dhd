@@ -78,6 +78,20 @@ impl Config {
 }
 
 /// What a sort order chosen while running applies to.
+/// What opening a program does: a compiled one, a script that may be
+/// run, a `.desktop` launcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Programs {
+    /// Asks first, with a terminal on offer.
+    #[default]
+    Ask,
+    /// Runs it. One not yet marked as runnable is still asked about.
+    Run,
+    /// Hands it to the desktop like any other file.
+    Open,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortScope {
@@ -123,6 +137,10 @@ pub struct General {
     /// The terminal "open a terminal here" starts, with any arguments.
     /// Empty looks for one: `$TERMINAL`, then the usual ones.
     pub terminal: String,
+    /// What opening a program does.
+    pub programs: Programs,
+    /// Whether files can be dragged out of the window and dropped into it.
+    pub drag_and_drop: bool,
 }
 
 /// The archive kinds `general.archive_format` accepts.
@@ -157,6 +175,8 @@ impl Default for General {
             sort_scope: SortScope::Folder,
             all_destinations: false,
             terminal: String::new(),
+            programs: Programs::Ask,
+            drag_and_drop: true,
         }
     }
 }

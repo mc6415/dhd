@@ -2,6 +2,9 @@
 
 mod app;
 mod browser;
+// Tests have no compositor: there only its lists of addresses are used.
+#[cfg_attr(test, allow(dead_code))]
+mod dnd;
 mod format;
 mod icons;
 mod keys;

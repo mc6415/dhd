@@ -103,6 +103,10 @@ actions! {
     Jump, "jump", "Jump to folder";
     CommandPalette, "command_palette", "Command palette";
     Themes, "themes", "Choose a theme";
+    GoTrash, "go_trash", "Go to the trash";
+    Restore, "restore", "Put back from the trash";
+    EmptyTrash, "empty_trash", "Empty the trash";
+    Menu, "menu", "Menu for this item";
     Stop, "stop", "Stop the running operation";
     Cancel, "cancel", "Cancel and clear";
     Quit, "quit", "Quit";
@@ -305,6 +309,10 @@ impl Preset {
                 ("c p", CopyPath),
                 ("b", Bookmark),
                 ("g e", Eject),
+                ("g b", GoTrash),
+                ("R", Restore),
+                ("g X", EmptyTrash),
+                ("g m", Menu),
                 ("g l", GoTo),
                 ("ctrl+l", GoTo),
                 ("g c", Connect),
@@ -373,6 +381,10 @@ impl Preset {
                 ("ctrl+shift+c", CopyPath),
                 ("ctrl+d", Bookmark),
                 ("ctrl+shift+u", Eject),
+                ("ctrl+shift+b", GoTrash),
+                ("ctrl+shift+r", Restore),
+                ("ctrl+shift+delete", EmptyTrash),
+                ("shift+f10", Menu),
                 ("ctrl+l", GoTo),
                 ("ctrl+k", Connect),
                 ("ctrl+shift+o", OpenWith),
@@ -649,9 +661,11 @@ mod tests {
         let keys: Vec<&str> = after_g.iter().map(|(keys, _)| keys.as_str()).collect();
         assert_eq!(
             keys,
-            ["c", "d", "e", "g", "h", "l", "o", "p", "s", "t", "T"]
+            [
+                "b", "c", "d", "e", "g", "h", "l", "m", "o", "p", "s", "t", "T", "X"
+            ]
         );
-        assert_eq!(after_g[3].1, Lookup::Action(Action::CursorTop));
+        assert_eq!(after_g[4].1, Lookup::Action(Action::CursorTop));
         assert!(keymap.continuations(&seq("g g")).is_empty());
         assert!(keymap.continuations(&seq("j")).is_empty());
         // With nothing pressed, everything can follow.

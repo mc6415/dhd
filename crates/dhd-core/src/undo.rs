@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use crate::ops::{self, Control, Report};
 use crate::{Error, Result};
@@ -21,6 +22,102 @@ pub trait Bin: Send + Sync + std::fmt::Debug {
     /// Puts back, where they came from, the things last discarded from
     /// these paths. One answer for each path, in order.
     fn restore(&self, paths: &[PathBuf]) -> Vec<Result<()>>;
+    /// The folder that stands for the bin when it is looked into. Listing
+    /// it shows everything in the bin, wherever each thing is kept.
+    fn home(&self) -> PathBuf;
+    /// Everything in the bin.
+    fn list(&self) -> Result<Vec<Binned>>;
+    /// Puts things back where they came from, named by where they are
+    /// kept. Each answer is where the thing is again, in order.
+    fn put_back(&self, kept: &[PathBuf]) -> Vec<Result<PathBuf>>;
+    /// Removes things from the bin for good, named by where they are kept.
+    /// One answer for each, in order.
+    fn purge(&self, kept: &[PathBuf]) -> Vec<Result<()>>;
+}
+
+/// Puts things in the bin back where they came from, named by where they
+/// are kept. `done` holds where each is again.
+pub fn put_back(kept: &[PathBuf], bin: &dyn Bin, control: &Control) -> Report {
+    let mut report = Report::default();
+    for (kept, result) in kept.iter().zip(bin.put_back(kept)) {
+        match result {
+            Ok(back) => report.done.push(back),
+            Err(error) => report.failed.push((kept.clone(), error)),
+        }
+        control.item_done();
+    }
+    report
+}
+
+/// Removes things from the bin for good, named by where they are kept.
+pub fn purge(kept: &[PathBuf], bin: &dyn Bin, control: &Control) -> Report {
+    let mut report = Report::default();
+    for (kept, result) in kept.iter().zip(bin.purge(kept)) {
+        match result {
+            Ok(()) => report.done.push(kept.clone()),
+            Err(error) => report.failed.push((kept.clone(), error)),
+        }
+        control.item_done();
+    }
+    report
+}
+
+/// Something in the bin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binned {
+    /// Where it is kept while it is in the bin.
+    pub kept: PathBuf,
+    /// Where it was, and goes back to.
+    pub from: PathBuf,
+    /// When it was put in the bin, if that is known.
+    pub when: Option<SystemTime>,
+}
+
+/// Where the desktop keeps something its trash lists: the trash says where
+/// its note about the thing is (`…/info/name.trashinfo`), and the thing is
+/// beside that (`…/files/name`).
+fn kept_at(item: &::trash::TrashItem) -> Option<PathBuf> {
+    let info = Path::new(&item.id);
+    let name = info.file_stem()?;
+    Some(info.parent()?.parent()?.join("files").join(name))
+}
+
+/// The desktop's trash, with where each thing in it is kept.
+fn desktop_items() -> Result<Vec<(PathBuf, ::trash::TrashItem)>> {
+    let listed = ::trash::os_limited::list().map_err(|error| Error::Trash(error.to_string()))?;
+    Ok(listed
+        .into_iter()
+        .filter_map(|item| Some((kept_at(&item)?, item)))
+        .collect())
+}
+
+/// Does `act` to each of the things kept at these places in the desktop's
+/// trash.
+fn on_desktop_items<T>(
+    kept: &[PathBuf],
+    act: impl Fn(::trash::TrashItem) -> Result<T>,
+) -> Vec<Result<T>> {
+    let items = match desktop_items() {
+        Ok(items) => items,
+        Err(error) => {
+            return kept
+                .iter()
+                .map(|_| Err(Error::Trash(error.to_string())))
+                .collect();
+        }
+    };
+    kept.iter()
+        .map(|kept| {
+            let found = items.iter().find(|(at, _)| at == kept);
+            match found {
+                Some((_, item)) => act(item.clone()),
+                None => Err(Error::Trash(format!(
+                    "{} is no longer in the trash",
+                    kept.display()
+                ))),
+            }
+        })
+        .collect()
 }
 
 /// The desktop's trash.
@@ -65,6 +162,43 @@ impl Bin for DesktopBin {
             })
             .collect()
     }
+
+    fn home(&self) -> PathBuf {
+        dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("/"))
+            .join("Trash/files")
+    }
+
+    fn list(&self) -> Result<Vec<Binned>> {
+        Ok(desktop_items()?
+            .into_iter()
+            .map(|(kept, item)| Binned {
+                kept,
+                from: item.original_path(),
+                when: u64::try_from(item.time_deleted)
+                    .ok()
+                    .map(|seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)),
+            })
+            .collect())
+    }
+
+    fn put_back(&self, kept: &[PathBuf]) -> Vec<Result<PathBuf>> {
+        on_desktop_items(kept, |item| {
+            let from = item.original_path();
+            ::trash::os_limited::restore_all([item])
+                .map(|()| from)
+                .map_err(|error| match error {
+                    ::trash::Error::RestoreCollision { path, .. } => Error::AlreadyExists(path),
+                    other => Error::Trash(other.to_string()),
+                })
+        })
+    }
+
+    fn purge(&self, kept: &[PathBuf]) -> Vec<Result<()>> {
+        on_desktop_items(kept, |item| {
+            ::trash::os_limited::purge_all([item]).map_err(|error| Error::Trash(error.to_string()))
+        })
+    }
 }
 
 /// A bin that is a plain folder. For tests, which must never touch the
@@ -74,6 +208,20 @@ pub struct FolderBin {
     folder: PathBuf,
     /// Where each thing came from and where it is kept, oldest first.
     kept: Mutex<Vec<(PathBuf, PathBuf)>>,
+}
+
+impl FolderBin {
+    /// Takes one thing out of the list by where it is kept.
+    fn take(&self, kept: &Path) -> Result<(PathBuf, PathBuf)> {
+        let mut all = self.kept.lock().expect("no one panics holding this");
+        match all.iter().position(|(_, slot)| slot == kept) {
+            Some(index) => Ok(all.remove(index)),
+            None => Err(Error::Trash(format!(
+                "{} is no longer in the trash",
+                kept.display()
+            ))),
+        }
+    }
 }
 
 impl FolderBin {
@@ -120,6 +268,57 @@ impl Bin for FolderBin {
                 fs::rename(&kept[index].1, path).map_err(|error| Error::io(path, error))?;
                 kept.remove(index);
                 Ok(())
+            })
+            .collect()
+    }
+
+    fn home(&self) -> PathBuf {
+        self.folder.clone()
+    }
+
+    fn list(&self) -> Result<Vec<Binned>> {
+        let kept = self.kept.lock().expect("no one panics holding this");
+        Ok(kept
+            .iter()
+            .map(|(from, slot)| Binned {
+                kept: slot.clone(),
+                from: from.clone(),
+                when: fs::symlink_metadata(slot)
+                    .and_then(|meta| meta.modified())
+                    .ok(),
+            })
+            .collect())
+    }
+
+    fn put_back(&self, kept: &[PathBuf]) -> Vec<Result<PathBuf>> {
+        kept.iter()
+            .map(|slot| {
+                let (from, slot) = self.take(slot)?;
+                let back = if fs::symlink_metadata(&from).is_ok() {
+                    Err(Error::AlreadyExists(from.clone()))
+                } else {
+                    fs::rename(&slot, &from).map_err(|error| Error::io(&from, error))
+                };
+                if let Err(error) = back {
+                    let mut all = self.kept.lock().expect("no one panics holding this");
+                    all.push((from, slot));
+                    return Err(error);
+                }
+                Ok(from)
+            })
+            .collect()
+    }
+
+    fn purge(&self, kept: &[PathBuf]) -> Vec<Result<()>> {
+        kept.iter()
+            .map(|slot| {
+                let (_, slot) = self.take(slot)?;
+                let gone = if fs::symlink_metadata(&slot).is_ok_and(|meta| meta.is_dir()) {
+                    fs::remove_dir_all(&slot)
+                } else {
+                    fs::remove_file(&slot)
+                };
+                gone.map_err(|error| Error::io(&slot, error))
             })
             .collect()
     }
@@ -233,7 +432,13 @@ fn move_back(pairs: &[(PathBuf, PathBuf)], control: &Control) -> Report {
         let moved = if exists(before) {
             Err(Error::AlreadyExists(before.clone()))
         } else {
-            ops::move_to(&at, before, control)
+            // The folder it was in may have gone with it, when what was
+            // moved was a folder merged into another.
+            before
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .map_err(|error| Error::io(before, error))
+                .and_then(|()| ops::move_to(&at, before, control))
         };
         match moved {
             Ok(()) => {
@@ -424,5 +629,48 @@ mod tests {
             .map(|entry| entry.file_name())
             .collect();
         assert_eq!(left.len(), 4, "no spare names left behind: {left:?}");
+    }
+
+    #[test]
+    fn the_bin_can_be_looked_into_emptied_and_put_back_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = FolderBin::new(dir.path().join("bin"));
+        let (a, b, c) = (
+            dir.path().join("a.txt"),
+            dir.path().join("b.txt"),
+            dir.path().join("c.txt"),
+        );
+        for path in [&a, &b, &c] {
+            write(path, "x");
+            bin.discard(path).unwrap();
+        }
+        assert_eq!(bin.home(), dir.path().join("bin"));
+        let listed = bin.list().unwrap();
+        let from: Vec<&PathBuf> = listed.iter().map(|item| &item.from).collect();
+        assert_eq!(from, [&a, &b, &c]);
+        assert!(
+            listed
+                .iter()
+                .all(|item| item.kept.exists() && item.when.is_some())
+        );
+
+        // One goes back, by where it is kept.
+        let back = bin.put_back(&[listed[1].kept.clone()]);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].as_ref().unwrap(), &b);
+        assert!(b.exists());
+        // One that would land on something stays in the bin.
+        write(&a, "in the way");
+        assert!(matches!(
+            bin.put_back(&[listed[0].kept.clone()])[0],
+            Err(Error::AlreadyExists(_))
+        ));
+        assert_eq!(bin.list().unwrap().len(), 2);
+
+        // One goes for good, and asking twice says it has gone.
+        let gone = bin.purge(&[listed[2].kept.clone()]);
+        assert!(gone[0].is_ok() && !listed[2].kept.exists());
+        assert!(bin.purge(&[listed[2].kept.clone()])[0].is_err());
+        assert_eq!(bin.holds(), std::slice::from_ref(&a));
     }
 }

@@ -575,9 +575,11 @@ dependencies = [
  "iced_runtime",
  "iced_test",
  "image",
+ "libc",
  "open",
  "tempfile",
  "tokio",
+ "wayland-client",
 ]
 
 [[package]]

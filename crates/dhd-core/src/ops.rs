@@ -77,8 +77,15 @@ pub struct Report {
     pub done: Vec<PathBuf>,
     /// For moves and renames: where each thing was, and where it is now.
     pub moved: Vec<(PathBuf, PathBuf)>,
-    /// Sources left untouched because the operation would change nothing.
+    /// Sources left untouched because the operation would change nothing,
+    /// or because something of that name was there and was to be kept.
     pub skipped: Vec<PathBuf>,
+    /// For copies: what was not there before, the outermost of each. Taking
+    /// the copy back removes these and nothing else, which matters when a
+    /// folder was copied into one that was already there.
+    pub made: Vec<PathBuf>,
+    /// What was in the way and went to the bin to make room.
+    pub replaced: Vec<PathBuf>,
     pub failed: Vec<(PathBuf, Error)>,
 }
 
@@ -113,13 +120,42 @@ pub(crate) fn each(
     report
 }
 
+/// What to do with something that is going where its name is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Clash {
+    /// It goes in under a numbered name, beside what is there.
+    #[default]
+    KeepBoth,
+    /// It takes the place of what is there, which goes to the bin. A
+    /// folder going onto a folder is merged into it, and only the files
+    /// inside that clash are replaced.
+    Replace,
+    /// It is left where it was.
+    Skip,
+}
+
+/// The sources whose names are taken in `dest_dir`. One that is already in
+/// that folder does not count: copying it there makes a duplicate, and
+/// moving it there does nothing.
+pub fn clashes(sources: &[PathBuf], dest_dir: &Path) -> Vec<PathBuf> {
+    sources
+        .iter()
+        .filter(|source| source.parent() != Some(dest_dir))
+        .filter(|source| {
+            source
+                .file_name()
+                .is_some_and(|name| fs::symlink_metadata(dest_dir.join(name)).is_ok())
+        })
+        .cloned()
+        .collect()
+}
+
 /// Copies each source into `dest_dir`. Nothing is overwritten: a name that is
 /// already taken gets a numbered suffix. A copy that is cancelled part-way
 /// leaves no half-made item behind.
 pub fn copy_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Report {
     each(sources, control, |source, report| {
-        report.done.push(copy_one(source, dest_dir, control)?);
-        Ok(())
+        place(source, dest_dir, Way::Copy, None, control, report)
     })
 }
 
@@ -127,15 +163,141 @@ pub fn copy_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Rep
 /// is already in `dest_dir` is skipped.
 pub fn move_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Report {
     each(sources, control, |source, report| {
-        match move_one(source, dest_dir, control)? {
-            Some(dest) => {
-                report.moved.push((source.to_path_buf(), dest.clone()));
-                report.done.push(dest);
+        place(source, dest_dir, Way::Move, None, control, report)
+    })
+}
+
+/// [`copy_into`], with a say in what happens where a name is taken.
+pub fn copy_into_with(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    clash: Clash,
+    bin: &dyn Bin,
+    control: &Control,
+) -> Report {
+    each(sources, control, |source, report| {
+        place(
+            source,
+            dest_dir,
+            Way::Copy,
+            Some((clash, bin)),
+            control,
+            report,
+        )
+    })
+}
+
+/// [`move_into`], with a say in what happens where a name is taken.
+pub fn move_into_with(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    clash: Clash,
+    bin: &dyn Bin,
+    control: &Control,
+) -> Report {
+    each(sources, control, |source, report| {
+        place(
+            source,
+            dest_dir,
+            Way::Move,
+            Some((clash, bin)),
+            control,
+            report,
+        )
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Copy,
+    Move,
+}
+
+impl Way {
+    /// Puts `source` at `dest`, which is free, and notes it.
+    fn put(self, source: &Path, dest: &Path, control: &Control, report: &mut Report) -> Result<()> {
+        match self {
+            Self::Copy => {
+                copy_tidily(source, dest, control)?;
+                report.made.push(dest.to_path_buf());
             }
-            None => report.skipped.push(source.to_path_buf()),
+            Self::Move => {
+                move_to(source, dest, control)?;
+                report
+                    .moved
+                    .push((source.to_path_buf(), dest.to_path_buf()));
+            }
         }
         Ok(())
-    })
+    }
+}
+
+/// Puts one source into `dest_dir`.
+fn place(
+    source: &Path,
+    dest_dir: &Path,
+    way: Way,
+    clash: Option<(Clash, &dyn Bin)>,
+    control: &Control,
+    report: &mut Report,
+) -> Result<()> {
+    let name = file_name(source)?;
+    let already_there = source.parent() == Some(dest_dir);
+    if already_there && way == Way::Move {
+        report.skipped.push(source.to_path_buf());
+        return Ok(());
+    }
+    ensure_not_into_itself(source, dest_dir)?;
+    let wanted = dest_dir.join(&name);
+    let taken = fs::symlink_metadata(&wanted).is_ok();
+    match clash {
+        Some((Clash::Skip, _)) if taken && !already_there => {
+            report.skipped.push(source.to_path_buf());
+        }
+        Some((Clash::Replace, bin)) if taken && !already_there => {
+            merge(source, &wanted, way, bin, control, report)?;
+            report.done.push(wanted);
+        }
+        _ => {
+            let dest = unique_destination(dest_dir, &name);
+            way.put(source, &dest, control, report)?;
+            report.done.push(dest);
+        }
+    }
+    Ok(())
+}
+
+/// Puts `source` at `dest` whatever is there: a folder onto a folder goes
+/// in beside what that holds, and anything else that is in the way goes to
+/// the bin first.
+fn merge(
+    source: &Path,
+    dest: &Path,
+    way: Way,
+    bin: &dyn Bin,
+    control: &Control,
+    report: &mut Report,
+) -> Result<()> {
+    control.check()?;
+    let is_folder = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    if fs::symlink_metadata(dest).is_err() {
+        return way.put(source, dest, control, report);
+    }
+    if is_folder(source) && is_folder(dest) {
+        for item in fs::read_dir(source).map_err(|e| Error::io(source, e))? {
+            let item = item.map_err(|e| Error::io(source, e))?;
+            let onto = dest.join(item.file_name());
+            merge(&item.path(), &onto, way, bin, control, report)?;
+        }
+        // Everything in it has gone across, so it is empty and goes too.
+        if way == Way::Move {
+            fs::remove_dir(source).map_err(|e| Error::io(source, e))?;
+        }
+        return Ok(());
+    }
+    bin.discard(dest)?;
+    report.replaced.push(dest.to_path_buf());
+    way.put(source, dest, control, report)
 }
 
 /// Moves each path to the trash, from where it can be restored.
@@ -307,23 +469,6 @@ fn ensure_not_into_itself(source: &Path, dest_dir: &Path) -> Result<()> {
         return Err(Error::IntoItself(source.to_path_buf()));
     }
     Ok(())
-}
-
-fn copy_one(source: &Path, dest_dir: &Path, control: &Control) -> Result<PathBuf> {
-    ensure_not_into_itself(source, dest_dir)?;
-    let dest = unique_destination(dest_dir, &file_name(source)?);
-    copy_tidily(source, &dest, control)?;
-    Ok(dest)
-}
-
-fn move_one(source: &Path, dest_dir: &Path, control: &Control) -> Result<Option<PathBuf>> {
-    if source.parent() == Some(dest_dir) {
-        return Ok(None);
-    }
-    ensure_not_into_itself(source, dest_dir)?;
-    let dest = unique_destination(dest_dir, &file_name(source)?);
-    move_to(source, &dest, control)?;
-    Ok(Some(dest))
 }
 
 /// Moves `source` to `dest`, which must not exist.
@@ -721,5 +866,109 @@ mod tests {
             unique_destination(dir.path(), ".bashrc"),
             dir.path().join(".bashrc (1)")
         );
+    }
+
+    #[test]
+    fn a_taken_name_is_kept_beside_replaced_or_skipped() {
+        use crate::undo::FolderBin;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dest) = (dir.path().join("src"), dir.path().join("dest"));
+        let fresh = || {
+            let _ = fs::remove_dir_all(&src);
+            let _ = fs::remove_dir_all(&dest);
+            for folder in [src.join("album/deep"), dest.join("album/deep")] {
+                fs::create_dir_all(folder).unwrap();
+            }
+            write(&src.join("notes.txt"), "new notes");
+            write(&src.join("only.txt"), "only here");
+            write(&src.join("album/one.jpg"), "new one");
+            write(&src.join("album/two.jpg"), "new two");
+            write(&src.join("album/deep/three.jpg"), "new three");
+            write(&dest.join("notes.txt"), "old notes");
+            write(&dest.join("album/one.jpg"), "old one");
+            write(&dest.join("album/kept.jpg"), "was here");
+            write(&dest.join("album/deep/three.jpg"), "old three");
+        };
+        let sources = || {
+            vec![
+                src.join("notes.txt"),
+                src.join("only.txt"),
+                src.join("album"),
+            ]
+        };
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap();
+        let control = Control::new();
+
+        fresh();
+        assert_eq!(
+            clashes(&sources(), &dest),
+            [src.join("notes.txt"), src.join("album")]
+        );
+        // What is already in the folder does not clash with itself.
+        assert!(clashes(&[dest.join("notes.txt")], &dest).is_empty());
+
+        // Skipping leaves both sides of a clash as they were.
+        let bin = FolderBin::new(dir.path().join("bin"));
+        let report = copy_into_with(&sources(), &dest, Clash::Skip, &bin, &control);
+        assert_eq!(report.skipped, [src.join("notes.txt"), src.join("album")]);
+        assert_eq!(report.made, [dest.join("only.txt")]);
+        assert_eq!(read(dest.join("notes.txt")), "old notes");
+        assert!(!dest.join("album/two.jpg").exists());
+
+        // Keeping both numbers the newcomer.
+        fresh();
+        let report = copy_into_with(&sources(), &dest, Clash::KeepBoth, &bin, &control);
+        assert!(report.is_clean() && report.replaced.is_empty());
+        assert_eq!(read(dest.join("notes (1).txt")), "new notes");
+        assert_eq!(read(dest.join("notes.txt")), "old notes");
+        assert!(dest.join("album (1)/two.jpg").exists());
+
+        // Replacing puts the old file in the bin, and merges folders: what
+        // was only in the old one stays, and only what clashes is replaced.
+        fresh();
+        let report = copy_into_with(&sources(), &dest, Clash::Replace, &bin, &control);
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(read(dest.join("notes.txt")), "new notes");
+        assert_eq!(read(dest.join("album/one.jpg")), "new one");
+        assert_eq!(read(dest.join("album/two.jpg")), "new two");
+        assert_eq!(read(dest.join("album/deep/three.jpg")), "new three");
+        assert_eq!(read(dest.join("album/kept.jpg")), "was here");
+        assert_eq!(
+            read(src.join("album/one.jpg")),
+            "new one",
+            "a copy leaves the source"
+        );
+        let mut replaced = report.replaced.clone();
+        replaced.sort();
+        assert_eq!(
+            replaced,
+            [
+                dest.join("album/deep/three.jpg"),
+                dest.join("album/one.jpg"),
+                dest.join("notes.txt"),
+            ]
+        );
+        assert_eq!(bin.holds().len(), 3, "nothing is lost");
+        assert_eq!(report.done.len(), 3);
+        // Taking the copy back removes what it made, never the folder that
+        // was there before.
+        assert!(!report.made.contains(&dest.join("album")));
+        assert!(report.made.contains(&dest.join("album/two.jpg")));
+
+        // Moving the same way empties the folder it merges from.
+        fresh();
+        let report = move_into_with(&sources(), &dest, Clash::Replace, &bin, &control);
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert!(!src.join("album").exists() && !src.join("notes.txt").exists());
+        assert_eq!(read(dest.join("album/deep/three.jpg")), "new three");
+        assert_eq!(read(dest.join("album/kept.jpg")), "was here");
+        // And it can be moved back, folder and all.
+        let back = crate::undo::Undo::of_moves(&report).unwrap();
+        let undone = back.apply(&bin, &control);
+        assert!(undone.is_clean(), "{:?}", undone.failed);
+        assert_eq!(read(src.join("album/deep/three.jpg")), "new three");
+        assert_eq!(read(src.join("notes.txt")), "new notes");
+        assert_eq!(read(dest.join("album/kept.jpg")), "was here");
     }
 }

@@ -10,6 +10,8 @@ dhd-config.workspace = true
 dhd-core.workspace = true
 dhd-plugin.workspace = true
 dirs.workspace = true
+libc = "0.2"
+wayland-client = { version = "0.31", features = ["system"] }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "wayland", "tokio", "image-without-codecs", "svg"] }
 open = "5"
 tokio = { version = "1", features = ["rt"] }

@@ -72,6 +72,8 @@ Press `:` for the command palette: it lists every action with its keys. The vim 
 | `space`, `ctrl+a` | mark, mark all |
 | `y`, `x`, `p` | copy, cut, paste |
 | `d`, `D` | trash, delete for good |
+| `g b`, `R`, `g X` | go to the trash; put back what is under the cursor or marked there; empty it |
+| `g m` | the menu for what is under the cursor (a right click brings up the same) |
 | `u`, `U` | undo the last file operation, and do it again |
 | `r`, `a`, `A` | rename (several marked: bulk rename), new folder, new file. Both take a path: `notes/todo.txt` makes the folder too, and a name ending in `/` is a folder |
 | `e`, `alt+e`, `E` | extract here, extract to…, compress |
@@ -83,6 +85,29 @@ Press `:` for the command palette: it lists every action with its keys. The vim 
 | `q` | quit |
 
 `[keymap] preset = "conventional"` swaps these for arrows, `ctrl+c/x/v`, `delete`, `f2`, `f5`.
+
+Opening a program (a binary, an AppImage, a runnable script, a `.desktop` launcher) asks before
+running it, in a dialog over the window: `enter` or `y` runs it, `t` runs it in a terminal that
+waits to be read, `n` or `esc` leaves it, and the buttons do the same. A downloaded AppImage
+that is not yet marked as runnable is marked when you say yes.
+`[general] programs = "run"` skips the question.
+
+Pasting where a name is taken asks what to do: keep both (`enter`), replace (`r`), skip (`s`) or
+cancel (`n`). What is replaced goes to the trash, and a folder pasted onto a folder is merged
+into it.
+
+The trash is a place in the sidebar. It lists what is in every drive's trash under the names
+the things had, and says where the one under the cursor was. There `R` puts things back and `d`
+deletes them for good, after asking.
+
+A right click on a file, on the empty part of a list, or on a folder in the sidebar brings up a
+menu of what can be done there, each item with its key.
+
+Files can be dragged out of the window, into a browser's upload box or another file manager, and
+files dropped on the window are copied into the list they are dropped on. Dragging one of
+several marked files takes them all. With the view split, files can be dragged from one pane to
+the other: the pane that would take them is tinted, and a small menu where they are dropped asks
+whether to move or copy. `[general] drag_and_drop = false` turns it off.
 
 ## Configure
 

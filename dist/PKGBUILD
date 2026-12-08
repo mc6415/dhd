@@ -20,7 +20,7 @@ pkgdesc="Keyboard-first file manager for Wayland, with Lua plugins and CSS theme
 arch=('x86_64' 'aarch64')
 url="https://example.org/dhd"
 license=('GPL-3.0-or-later')
-depends=('gcc-libs' 'glibc' 'wayland' 'libxkbcommon' 'libarchive' 'util-linux')
+depends=('gcc-libs' 'glibc' 'wayland' 'libxkbcommon' 'libarchive' 'util-linux' 'xdg-utils')
 makedepends=('cargo')
 optdepends=(
     'vulkan-icd-loader: drawing on the graphics card (without it, on the processor)'
@@ -29,7 +29,6 @@ optdepends=(
     'poppler: previews of PDFs'
     'ffmpegthumbnailer: previews of videos'
     'xdg-desktop-portal: Open/Save dialogs of other programs through DHD'
-    'xdg-utils: making DHD the file manager folders open in'
     'matugen: colours that follow the wallpaper'
 )
 # The Lua that plugins run in is C, built in and linked by rustc, which

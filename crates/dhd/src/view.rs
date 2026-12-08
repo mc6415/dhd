@@ -35,7 +35,22 @@ const RESIZE_CORNER: f32 = 14.0;
 /// Extra room on the right of the file list so the scrollbar, which is drawn
 /// over the content, never covers the last column.
 const SCROLLBAR_GUTTER: f32 = 10.0;
+/// Gives a folder in the sidebar its menu, on a right click.
+fn with_menu<'a>(entry: Element<'a, Message>, path: &std::path::Path) -> Element<'a, Message> {
+    mouse_area(entry)
+        .on_right_press(Message::MenuOpen(crate::app::MenuOn::Place(
+            path.to_path_buf(),
+        )))
+        .into()
+}
+
 const PICKER_WIDTH: f32 = 640.0;
+const MENU_WIDTH: f32 = 280.0;
+/// The room round a menu's items, and the height a line between them takes.
+const MENU_PADDING: f32 = 5.0;
+const MENU_LINE: f32 = 9.0;
+/// The dialog that asks whether to run a program.
+const RUN_WIDTH: f32 = 520.0;
 /// How many names the bulk rename shows at once.
 const BULK_ROWS: usize = 12;
 const BULK_LABEL_WIDTH: f32 = 76.0;
@@ -109,10 +124,27 @@ impl App {
             (None, Some(Prompt::BulkRename(bulk))) => {
                 layers = layers.push(self.bulk_rename_overlay(bulk));
             }
+            (None, Some(Prompt::Run { path, runnable })) => {
+                layers = layers.push(self.run_overlay(path, runnable));
+            }
+            (
+                None,
+                Some(Prompt::Clash {
+                    sources,
+                    dest,
+                    clashing,
+                    ..
+                }),
+            ) => {
+                layers = layers.push(self.clash_overlay(sources, dest, clashing));
+            }
             _ => {}
         }
         if let Some(hints) = self.key_hint_panel() {
             layers = layers.push(hints);
+        }
+        if let Some(menu) = &self.menu {
+            layers = layers.push(self.menu_overlay(menu));
         }
         if framed {
             layers = layers.push(self.resize_grips());
@@ -367,6 +399,290 @@ impl App {
         opaque(backdrop)
     }
 
+    /// Asks, over the dimmed window, whether to run the program that was
+    /// opened.
+    fn run_overlay<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+        runnable: &'a dhd_core::run::Runnable,
+    ) -> Element<'a, Message> {
+        use crate::app::RunAs;
+        use dhd_core::run::Kind;
+
+        let name = crate::app::bookmark_name(path);
+        let place = format::tilde(path, dirs::home_dir().as_deref());
+        let (heading, about, detail) = match (&runnable.kind, runnable.allowed) {
+            (Kind::Launcher { name, exec, .. }, _) => (
+                format!("Start {name}?"),
+                "This is a launcher. It starts a program, which can then do anything you can:",
+                exec.clone(),
+            ),
+            (Kind::Script, _) => (
+                format!("Run {name}?"),
+                "This is a script. Running it lets it do anything you can.",
+                place,
+            ),
+            (Kind::Program, true) => (
+                format!("Run {name}?"),
+                "This is a program. Running it lets it do anything you can.",
+                place,
+            ),
+            (Kind::Program, false) => (
+                format!("Run {name}?"),
+                "This is a program, but it is not yet marked as one that may run, as a \
+                 fresh download is not. Running it marks it.",
+                place,
+            ),
+        };
+        let mut answers = vec![("No", "n", Message::RunAnswer(None))];
+        if runnable.kind == Kind::Script {
+            answers.push(("Open as text", "o", Message::RunAnswer(Some(RunAs::File))));
+        }
+        answers.push((
+            "In a terminal",
+            "t",
+            Message::RunAnswer(Some(RunAs::InTerminal)),
+        ));
+        answers.push(("Run", "enter", Message::RunAnswer(Some(RunAs::Itself))));
+        self.question(heading, about.to_string(), detail, answers)
+    }
+
+    /// Asks what becomes of pasted things whose names are taken where they
+    /// are going.
+    fn clash_overlay<'a>(
+        &'a self,
+        sources: &'a [std::path::PathBuf],
+        dest: &'a std::path::Path,
+        clashing: &'a [std::path::PathBuf],
+    ) -> Element<'a, Message> {
+        use dhd_core::ops::Clash;
+
+        let folder = crate::app::bookmark_name(dest);
+        let names: Vec<String> = clashing
+            .iter()
+            .map(|path| crate::app::bookmark_name(path))
+            .collect();
+        let heading = match names.as_slice() {
+            [one] if sources.len() == 1 => format!("{one} is already in {folder}"),
+            _ => format!(
+                "{} of {} are already in {folder}",
+                names.len(),
+                format::count(sources.len(), "item")
+            ),
+        };
+        const SHOWN: usize = 4;
+        let mut detail = names
+            .iter()
+            .take(SHOWN)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if names.len() > SHOWN {
+            detail.push_str(&format!(" and {} more", names.len() - SHOWN));
+        }
+        let about = "Replacing puts what is there now in the trash. A folder is merged \
+                     into the one that is there: only files inside that clash are replaced.";
+        self.question(
+            heading,
+            about.to_string(),
+            detail,
+            vec![
+                ("Cancel", "n", Message::ClashAnswer(None)),
+                ("Skip", "s", Message::ClashAnswer(Some(Clash::Skip))),
+                ("Replace", "r", Message::ClashAnswer(Some(Clash::Replace))),
+                (
+                    "Keep both",
+                    "enter",
+                    Message::ClashAnswer(Some(Clash::KeepBoth)),
+                ),
+            ],
+        )
+    }
+
+    /// A menu over the window, its corner where the mouse was, moved in
+    /// from the edges so that all of it shows. A click anywhere else puts
+    /// it away, and nothing underneath reacts while it is up.
+    fn menu_overlay<'a>(&'a self, menu: &'a crate::app::Menu) -> Element<'a, Message> {
+        use crate::app::MenuItem;
+
+        let style = &self.style;
+        let root: [Node<'_>; 1] = [("menu", &[])];
+        let look = self.part(&root);
+        let line = self.part(&[("separator", &[])]);
+
+        let mut height = 2.0 * MENU_PADDING;
+        let mut rows = Column::new().width(Length::Fill);
+        for (index, item) in menu.items.iter().enumerate() {
+            let MenuItem::Do { title, keys, what } = item else {
+                height += MENU_LINE;
+                rows = rows.push(
+                    container(container(Space::new().width(Length::Fill).height(1)).style(
+                        move |_| container::Style {
+                            background: line.fill().or(Some(Background::Color(line.color))),
+                            ..container::Style::default()
+                        },
+                    ))
+                    .height(MENU_LINE)
+                    .padding(Padding::from([0.0, 6.0]))
+                    .align_y(Alignment::Center),
+                );
+                continue;
+            };
+            height += style.row_height;
+            let danger = matches!(
+                what,
+                crate::app::MenuDo::Action(
+                    dhd_config::Action::Delete | dhd_config::Action::EmptyTrash
+                )
+            );
+            let (idle, hover) = match (index == menu.cursor, danger) {
+                (true, true) => self.pressable(&root, "item", &["active", "danger"]),
+                (true, false) => self.pressable(&root, "item", &["active"]),
+                (false, true) => self.pressable(&root, "item", &["danger"]),
+                (false, false) => self.pressable(&root, "item", &[]),
+            };
+            let key_look = self.part(&[root[0], ("item", &[]), ("key", &[])]);
+            rows = rows.push(
+                button(
+                    row![
+                        self.shaped(&idle, title.as_str(), 0.0),
+                        Space::new().width(Length::Fill),
+                        self.shaped(&key_look, keys.as_str(), -1.0)
+                            .color(key_look.color),
+                    ]
+                    .spacing(16)
+                    .height(Length::Fill)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(style.row_height)
+                .padding(Padding::from([0.0, 10.0]))
+                .on_press(Message::MenuPick(index))
+                .style(move |_, status| {
+                    let look = match status {
+                        button::Status::Hovered | button::Status::Pressed => hover,
+                        _ => idle,
+                    };
+                    button::Style {
+                        background: look.fill(),
+                        text_color: look.color,
+                        border: look.border,
+                        ..button::Style::default()
+                    }
+                }),
+            );
+        }
+        let panel = container(rows)
+            .width(MENU_WIDTH)
+            .padding(MENU_PADDING)
+            .style(move |_| panel(&look));
+
+        const EDGE: f32 = 8.0;
+        let room = |size: f32, window: f32| (window - size - EDGE).max(EDGE);
+        let placed = match menu.at {
+            Some(at) => container(opaque(panel)).padding(Padding {
+                left: at.x.clamp(EDGE, room(MENU_WIDTH, self.window_width)),
+                top: at.y.clamp(EDGE, room(height, self.window_height)),
+                ..Padding::ZERO
+            }),
+            None => container(opaque(panel)).center(Length::Fill),
+        }
+        .width(Length::Fill)
+        .height(Length::Fill);
+        opaque(
+            mouse_area(placed)
+                .on_press(Message::MenuClose)
+                .on_right_press(Message::MenuClose),
+        )
+    }
+
+    /// A question over the dimmed window: what is asked, what it means,
+    /// what it is about, and a button for each answer that names its key.
+    /// The first answer is the way out, which a click outside gives too;
+    /// the last is the one enter gives, and is drawn as such.
+    fn question<'a>(
+        &'a self,
+        heading: String,
+        about: String,
+        detail: String,
+        answers: Vec<(&'static str, &'static str, Message)>,
+    ) -> Element<'a, Message> {
+        let dialog: [Node<'_>; 1] = [("dialog", &[])];
+        let look = self.part(&dialog);
+        let title = self.part(&[dialog[0], ("title", &[])]);
+        let note = self.part(&[dialog[0], ("note", &[])]);
+
+        let way_out = answers
+            .first()
+            .map(|(_, _, message)| message.clone())
+            .expect("a question has answers");
+        let last = answers.len() - 1;
+        let mut buttons = Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(Space::new().width(Length::Fill));
+        for (index, (label, key, message)) in answers.into_iter().enumerate() {
+            let states = when(index == last, &["primary"]);
+            let (idle, hover) = self.pressable(&dialog, "button", states);
+            let key_look = self.part(&[dialog[0], ("button", states), ("key", &[])]);
+            buttons = buttons.push(
+                button(
+                    row![
+                        self.shaped(&idle, label, 0.0),
+                        self.shaped(&key_look, key, -1.0).color(key_look.color),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([6.0, 14.0]))
+                .on_press(message)
+                .style(move |_, status| {
+                    let look = match status {
+                        button::Status::Hovered | button::Status::Pressed => hover,
+                        _ => idle,
+                    };
+                    button::Style {
+                        background: look.fill(),
+                        text_color: look.color,
+                        border: look.border,
+                        ..button::Style::default()
+                    }
+                }),
+            );
+        }
+
+        let panel = container(
+            column![
+                self.shaped(&title, heading, 3.0).color(title.color),
+                self.words(&look, about).wrapping(text::Wrapping::Word),
+                container(self.words(&note, detail)).clip(true),
+                Space::new().height(6),
+                buttons,
+            ]
+            .spacing(10),
+        )
+        .width(RUN_WIDTH)
+        .padding(Padding::from([18.0, 20.0]))
+        .style(move |_| panel(&look));
+
+        let backdrop = container(opaque(panel)).center(Length::Fill).style({
+            // The dimming keeps to the window's rounded shape.
+            let radius = self.window_radius();
+            move |_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.45,
+                    ..Color::BLACK
+                })),
+                border: Border {
+                    radius: radius.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            }
+        });
+        opaque(mouse_area(backdrop).on_press(way_out))
+    }
+
     // --- Picker -------------------------------------------------------------
 
     /// The picker floats over the dimmed window. Clicking outside it closes
@@ -528,6 +844,33 @@ impl App {
     /// Width of the date column: room for "2026-12-07 23:18".
     fn date_column(&self) -> f32 {
         self.style.font_size * 10.5
+    }
+
+    /// The file list at this distance from the window's left edge, if one
+    /// is: worked out from the window and the configured layout, as
+    /// [`Self::list_width`] is.
+    pub(crate) fn pane_at(&self, x: f32) -> Option<crate::browser::BrowserId> {
+        let layout = &self.config.layout;
+        let side = |pane: &Pane| match pane {
+            Pane::Sidebar => layout.sidebar_width + 1.0,
+            Pane::Preview => layout.preview_width + 1.0,
+            Pane::Files => 0.0,
+        };
+        let before: f32 = layout
+            .panes
+            .iter()
+            .take_while(|pane| **pane != Pane::Files)
+            .map(side)
+            .sum();
+        let width = self.window_width - layout.panes.iter().map(side).sum::<f32>();
+        let within = x - before;
+        if width <= 0.0 || within < 0.0 || within >= width {
+            return None;
+        }
+        // Side by side, the lists share the room equally.
+        let panes = &self.tab().panes;
+        let index = ((within / width) * panes.len() as f32) as usize;
+        panes.get(index.min(panes.len() - 1)).map(|pane| pane.id)
     }
 
     /// The width of one file list, worked out from the window and the
@@ -839,6 +1182,7 @@ impl App {
         let cwd = &self.browser().cwd;
         let home = dirs::home_dir();
 
+        let trash = self.trash_home();
         let mut steps: Vec<(String, std::path::PathBuf)> = Vec::new();
         let mut path = std::path::PathBuf::new();
         for component in cwd.components() {
@@ -846,6 +1190,10 @@ impl App {
             if home.as_deref() == Some(path.as_path()) {
                 steps.clear();
                 steps.push(("Home".to_string(), path.clone()));
+            } else if path == trash {
+                // The trash is a place of its own, wherever it is kept.
+                steps.clear();
+                steps.push(("Trash".to_string(), path.clone()));
             } else {
                 let name = match component {
                     std::path::Component::RootDir => "/".to_string(),
@@ -1050,6 +1398,33 @@ impl App {
                     },
                 )
                 .into(),
+            // Asked in a dialog over the window, where it cannot be missed.
+            Some(Prompt::Run { path, .. }) => self
+                .words(&asking, format!("Run {}?", crate::app::bookmark_name(path)))
+                .into(),
+            // Asked in a dialog over the window too.
+            Some(Prompt::Clash { clashing, .. }) => self
+                .words(
+                    &asking,
+                    format!("{} already there", format::count(clashing.len(), "item")),
+                )
+                .into(),
+            Some(Prompt::ConfirmPurge { paths, everything }) => self
+                .words(
+                    &warning,
+                    if *everything {
+                        format!(
+                            "Empty the trash? {} will be gone for good. (y/n)",
+                            format::count(paths.len(), "item")
+                        )
+                    } else {
+                        format!(
+                            "Delete {} from the trash for good? This cannot be undone. (y/n)",
+                            format::count(paths.len(), "item")
+                        )
+                    },
+                )
+                .into(),
             Some(Prompt::ConfirmDelete { paths }) => self
                 .words(
                     &warning,
@@ -1073,6 +1448,19 @@ impl App {
         let browser = self.browser();
         // What plugins have to say comes first, in the order of its names.
         let mut facts: Vec<String> = self.segments.values().cloned().collect();
+        // In the trash, where what the cursor is on came from, and when.
+        if self.in_trash()
+            && let Some(binned) = browser.current().and_then(|entry| self.binned(&entry.path))
+        {
+            let was_in = binned.from.parent().unwrap_or(&binned.from);
+            facts.push(format!(
+                "was in {}",
+                format::tilde(was_in, dirs::home_dir().as_deref())
+            ));
+            if binned.when.is_some() {
+                facts.push(format!("trashed {}", format::date(binned.when)));
+            }
+        }
         facts.push(format::count(browser.entries.len(), "item"));
         if !browser.marked.is_empty() {
             // With the size of the marked files; folders count for nothing,
@@ -1236,12 +1624,16 @@ impl App {
             .padding(Padding::from([PILL_INSET, PILL_INSET]));
 
         for place in &self.places {
-            entries = entries.push(self.sidebar_entry(
-                Icon::for_place(&place.name),
-                &place.name,
-                place.path == *cwd,
-                false,
-                Message::GoTo(place.path.clone()),
+            entries = entries.push(with_menu(
+                self.sidebar_entry(
+                    Icon::for_place(&place.name),
+                    &place.name,
+                    place.path == *cwd,
+                    false,
+                    Message::GoTo(place.path.clone()),
+                )
+                .into(),
+                &place.path,
             ));
         }
 
@@ -1249,24 +1641,32 @@ impl App {
             entries = entries.push(self.sidebar_heading("Bookmarks"));
         }
         for mark in &self.bookmarks {
-            entries = entries.push(self.sidebar_entry(
-                Icon::Folder,
-                &mark.name,
-                mark.path == *cwd,
-                false,
-                Message::GoTo(mark.path.clone()),
+            entries = entries.push(with_menu(
+                self.sidebar_entry(
+                    Icon::Folder,
+                    &mark.name,
+                    mark.path == *cwd,
+                    false,
+                    Message::GoTo(mark.path.clone()),
+                )
+                .into(),
+                &mark.path,
             ));
         }
 
         for (group, places) in &self.place_groups {
             entries = entries.push(self.sidebar_heading(group));
             for place in places {
-                entries = entries.push(self.sidebar_entry(
-                    Icon::Folder,
-                    &place.name,
-                    place.path == *cwd,
-                    false,
-                    Message::GoTo(place.path.clone()),
+                entries = entries.push(with_menu(
+                    self.sidebar_entry(
+                        Icon::Folder,
+                        &place.name,
+                        place.path == *cwd,
+                        false,
+                        Message::GoTo(place.path.clone()),
+                    )
+                    .into(),
+                    &place.path,
                 ));
             }
         }
@@ -1451,6 +1851,10 @@ impl App {
                 .height(Length::Fill)
                 .into()
         };
+        // A right click under the rows, or in an empty folder, asks for
+        // the folder's menu.
+        let body = mouse_area(body)
+            .on_right_press(Message::MenuOpen(crate::app::MenuOn::Folder(browser.id)));
 
         let mut list = Column::new().width(Length::Fill).height(Length::Fill);
         if titled {
@@ -1470,7 +1874,8 @@ impl App {
                     }),
             );
         }
-        let look = self.part(&files);
+        // Where files being dragged would land says so.
+        let look = self.part(&[("files", when(self.drop_over == Some(browser.id), &["drop"]))]);
         container(list.push(header).push(body))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1696,6 +2101,10 @@ impl App {
         mouse_area(cell)
             .on_press(Message::RowPressed { browser, index })
             .on_double_click(Message::RowOpened { browser, index })
+            .on_right_press(Message::MenuOpen(crate::app::MenuOn::Row {
+                browser,
+                index,
+            }))
             .on_move(move |_| Message::Hovered(Hover::Row(browser, index)))
             .on_exit(Message::Unhovered(Hover::Row(browser, index)))
             .into()
