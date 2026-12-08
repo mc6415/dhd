@@ -48,6 +48,10 @@ Exec=$bin/dhd-portal
 SERVICE
 
 if [ -z "${DHD_SKIP_REFRESH:-}" ]; then
+    # The session bus reads who answers to which name when it starts, and
+    # dbus-broker does not notice a new file by itself: ask it to look again.
+    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus ReloadConfig >/dev/null 2>&1 || true
     command -v update-desktop-database >/dev/null 2>&1 &&
         update-desktop-database "$data/applications" >/dev/null 2>&1 || true
     command -v gtk-update-icon-cache >/dev/null 2>&1 &&

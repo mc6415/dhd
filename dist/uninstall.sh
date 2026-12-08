@@ -25,6 +25,8 @@ rm -f "$prefix/bin/dhd" "$prefix/bin/dhd-portal" \
     "$data/dbus-1/services/org.freedesktop.impl.portal.desktop.dhd.service"
 
 if [ -z "${DHD_SKIP_REFRESH:-}" ]; then
+    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus ReloadConfig >/dev/null 2>&1 || true
     command -v update-desktop-database >/dev/null 2>&1 &&
         update-desktop-database "$data/applications" >/dev/null 2>&1 || true
 fi

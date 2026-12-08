@@ -27,6 +27,23 @@ portal=$prefix/bin/dhd-portal
 entry=$data/applications/dhd.desktop
 [ -e "$entry" ] || entry=${DHD_SYSTEM_DATA:-/usr/share}/applications/dhd.desktop
 
+# The session bus reads who answers to which name when it starts, and
+# dbus-broker does not notice a new file by itself: ask it to look again.
+reload_bus() {
+    [ -n "${DHD_SKIP_REFRESH:-}" ] && return 0
+    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus ReloadConfig >/dev/null 2>&1 ||
+        dbus-send --session --type=method_call --dest=org.freedesktop.DBus \
+            /org/freedesktop/DBus org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 ||
+        echo "Log out and in again for the change to take hold."
+}
+
+# The program answering "Show in folder" at this moment, if one is running.
+answering() {
+    busctl --user list --no-pager 2>/dev/null |
+        awk '$1 == "org.freedesktop.FileManager1" && $3 != "-" { print $3 }'
+}
+
 case ${1:-status} in
 enable)
     if [ -z "$portal" ] || [ ! -e "$entry" ]; then
@@ -44,9 +61,16 @@ enable)
 Name=org.freedesktop.FileManager1
 Exec=$portal --file-manager
 SERVICE
+    reload_bus
     echo "Folders and \"Show in folder\" now open DHD."
-    echo "A file manager that is already running keeps answering until it is closed"
-    echo "or you log out and in."
+    other=$(answering)
+    case $other in
+    "" | dhd-portal) ;;
+    *)
+        echo "$other is running and answers \"Show in folder\" for now."
+        echo "Close its windows, and DHD answers from the next time something asks."
+        ;;
+    esac
     ;;
 disable)
     rm -f "$service"
@@ -61,6 +85,7 @@ disable)
         fi
     fi
     rm -f "$before"
+    reload_bus
     echo "\"Show in folder\" is back with the system's file manager."
     ;;
 status)
