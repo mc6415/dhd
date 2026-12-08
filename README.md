@@ -16,6 +16,12 @@ Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best
 
 `BRIEF.md` is the plan, `DECISIONS.md` the choices made while building it.
 
+## Documentation
+
+This page is the short version. The manual is the wiki, in [`wiki/`](wiki/Home.md): using DHD
+day to day, every config key and action, the theme and plugin references with examples, how to
+install it, how it is put together, and what to do when something is not right.
+
 ## Build and run
 
 ```sh
@@ -59,27 +65,32 @@ Press `:` for the command palette: it lists every action with its keys. The vim 
 | Keys | Does |
 | --- | --- |
 | `h j k l`, arrows | move; `l` or `enter` opens, `h` goes up a folder |
-| `g g`, `G` | first, last |
+| `g g`, `G`, `ctrl+d`, `ctrl+u` | first, last, a page down, a page up |
+| `H`, `L` | back, forward (the thumb buttons of a mouse do the same) |
 | `/`, `n`, `N` | search this folder |
-| `f` | find a file under this folder (fuzzy) |
+| `, f` | show only the names that fit what you type (`*.jpg` works too); `esc` shows everything |
+| `f`, `g /` | find a file under this folder (fuzzy); search inside the files under it |
 | `z` | jump to a folder you have visited |
 | `g l` or `ctrl+l` | go to a path you type (`tab` completes) |
 | `g h`, `g p`, `g d`, `g c` | home, a place or bookmark, a drive or server, connect to a server |
 | `b` | bookmark this folder, or remove its bookmark |
 | `m` + a letter, `'` + a letter | give this folder a letter; go to the folder with that letter |
-| `g s`, `c p` | open a terminal here; copy the path of what is marked or under the cursor |
+| `g e` | unmount or eject the drive this folder is on, or disconnect its server |
+| `g s`, `c p`, `c n` | open a terminal here; copy the path, or the name, of what is marked or under the cursor |
 | `O`, `g o` | open with another application; open this folder with one (an IDE, say) |
-| `space`, `ctrl+a` | mark, mark all |
-| `y`, `x`, `p` | copy, cut, paste |
+| `space`, `ctrl+a`, `v`, `*` | mark, mark all, turn the marks about, mark by a pattern (`*.jpg`) |
+| `y`, `x`, `p`, `P` | copy, cut, paste, paste as links |
 | `d`, `D` | trash, delete for good |
 | `g b`, `R`, `g X` | go to the trash; put back what is under the cursor or marked there; empty it |
 | `g m` | the menu for what is under the cursor (a right click brings up the same) |
+| `g i` | properties: size, dates, owner, and who may read, write and run it |
 | `u`, `U` | undo the last file operation, and do it again |
 | `r`, `a`, `A` | rename (several marked: bulk rename), new folder, new file. Both take a path: `notes/todo.txt` makes the folder too, and a name ending in `/` is a folder |
 | `e`, `alt+e`, `E` | extract here, extract to…, compress |
-| `t`, `ctrl+w`, `]`, `[` | new tab, close tab, next, previous |
+| `t`, `ctrl+w`, `]` or `g t`, `[` or `g T` | new tab, close tab, next, previous |
 | `w`, `tab` | split the view, switch pane |
-| `.` | show hidden files |
+| `.`, `, p` | show hidden files; show or hide the preview pane |
+| `ctrl+r`, `ctrl+c` | refresh; stop the file operation that is running |
 | `, n` `, s` `, m` `, r` | sort this folder by name, size, date; reverse. It is remembered |
 | `T` | choose a theme |
 | `q` | quit |
@@ -92,6 +103,11 @@ waits to be read, `n` or `esc` leaves it, and the buttons do the same. A downloa
 that is not yet marked as runnable is marked when you say yes.
 `[general] programs = "run"` skips the question.
 
+What is copied or cut also goes on the desktop's clipboard, so it can be pasted in another file
+manager, and files copied there are pasted here with `p`. `[general] clipboard = false` keeps
+copy and paste inside DHD. `P` pastes links to the files in place of the files themselves, and
+a copy keeps the date its source was last changed.
+
 Pasting where a name is taken asks what to do: keep both (`enter`), replace (`r`), skip (`s`) or
 cancel (`n`). What is replaced goes to the trash, and a folder pasted onto a folder is merged
 into it.
@@ -101,17 +117,24 @@ the things had, and says where the one under the cursor was. There `R` puts thin
 deletes them for good, after asking.
 
 A right click on a file, on the empty part of a list, or on a folder in the sidebar brings up a
-menu of what can be done there, each item with its key.
+menu of what can be done there, each item with its key. A click with `ctrl` held marks or
+unmarks the row, and one with `shift` marks everything from the cursor to it.
+
+`g i` shows the properties of what is under the cursor or marked: what it is, where, how much a
+folder holds, its dates and owner, and nine switches for who may read, write and run it. `h j k
+l` move over the switches and `space` changes one, at once.
 
 Files can be dragged out of the window, into a browser's upload box or another file manager, and
-files dropped on the window are copied into the list they are dropped on. Dragging one of
-several marked files takes them all. With the view split, files can be dragged from one pane to
-the other: the pane that would take them is tinted, and a small menu where they are dropped asks
-whether to move or copy. `[general] drag_and_drop = false` turns it off.
+files dropped on the window are copied into the list they are dropped on, or into the folder
+whose row they are dropped on. Dragging one of several marked files takes them all. Files can
+also be dragged within the window, onto a folder in the list, a place or bookmark in the
+sidebar or, with the view split, the other pane: where they would land is lit, and a small menu where they are dropped asks whether
+to move or copy. `[general] drag_and_drop = false` turns it off.
 
 ## Configure
 
 `~/.config/dhd/config.toml`; every key is optional and edits apply while DHD runs.
+`dhd --check` prints everything wrong with it, its keys, the theme and the plugins.
 `config.example.toml` lists them all with their defaults: sorting, the panes and their order
 and widths, the layout (single, dual, Miller), the window frame, the sidebar's places, the
 keymap. Press a prefix key such as `g` and wait a moment to see what can follow it.
@@ -210,8 +233,8 @@ top of that file.
 
 ## Plugins
 
-Lua files in `~/.config/dhd/plugins/`. They add commands (bound to keys by name, and listed in
-the palette) and previewers. A command can ask for a line of text or for a choice from a list,
+Lua files in `~/.config/dhd/plugins/`. They add commands (bound to keys by name, listed in
+the palette, and with `menu = true` offered in the right-click menu) and previewers. A command can ask for a line of text or for a choice from a list,
 and simply wait for the answer:
 
 ```lua

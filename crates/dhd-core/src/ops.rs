@@ -207,6 +207,20 @@ pub fn move_into_with(
     })
 }
 
+/// Makes a link in `dest_dir` to each source, under the source's name, or
+/// a numbered one where that is taken. The links say where the sources are
+/// in full, so they still lead there when they are moved.
+pub fn link_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Report {
+    each(sources, control, |source, report| {
+        let name = file_name(source)?;
+        let link = unique_destination(dest_dir, &name);
+        std::os::unix::fs::symlink(source, &link).map_err(|error| Error::io(&link, error))?;
+        report.done.push(link.clone());
+        report.made.push(link);
+        Ok(())
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
     Copy,
@@ -510,6 +524,10 @@ fn copy_recursive(source: &Path, dest: &Path, control: &Control) -> Result<()> {
             copy_recursive(&item.path(), &dest.join(item.file_name()), control)?;
         }
         fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))?;
+        // Last, since putting things into it counts as changing it.
+        if let Ok(folder) = File::open(dest) {
+            keep_date(&folder, &meta);
+        }
     } else {
         copy_file(source, dest, &meta, control)?;
     }
@@ -534,7 +552,18 @@ fn copy_file(source: &Path, dest: &Path, meta: &fs::Metadata, control: &Control)
         }
         control.bytes.fetch_add(copied, Ordering::Relaxed);
     }
-    fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))
+    fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))?;
+    keep_date(&output, meta);
+    Ok(())
+}
+
+/// Gives a copy the date its source was last changed, as other file
+/// managers do: a copy of an old photo is still an old photo. Where the
+/// file system will not have it, the copy keeps today's.
+fn keep_date(copy: &File, source: &fs::Metadata) {
+    if let Ok(changed) = source.modified() {
+        let _ = copy.set_modified(changed);
+    }
 }
 
 fn remove_any(path: &Path) -> io::Result<()> {
@@ -866,6 +895,53 @@ mod tests {
             unique_destination(dir.path(), ".bashrc"),
             dir.path().join(".bashrc (1)")
         );
+    }
+
+    #[test]
+    fn a_copy_keeps_the_date_its_source_was_changed() {
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dest) = (dir.path().join("src"), dir.path().join("dest"));
+        fs::create_dir_all(src.join("album")).unwrap();
+        fs::create_dir(&dest).unwrap();
+        write(&src.join("album/photo.jpg"), "pixels");
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for old in [src.join("album/photo.jpg"), src.join("album")] {
+            File::open(&old).unwrap().set_modified(long_ago).unwrap();
+        }
+
+        let report = copy_into(&[src.join("album")], &dest, &Control::new());
+        assert!(report.is_clean());
+        let changed = |path: PathBuf| fs::metadata(path).unwrap().modified().unwrap();
+        assert_eq!(changed(dest.join("album/photo.jpg")), long_ago);
+        assert_eq!(changed(dest.join("album")), long_ago);
+    }
+
+    #[test]
+    fn links_are_made_to_what_was_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dest) = (dir.path().join("src"), dir.path().join("dest"));
+        fs::create_dir_all(src.join("folder")).unwrap();
+        fs::create_dir(&dest).unwrap();
+        write(&src.join("a.txt"), "a");
+        write(&dest.join("a.txt"), "taken");
+
+        let report = link_into(
+            &[src.join("a.txt"), src.join("folder")],
+            &dest,
+            &Control::new(),
+        );
+        assert!(report.is_clean());
+        // A taken name is not written over: the link goes in beside it.
+        assert_eq!(report.made, [dest.join("a (1).txt"), dest.join("folder")]);
+        assert_eq!(
+            fs::read_link(dest.join("a (1).txt")).unwrap(),
+            src.join("a.txt")
+        );
+        assert_eq!(fs::read_to_string(dest.join("a (1).txt")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(dest.join("a.txt")).unwrap(), "taken");
+        assert!(dest.join("folder").is_dir());
     }
 
     #[test]

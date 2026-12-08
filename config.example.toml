@@ -42,6 +42,9 @@ programs = "ask"
 # Files can be dragged out of the window and dropped into it. Turning it off
 # takes hold at the next start.
 drag_and_drop = true
+# Files copied and cut here go on the desktop's clipboard, and files copied in
+# another file manager are pasted here. false keeps copy and paste inside DHD.
+clipboard = true
 
 [theme]
 # The theme. Themes are CSS files: see "Themes" in the README, or run
@@ -97,7 +100,7 @@ name = "auto"
 # Plugins are Lua files in a "plugins" folder beside this file; see
 # examples/plugins/example.lua. Their commands are bound by name like actions:
 #   [keymap.bind]
-#   "c n" = "copy-name"
+#   "c s" = "copy-stem"
 
 [window]
 # The window has no title bar: DHD's header is dragged to move it, its edges
@@ -142,19 +145,20 @@ preset = "vim"
 # Overrides on top of the preset: key sequence = action.
 #
 # Keys: a character (j, G, .), or a name: enter esc backspace delete tab space
-# up down left right home end pageup pagedown f1..f12. Prefix with ctrl+, alt+
+# up down left right home end pageup pagedown f1..f24. Prefix with ctrl+, alt+
 # or shift+. Separate the keys of a sequence with spaces ("g g").
 #
 # Actions: cursor_down cursor_up cursor_top cursor_bottom page_down page_up
 # open open_with open_folder_with parent_dir go_home go_to devices places
 # bookmark set_letter go_to_letter terminal eject connect choose next_filter
-# go_trash restore empty_trash menu
-# back forward toggle_mark mark_all
-# yank cut paste copy_path trash delete undo redo rename new_dir new_file
-# extract extract_to compress
-# toggle_hidden sort_name sort_size sort_modified sort_reverse
-# refresh search search_next search_prev new_tab close_tab next_tab prev_tab
-# toggle_split switch_pane find_file jump command_palette themes stop cancel quit.
+# go_trash restore empty_trash menu properties
+# back forward toggle_mark mark_all invert_marks mark_pattern
+# yank cut paste paste_link copy_path copy_name trash delete undo redo rename
+# new_dir new_file extract extract_to compress
+# toggle_hidden toggle_preview sort_name sort_size sort_modified sort_reverse
+# refresh search search_next search_prev filter new_tab close_tab next_tab prev_tab
+# toggle_split switch_pane find_file find_in_files jump command_palette themes
+# stop cancel quit.
 # Use "none" to remove a preset binding.
 [keymap.bind]
 # "g d" = "go_home"

@@ -38,6 +38,11 @@
 .sidebar .row:hover { background: var(--border); }
 .sidebar .row:active { background: var(--selection); }
 .sidebar .row:dimmed { color: var(--muted); }
+/* The place that files being dragged would go into. */
+.sidebar .row:drop {
+  background: color-mix(in srgb, var(--accent) 22%, var(--background));
+  border: 1px solid var(--accent);
+}
 .sidebar .row .icon { color: var(--muted); }
 .sidebar .row:active .icon { color: var(--accent); }
 
@@ -53,6 +58,7 @@
 .files .row:hover { background: color-mix(in srgb, var(--selection) 45%, var(--background)); }
 .files .row:selected { background: var(--selection); }
 .files .row:selected:unfocused { background: var(--border); }
+.files .row:drop { background: color-mix(in srgb, var(--accent) 22%, var(--background)); border: 1px solid var(--accent); }
 .files .row:marked { color: var(--marked); }
 .files .row .icon { color: var(--muted); }
 .files .row:folder .icon { color: var(--accent); }
@@ -104,6 +110,10 @@
 .dialog .button:primary:hover { background: color-mix(in srgb, var(--accent) 30%, var(--selection)); }
 .dialog .button .key { color: var(--muted); }
 .dialog .label { color: var(--accent); }
+.dialog .switch { color: var(--muted); border: 1px solid var(--border); border-radius: var(--radius); }
+.dialog .switch:on { background: var(--selection); color: var(--text); }
+.dialog .switch:hover { background: var(--border); }
+.dialog .switch:focused { border-color: var(--accent); }
 .dialog .old, .dialog .note, .dialog .new:unchanged { color: var(--muted); }
 .dialog .new:problem, .dialog .note:problem { color: var(--danger); }
 .hints .key { color: var(--accent); }

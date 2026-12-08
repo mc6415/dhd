@@ -1,0 +1,366 @@
+# Files and folders
+
+Working on files: marking, copying and moving, links, making and renaming, the trash, undo,
+archives, and properties. Keys are given as vim / conventional; [Keys](Keys.md) has the full
+tables.
+
+## What a key acts on
+
+Every action on this page works on **the marked items, or the item under the cursor when
+nothing is marked**.
+
+| Keys | Does |
+| --- | --- |
+| `space` | mark or unmark the item under the cursor, and move down |
+| `ctrl+a` | mark everything; with everything marked, unmark it all |
+| `v` / `ctrl+shift+a` | turn the marks about: mark what is not marked, unmark what is |
+| `*` / `ctrl+s` | mark the names that fit a pattern you type |
+| `esc` | clear the marks |
+
+With the mouse, `ctrl` and a click marks or unmarks the row clicked, and `shift` and a click
+marks everything from the cursor to the row clicked. A plain click only moves the cursor; see
+[Mouse](Mouse.md).
+
+`*` asks "Mark names like:" in the status bar. What you type is matched against the names in
+this folder, and whatever fits is added to the marks; nothing already marked is unmarked.
+Capitals do not matter.
+
+| You type | Marks |
+| --- | --- |
+| `*.txt` | every name ending in `.txt` |
+| `IMG_????.jpg` | `IMG_` then any four characters, then `.jpg` |
+| `[a-c]*` | names beginning with a, b or c; `[!a-c]*` for the rest |
+| `report` | every name with `report` anywhere in it |
+
+With a `*`, a `?` or a `[` in it, the pattern has to fit the whole name. Plain text fits any
+part of one. "Mark by a pattern…" in the menu of a list's empty part does the same.
+
+A marked row shows a tick in place of its icon. The status bar counts the marks and adds up the
+sizes of the marked files ("3 marked (1.2 MiB)"); folders are not added up. Marks belong to the
+pane they were made in, and going to another folder drops them.
+
+`esc` clears one thing at a time: first a search highlight, then the marks, then whatever is
+waiting to be pasted.
+
+## Copy, cut, paste
+
+| Keys | Does |
+| --- | --- |
+| `y` / `ctrl+c` | copy ("yank"): remember these to paste later |
+| `x` / `ctrl+x` | cut: remember these to move later |
+| `p` / `ctrl+v` | paste into the folder you are in |
+
+The status bar shows what is waiting: "2 yanked" ("2 copied" in the conventional keymap) or
+"2 cut". It is shared by every tab and pane, so you copy in one folder, go to another any way
+you like, and paste there. A copy can be pasted as many times as you want. A cut is used up
+once everything has moved.
+
+Pasting a copy into the folder it came from makes a duplicate, named `report (1).pdf`.
+
+`c p` (`ctrl+shift+c`) copies the path of what is marked or under the cursor as text, and `c n`
+(`ctrl+alt+c`) its name: several go a line each.
+
+### Other file managers
+
+What you copy or cut also goes on the desktop's clipboard, so it can be pasted in another file
+manager; and files copied or cut in another file manager can be pasted in DHD with the same
+`p` (`ctrl+v`).
+
+- **A paste means what was copied last.** If you copy in DHD and then copy other files
+  somewhere else, a paste in DHD brings those, and DHD forgets its own.
+- **A cut says it was a cut.** Other file managers move what DHD cut, and DHD moves what they
+  cut. Once cut files have moved, the clipboard is emptied of them.
+- **`esc` calls it off everywhere.** What you copied or cut and then let go of with `esc` is
+  taken off the clipboard too, unless something else has been copied there since.
+- **A paste goes where you asked for it.** The clipboard takes a moment to answer; the files
+  land in the folder that was in front when you pressed the key.
+- **Text is not files.** If the clipboard holds text, a path you copied with `c p` say, a paste
+  still brings what you last copied or cut in DHD.
+- Files that have gone since they were copied are not pasted: "What was copied is no longer
+  there".
+
+The files travel in the forms other programs expect: a list of `file://` addresses
+(`text/uri-list`), GNOME's `x-special/gnome-copied-files`, KDE's mark for a cut, and the paths
+as plain text, so a paste into a terminal or an editor gives the paths.
+
+This needs a compositor that lets a program reach the clipboard without having the keyboard
+(the `ext-data-control` protocol, or wlroots' older one), as clipboard managers do. Where
+there is neither, copy and paste go on working inside DHD and nothing is said. It has not yet
+been tried against a real desktop. To keep copy and paste inside DHD on purpose:
+
+```toml
+[general]
+clipboard = false
+```
+
+To hand files to a program that does not paste files, drag them; see [Mouse](Mouse.md).
+
+### When a name is taken
+
+If something with the same name is already there, a dialog asks what to do before anything is
+copied. One answer covers the whole paste.
+
+| Answer | Key | What happens |
+| --- | --- | --- |
+| Keep both | `enter` or `k` | the newcomer gets a number: `report (1).pdf` |
+| Replace | `r` | what was there goes to the trash, and the newcomer takes its name |
+| Skip | `s` | what was there stays; only the things whose names were free are pasted |
+| Cancel | `n`, `esc` or a click outside | nothing is pasted |
+
+A folder pasted onto a folder with "Replace" is merged into it: what only the old folder held
+stays, and only the files inside that clash are replaced. Nothing is deleted by a paste; what
+gives way is in the trash.
+
+Holding `enter` down does not answer the dialog. It waits for a fresh press.
+
+### Pasting links
+
+`P` (`ctrl+shift+v`) pastes links to what was copied or cut, in place of the things themselves.
+Each is a symbolic link that says where its target is in full, so it still leads there if the
+link is moved.
+
+- Nothing happens to the targets, cut or not, and they stay copied: you can go on to paste
+  them, or more links, somewhere else.
+- A link whose name is taken goes in beside what is there under a numbered name,
+  `report (1).pdf`. There is no question.
+- The status bar says "Linked 2 items". Undo moves the links to the trash and leaves what they
+  lead to alone.
+
+"Paste as links" is in the menu of a list's empty part once something has been copied or cut in
+DHD.
+
+## New files and folders
+
+| Keys | Does |
+| --- | --- |
+| `a` / `ctrl+shift+n` | new folder |
+| `A` / `ctrl+alt+n` | new empty file |
+
+Type a name and press `enter`. Both take a path, and make the folders on the way:
+
+| You type at "New file:" | You get |
+| --- | --- |
+| `todo.txt` | the file |
+| `notes/2026/plan.txt` | `notes`, `notes/2026` and the file in it |
+| `drafts/` | a folder: a name ending in `/` is always a folder |
+
+Nothing that is already there is written over. Undo takes back everything the one key press
+made, the folders on the way included.
+
+## Renaming
+
+`r` (`f2`) asks for the new name in the status bar. The name is there to edit, with the part
+before the extension selected, so typing replaces the name and keeps the ending. Rename will not
+take a name that is already in use, and a name cannot have a `/` in it: moving is done with cut
+and paste.
+
+### Several at once
+
+With two or more items marked, `r` opens the bulk rename dialog. It has two boxes, "Find" and
+"Replace" (`tab` moves between them), and under them every old name beside the name it would
+get. Nothing is renamed until you press `enter`.
+
+**With "Find" empty**, "Replace" is a pattern for the whole name. The extension is kept.
+
+| In "Replace" | Stands for |
+| --- | --- |
+| `{n}` | a count from 1, in the order of the list |
+| `{n:03}` | the count padded with noughts: 001, 002 |
+| `{name}` | the old name without its extension |
+| `{ext}` | the old extension |
+
+So `trip-{n:02}` turns `IMG_7.jpg`, `IMG_8.jpg` into `trip-01.jpg`, `trip-02.jpg`.
+
+**With something in "Find"**, every match of it in each name is replaced by what is in
+"Replace". "Find" is a regular expression, so `IMG_(\d+)` with `photo-$1` turns `IMG_7.jpg` into
+`photo-7.jpg`. As in the folder search, lower-case text ignores capitals. The `{…}` pieces work
+here too.
+
+A name that would be invalid, used twice, or already taken in the folder is marked, and `enter`
+is refused until it is put right. Names can be swapped or shifted along (`a` to `b` and `b` to
+`a`) in one go. Nothing is ever written over.
+
+## Trash and delete
+
+| Keys | Does |
+| --- | --- |
+| `d` / `delete` | move to the trash, without asking |
+| `D` / `shift+delete` | delete for good, after a yes or no question |
+
+The trash is your desktop's: what DHD trashes shows up in other file managers' trash, and theirs
+in DHD's. `u` straight after brings a trashed thing back.
+
+### Looking in the trash
+
+`g b` (`ctrl+shift+b`) goes to the trash, and so does "Trash" at the foot of the sidebar. It is
+one list of everything in the trash of every drive, shown under the names the things had. It is
+an ordinary file list: you can sort it, search it, mark things and see them in the preview. For
+the item under the cursor the status bar says where it was and when it went.
+
+| Keys | Does, in the trash |
+| --- | --- |
+| `R` / `ctrl+shift+r` | put back where it was |
+| `d` or `D` | delete for good, after asking |
+| `y` | copy, to paste somewhere else |
+| `g X` / `ctrl+shift+delete` | empty the trash, after asking. This one works from any folder |
+
+Something cannot be put back while its old place is taken by something of the same name; DHD
+says so and leaves it in the trash.
+
+Nothing is changed inside the trash: no pasting, new files, renaming, cutting, extracting or
+compressing there. You can go into a trashed folder to look, but putting back and deleting are
+done from the trash itself, on the whole folder.
+
+If you list the sidebar's places yourself under `[sidebar]`, the trash is not added for you.
+`g b` still goes there.
+
+## Undo and redo
+
+| Keys | Does |
+| --- | --- |
+| `u` / `ctrl+z` | take back the last file operation; again for the one before |
+| `U` / `ctrl+shift+z` or `ctrl+y` | do again what was just taken back |
+
+DHD remembers the last twenty operations of this run. Doing something new empties the redo list.
+
+| Operation | Undo |
+| --- | --- |
+| Copy (paste of a copy) | moves what the copy made to the trash |
+| Move (paste of a cut, a drag to another pane or onto a folder) | moves the things back |
+| Paste as links | moves the links to the trash |
+| Rename, bulk rename | gives the old names back |
+| New file, new folder | moves what was made to the trash |
+| Trash | restores from the trash |
+| Put back from the trash | moves it to the trash again |
+| Extract | moves what was unpacked to the trash |
+| Compress | moves the archive to the trash |
+
+**Undo never deletes.** Whatever an operation made goes to the trash, in case you have changed
+it since.
+
+What cannot be undone:
+
+- Deleting for good, and deleting from or emptying the trash.
+- "Extract to": the folder may have held other things before.
+- A change to who may read, write or run something, made in its properties. Change it back
+  there.
+- What a paste **replaced**. Undo takes the pasted things away again, but the things they
+  replaced stay in the trash for you to put back with `R`.
+- Anything from before DHD was last closed.
+
+## Archives
+
+DHD packs and unpacks with `bsdtar` (from libarchive). Without it installed, these keys say so
+in the status bar.
+
+| Keys | Does |
+| --- | --- |
+| `e` / `ctrl+e` | extract here |
+| `alt+e` / `ctrl+alt+e` | extract to a folder you name |
+| `E` / `ctrl+shift+e` | compress |
+
+They act on the marked archives, or the one under the cursor.
+
+**Extract here** unpacks beside the archive, into a new folder named after it, so loose files
+never scatter and nothing is written over. An archive that holds just one file or folder is
+unpacked to that alone, without a folder round it.
+
+**Extract to** asks where. It offers a folder named after the archive: in the other pane's
+folder when the view is split, otherwise in this one. Type any path in its place; `~` and `tab`
+work as in "go to", and a folder that is not there is made. One archive's contents go straight
+into the folder you name. Each of several archives gets a folder of its own inside it. Nothing
+already in the folder is replaced: a file whose name is taken is left out, and the status bar
+says how many were.
+
+**Compress** asks for the archive's name, with the part before the ending selected. One item
+lends the archive its name; several take the folder's. The ending decides the format:
+
+`.zip` `.7z` `.tar` `.tar.gz` `.tgz` `.tar.bz2` `.tar.xz` `.tar.zst`
+
+The ending offered comes from the config:
+
+```toml
+[general]
+archive_format = "zip"
+```
+
+An existing file is never replaced.
+
+These can be unpacked:
+
+`.zip` `.7z` `.rar` `.tar` `.tar.gz` `.tgz` `.tar.bz2` `.tbz2` `.tar.xz` `.txz` `.tar.zst`
+`.tzst` `.tar.lz` `.tar.lz4` `.jar` `.iso` `.deb` `.rpm` `.cab` `.cpio`
+
+A file that is only compressed, such as `notes.gz`, is not treated as an archive. There is no
+password prompt: an archive that needs one fails with `bsdtar`'s message.
+
+The preview pane lists what is inside an archive without unpacking it.
+
+## Properties
+
+`g i` (`alt+enter`) shows what there is to know about the item under the cursor, in a dialog
+over the window. "Properties" at the foot of a file's right-click menu does the same. In an
+empty folder it is the folder itself.
+
+| Line | Says |
+| --- | --- |
+| Kind | file, folder, a link to a file or a folder, or a link to something that is not there |
+| Leads to | for a link, where it points |
+| In | the folder it is in |
+| Size | a file's size. For a folder the line is "Holds": the sizes of everything inside added up, and how many files and folders that is |
+| Modified, Opened, Created | when. "Created" is left out where the file system does not keep it |
+| Owner | the owner and the group |
+| May | who may do what, as `rw-r--r--  (644)` |
+
+What a folder holds is added up in the background, so the dialog is there at once and says
+"Adding up…" until the sum arrives. Links inside are counted as themselves and not followed. A
+folder that cannot be read is left out, and the line says how many were.
+
+Under the lines are nine switches: Owner, Group and Others down the side, and Read, Write and
+Run along the top. For a folder they read List, Change and Enter, which is what those three
+mean there. A switch that is off says so: "No write".
+
+| Keys | Does |
+| --- | --- |
+| `h` `j` `k` `l`, or the arrows | move over the switches |
+| `tab` | the next switch |
+| `space` or `x` | turn the switch the keyboard is on the other way |
+| `esc`, `enter`, `q` or `n` | close |
+
+A click on a switch changes it, and a click outside the dialog or on "Close" closes it.
+
+**A switch acts at once.** There is no "apply", and `u` does not take it back: flip the switch
+again. If the change is refused, because the file is not yours say, the reason is shown in the
+dialog and nothing changes.
+
+- For a link, the permissions shown and changed are those of what it leads to.
+- In the trash the dialog opens, but the switches change nothing.
+- **Several marked:** the dialog gives how many there are, the folder they are in, and what
+  they hold between them. There are no switches.
+
+There is no changing the owner or the group, and a folder's switches change the folder alone,
+not what is inside it.
+
+## Long jobs
+
+Copying, moving, deleting, extracting and compressing run in the background, so the window
+stays usable. While one runs the status bar shows how far it is:
+
+```
+Copying 2 of 5 (1.3 GiB)…  ·  ctrl+c to stop
+```
+
+With more than one running it shows the newest and "+1 more".
+
+`ctrl+c` (`shift+esc` in the conventional keymap) stops the newest job. Plain `esc` does not, so
+clearing a search can never stop a copy by accident.
+
+- A stopped copy removes the item it was half-way through. Items already done stay.
+- A stopped move keeps the cut, so you can paste again to finish it.
+- A stopped extract or compress leaves nothing behind.
+
+The window will not close while a job runs. Quit, closing the last tab and the close button all
+say "Still working" and wait.
+
+Copies keep permissions and the date the original was last modified, for files and folders
+alike: a copy of an old photo is still an old photo.

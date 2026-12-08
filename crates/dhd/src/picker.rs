@@ -12,6 +12,8 @@ pub const INPUT_ID: &str = "picker";
 pub const ROWS: usize = 12;
 /// The most entries the file finder collects from a directory tree.
 pub const WALK_LIMIT: usize = 100_000;
+/// How many lines a search inside files lists.
+pub const LINES_LIMIT: usize = 2_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -19,6 +21,8 @@ pub enum Kind {
     Commands,
     /// Files and folders under the current directory.
     Files,
+    /// The lines found by a search inside the files under it.
+    Lines,
     /// Folders visited before, most frecent first.
     Jump,
     /// Where there is to go: drives and servers, or the places and
@@ -44,6 +48,8 @@ pub enum Target {
     Reveal(PathBuf),
     /// Enter the folder.
     GoTo(PathBuf),
+    /// Connect to a server connected to before, by its address.
+    Connect(String),
     /// Wear a theme, by name.
     Theme(String),
     /// Start an application on the files in hand. Holds how it is started
@@ -128,6 +134,7 @@ impl Picker {
         match self.kind {
             Kind::Commands => "Type a command",
             Kind::Files => "Find a file under this folder",
+            Kind::Lines => "Narrow down the lines found",
             Kind::Jump => "Jump to a folder you have visited",
             Kind::Devices => "Go to a drive or server",
             Kind::Themes => "Choose a theme",
@@ -143,6 +150,8 @@ impl Picker {
             (Kind::Commands, _, _) => "No matching command",
             (Kind::Files, _, true) => "This folder is empty",
             (Kind::Files, _, false) => "No matching file",
+            (Kind::Lines, _, true) => "No file under this folder has that in it",
+            (Kind::Lines, _, false) => "No matching line",
             (Kind::Jump, _, true) => "No folders visited yet",
             (Kind::Jump, _, false) => "No matching folder",
             (Kind::Devices, _, true) => "No places or drives",

@@ -86,6 +86,8 @@ impl std::fmt::Debug for Picture {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Picture,
+    /// A picture kept as shapes: an SVG.
+    Drawing,
     Pdf,
     Video,
     Archive,
@@ -106,6 +108,7 @@ fn kind_of(path: &Path) -> Kind {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "qoi" => {
             Kind::Picture
         }
+        "svg" => Kind::Drawing,
         "pdf" => Kind::Pdf,
         "mkv" | "mp4" | "m4v" | "webm" | "mov" | "avi" | "mpg" | "mpeg" | "wmv" | "flv" | "ogv" => {
             Kind::Video
@@ -146,6 +149,8 @@ pub fn load(path: &Path, options: &ListOptions, limits: &Limits) -> Preview {
 
     match kind_of(path) {
         Kind::Picture => picture(path, limits),
+        // One that cannot be drawn is shown as the text it is.
+        Kind::Drawing => drawing(path, limits).unwrap_or_else(|| sniff(path, limits)),
         Kind::Pdf => pdf(path, limits),
         Kind::Video => video(path, limits),
         Kind::Archive => archive(path, limits),
@@ -227,6 +232,68 @@ fn picture(path: &Path, limits: &Limits) -> Preview {
         }
         Err(error) => Preview::Nothing(format!("Could not read the picture: {error}")),
     }
+}
+
+/// Drawings larger than this are shown as text: drawing them could take
+/// long, and previews are made one at a time.
+const LARGEST_DRAWING: u64 = 4 * 1024 * 1024;
+
+/// Draws an SVG to fit the square pictures are shrunk to. It is shapes, so
+/// a small one is drawn larger and stays sharp. `None` when it is not one
+/// that can be drawn.
+fn drawing(path: &Path, limits: &Limits) -> Option<Preview> {
+    use resvg::{tiny_skia, usvg};
+
+    if fs::metadata(path).ok()?.len() > LARGEST_DRAWING {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    // A compressed drawing would be unpacked whole, however large it
+    // turned out to be. It is not drawn.
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return None;
+    }
+    let mut options = usvg::Options {
+        // A drawing may name other files to show inside it. They are not
+        // read: looking at a file from elsewhere should open that file
+        // alone. Pictures written into the drawing itself are shown.
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    };
+    // Finding the system's fonts takes a moment, and only words need them.
+    if bytes.windows(5).any(|window| window == b"<text") {
+        options.fontdb_mut().load_system_fonts();
+    }
+    let tree = usvg::Tree::from_data(&bytes, &options).ok()?;
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let scale = limits.picture_side as f32 / width.max(height);
+    let across = ((width * scale).round() as u32).max(1);
+    let down = ((height * scale).round() as u32).max(1);
+    let mut pixmap = tiny_skia::Pixmap::new(across, down)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    // It is drawn with colour already multiplied by how solid it is;
+    // pictures are kept the other way.
+    let rgba = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let colour = pixel.demultiply();
+            [colour.red(), colour.green(), colour.blue(), colour.alpha()]
+        })
+        .collect();
+    Some(Preview::Picture(Picture {
+        width: across,
+        height: down,
+        rgba,
+        original: Some((width.round() as u32, height.round() as u32)),
+    }))
 }
 
 /// Refuses pictures that would need an unreasonable amount of memory.
@@ -544,6 +611,66 @@ mod tests {
         };
         assert_eq!((picture.width, picture.height), (1024, 512));
         assert_eq!(picture.original, Some((3000, 1500)));
+    }
+
+    #[test]
+    fn drawings_are_drawn_and_what_cannot_be_is_shown_as_text() {
+        let dir = tempfile::tempdir().unwrap();
+        // Red on the left, half-solid blue on the right, nothing below.
+        let drawn = dir.path().join("drawn.svg");
+        fs::write(
+            &drawn,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+                <rect width="20" height="10" fill="#ff0000"/>
+                <rect x="20" width="20" height="10" fill="#0000ff" fill-opacity="0.5"/>
+            </svg>"##,
+        )
+        .unwrap();
+        let Preview::Picture(picture) = preview(&drawn) else {
+            panic!("expected a picture");
+        };
+        // Shapes, so drawn to fill the square and not left small.
+        assert_eq!((picture.width, picture.height), (1024, 512));
+        assert_eq!(picture.original, Some((40, 20)));
+        let at = |x: usize, y: usize| {
+            let start = (y * 1024 + x) * 4;
+            picture.rgba[start..start + 4].to_vec()
+        };
+        assert_eq!(at(100, 100), [255, 0, 0, 255]);
+        // Colour is kept apart from how solid it is, as in other pictures.
+        let blue = at(900, 100);
+        assert_eq!((blue[0], blue[1], blue[2]), (0, 0, 255));
+        assert!((126..=129).contains(&blue[3]), "{blue:?}");
+        assert_eq!(at(500, 400), [0, 0, 0, 0]);
+
+        // A file the drawing names is not read: looking at one file opens
+        // that file alone.
+        save_picture(&dir.path().join("other.png"), 8, 8);
+        let naming = dir.path().join("naming.svg");
+        fs::write(
+            &naming,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+                <image href="other.png" width="8" height="8"/>
+            </svg>"##,
+        )
+        .unwrap();
+        let Preview::Picture(picture) = preview(&naming) else {
+            panic!("expected a picture");
+        };
+        assert!(picture.rgba.iter().all(|byte| *byte == 0), "nothing drawn");
+
+        // A compressed one is not unpacked, whatever it would unpack to.
+        let packed = dir.path().join("packed.svg");
+        fs::write(&packed, [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1, 2, 3]).unwrap();
+        assert!(!matches!(preview(&packed), Preview::Picture(_)));
+
+        // Not a drawing after all: the text it is.
+        let broken = dir.path().join("broken.svg");
+        fs::write(&broken, "<svg this is not\nfinished").unwrap();
+        let Preview::Text { lines, .. } = preview(&broken) else {
+            panic!("expected text");
+        };
+        assert_eq!(lines, ["<svg this is not", "finished"]);
     }
 
     #[test]

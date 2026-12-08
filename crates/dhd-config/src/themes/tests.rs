@@ -462,3 +462,13 @@ fn a_theme_restyles_parts_of_the_window_and_names_its_icons() {
         assert_eq!(found.warnings, [] as [String; 0], "{}", theme.name);
     }
 }
+
+#[test]
+fn how_solid_a_colour_is_can_be_a_share_or_a_percentage() {
+    let alpha = |text: &str| super::css_color(text).unwrap().a;
+    assert_eq!(alpha("rgb(0 0 0 / 0.5)"), 128);
+    assert_eq!(alpha("rgb(0 0 0 / 50%)"), 128);
+    assert_eq!(alpha("rgba(10, 20, 30, 25%)"), 64);
+    assert_eq!(alpha("hsl(200 50% 50% / 100%)"), 255);
+    assert_eq!(alpha("rgb(1 2 3)"), 255);
+}

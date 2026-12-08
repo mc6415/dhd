@@ -61,6 +61,7 @@ actions! {
     GoToLetter, "go_to_letter", "Go to a folder by its letter";
     Terminal, "terminal", "Open a terminal here";
     CopyPath, "copy_path", "Copy the path to the clipboard";
+    CopyName, "copy_name", "Copy the name to the clipboard";
     Bookmark, "bookmark", "Bookmark this folder, or remove its bookmark";
     Eject, "eject", "Unmount or eject this drive";
     GoTo, "go_to", "Go to a folder by typing its path";
@@ -71,9 +72,12 @@ actions! {
     Forward, "forward", "Go forward";
     ToggleMark, "toggle_mark", "Mark or unmark item";
     MarkAll, "mark_all", "Mark all items";
+    InvertMarks, "invert_marks", "Mark what is not marked, and unmark what is";
+    MarkPattern, "mark_pattern", "Mark items by a pattern";
     Yank, "yank", "Copy (yank)";
     Cut, "cut", "Cut";
     Paste, "paste", "Paste";
+    PasteLink, "paste_link", "Paste as links";
     Trash, "trash", "Move to trash";
     Delete, "delete", "Delete permanently";
     Undo, "undo", "Undo the last file operation";
@@ -85,12 +89,14 @@ actions! {
     ExtractTo, "extract_to", "Extract archive to a folder of your choosing";
     Compress, "compress", "Compress to archive";
     ToggleHidden, "toggle_hidden", "Show or hide hidden files";
+    TogglePreview, "toggle_preview", "Show or hide the preview pane";
     SortName, "sort_name", "Sort by name";
     SortSize, "sort_size", "Sort by size";
     SortModified, "sort_modified", "Sort by date modified";
     SortReverse, "sort_reverse", "Reverse the sort order";
     Refresh, "refresh", "Refresh";
     Search, "search", "Search this folder";
+    Filter, "filter", "Show only the names that match";
     SearchNext, "search_next", "Next search match";
     SearchPrev, "search_prev", "Previous search match";
     NewTab, "new_tab", "New tab";
@@ -100,6 +106,7 @@ actions! {
     ToggleSplit, "toggle_split", "Split or unsplit the view";
     SwitchPane, "switch_pane", "Switch to the other pane";
     FindFile, "find_file", "Find file";
+    FindInFiles, "find_in_files", "Search inside the files under this folder";
     Jump, "jump", "Jump to folder";
     CommandPalette, "command_palette", "Command palette";
     Themes, "themes", "Choose a theme";
@@ -107,6 +114,7 @@ actions! {
     Restore, "restore", "Put back from the trash";
     EmptyTrash, "empty_trash", "Empty the trash";
     Menu, "menu", "Menu for this item";
+    Properties, "properties", "Properties: size, dates, who may do what";
     Stop, "stop", "Stop the running operation";
     Cancel, "cancel", "Cancel and clear";
     Quit, "quit", "Quit";
@@ -307,12 +315,14 @@ impl Preset {
                 ("'", GoToLetter),
                 ("g s", Terminal),
                 ("c p", CopyPath),
+                ("c n", CopyName),
                 ("b", Bookmark),
                 ("g e", Eject),
                 ("g b", GoTrash),
                 ("R", Restore),
                 ("g X", EmptyTrash),
                 ("g m", Menu),
+                ("g i", Properties),
                 ("g l", GoTo),
                 ("ctrl+l", GoTo),
                 ("g c", Connect),
@@ -325,9 +335,12 @@ impl Preset {
                 ("L", Forward),
                 ("space", ToggleMark),
                 ("ctrl+a", MarkAll),
+                ("v", InvertMarks),
+                ("*", MarkPattern),
                 ("y", Yank),
                 ("x", Cut),
                 ("p", Paste),
+                ("P", PasteLink),
                 ("d", Trash),
                 ("u", Undo),
                 ("U", Redo),
@@ -343,8 +356,10 @@ impl Preset {
                 ("alt+e", ExtractTo),
                 ("E", Compress),
                 (".", ToggleHidden),
+                (", p", TogglePreview),
                 ("ctrl+r", Refresh),
                 ("/", Search),
+                (", f", Filter),
                 ("n", SearchNext),
                 ("N", SearchPrev),
                 ("t", NewTab),
@@ -357,6 +372,7 @@ impl Preset {
                 ("tab", SwitchPane),
                 ("ctrl+c", Stop),
                 ("f", FindFile),
+                ("g /", FindInFiles),
                 ("z", Jump),
                 (":", CommandPalette),
                 ("esc", Cancel),
@@ -379,12 +395,14 @@ impl Preset {
                 ("ctrl+m", GoToLetter),
                 ("shift+f4", Terminal),
                 ("ctrl+shift+c", CopyPath),
+                ("ctrl+alt+c", CopyName),
                 ("ctrl+d", Bookmark),
                 ("ctrl+shift+u", Eject),
                 ("ctrl+shift+b", GoTrash),
                 ("ctrl+shift+r", Restore),
                 ("ctrl+shift+delete", EmptyTrash),
                 ("shift+f10", Menu),
+                ("alt+enter", Properties),
                 ("ctrl+l", GoTo),
                 ("ctrl+k", Connect),
                 ("ctrl+shift+o", OpenWith),
@@ -399,6 +417,9 @@ impl Preset {
                 ("ctrl+c", Yank),
                 ("ctrl+x", Cut),
                 ("ctrl+v", Paste),
+                ("ctrl+shift+v", PasteLink),
+                ("ctrl+shift+a", InvertMarks),
+                ("ctrl+s", MarkPattern),
                 ("delete", Trash),
                 ("ctrl+z", Undo),
                 ("ctrl+shift+z", Redo),
@@ -415,8 +436,10 @@ impl Preset {
                 ("ctrl+alt+e", ExtractTo),
                 ("ctrl+shift+e", Compress),
                 ("ctrl+h", ToggleHidden),
+                ("f11", TogglePreview),
                 ("f5", Refresh),
                 ("ctrl+f", Search),
+                ("ctrl+i", Filter),
                 ("f3", SearchNext),
                 ("shift+f3", SearchPrev),
                 ("ctrl+t", NewTab),
@@ -427,6 +450,7 @@ impl Preset {
                 ("tab", SwitchPane),
                 ("shift+esc", Stop),
                 ("ctrl+p", FindFile),
+                ("ctrl+shift+f", FindInFiles),
                 ("ctrl+g", Jump),
                 ("ctrl+shift+p", CommandPalette),
                 ("esc", Cancel),
@@ -662,10 +686,10 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "b", "c", "d", "e", "g", "h", "l", "m", "o", "p", "s", "t", "T", "X"
+                "/", "b", "c", "d", "e", "g", "h", "i", "l", "m", "o", "p", "s", "t", "T", "X"
             ]
         );
-        assert_eq!(after_g[4].1, Lookup::Action(Action::CursorTop));
+        assert_eq!(after_g[5].1, Lookup::Action(Action::CursorTop));
         assert!(keymap.continuations(&seq("g g")).is_empty());
         assert!(keymap.continuations(&seq("j")).is_empty());
         // With nothing pressed, everything can follow.

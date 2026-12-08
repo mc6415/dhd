@@ -146,6 +146,38 @@ pub struct Command {
     pub key: Option<String>,
     /// The plugin it came from.
     pub plugin: String,
+    /// Whether the right-click menu of a file or folder offers it.
+    pub menu: InMenu,
+}
+
+/// Where a command is offered in the menu of a file or folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum InMenu {
+    /// Not at all: it is run from its key or the command palette.
+    #[default]
+    Never,
+    /// On anything.
+    Always,
+    /// On files whose names end like this: lower-case endings without the
+    /// dot, such as `md` or `tar.zst`.
+    Endings(Vec<String>),
+}
+
+impl InMenu {
+    /// Whether the menu of something of this name offers the command.
+    pub fn offers(&self, name: &str, is_dir: bool) -> bool {
+        match self {
+            InMenu::Never => false,
+            InMenu::Always => true,
+            InMenu::Endings(endings) => {
+                let name = name.to_lowercase();
+                !is_dir
+                    && endings
+                        .iter()
+                        .any(|ending| name.ends_with(&format!(".{ending}")))
+            }
+        }
+    }
 }
 
 /// A previewer a plugin registered with `dhd.previewer`.

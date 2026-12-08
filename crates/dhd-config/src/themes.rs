@@ -150,11 +150,14 @@ pub(crate) fn css_color(value: &str) -> Option<Color> {
     let function = function.trim().to_ascii_lowercase();
     // A percentage is kept as its number; what it is a percentage of
     // depends on the function.
-    let parts: Vec<f32> = inner
+    let written: Vec<&str> = inner
         .split([',', ' ', '/'])
+        .map(str::trim)
         .filter(|part| !part.is_empty())
+        .collect();
+    let parts: Vec<f32> = written
+        .iter()
         .map(|part| {
-            let part = part.trim();
             part.strip_suffix('%')
                 .or_else(|| part.strip_suffix("deg"))
                 .unwrap_or(part)
@@ -163,7 +166,13 @@ pub(crate) fn css_color(value: &str) -> Option<Color> {
         .collect::<Result<_, _>>()
         .ok()?;
     let byte = |value: f32| value.round().clamp(0.0, 255.0) as u8;
-    let alpha = |parts: &[f32]| parts.get(3).map_or(255, |a| byte(a * 255.0));
+    // How solid: a share of one, or a percentage.
+    let alpha_in_percent = written.get(3).is_some_and(|part| part.ends_with('%'));
+    let alpha = |parts: &[f32]| {
+        parts.get(3).map_or(255, |a| {
+            byte(a * if alpha_in_percent { 2.55 } else { 255.0 })
+        })
+    };
     match (function.as_str(), parts.as_slice()) {
         ("rgb" | "rgba", [r, g, b] | [r, g, b, _]) => Some(Color {
             r: byte(*r),

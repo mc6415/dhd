@@ -4,7 +4,10 @@ Written overnight on 2026-12-08 while you slept. Read top to bottom: what to try
 choices to go through, then the log of what was done. `DECISIONS.md` has the same decisions in
 its usual terse form; this file adds the alternatives.
 
-**Where things stand now is at the foot, under "The review"**: the choices below were gone
+**The newest notes are at the very foot, under "While you were out"** (2026-12-08, evening):
+what was added unattended, what to try, and what is yours to decide.
+
+**Where things stood before that is under "The review"**: the choices below were gone
 through later the same day, and what follows is kept as it was written, with each choice's
 outcome added to it.
 
@@ -413,3 +416,187 @@ them), and nothing is pushed. (Since then: both commits are made and pushed, and
 GPL-3.0-or-later.)
 
 - Later on 2026-12-08: the review, and everything it changed.
+
+## While you were out (2026-12-08, evening)
+
+You asked me to keep going: add what a file manager needs, note it so we can go through it, and
+start the documentation as a wiki. This is that note. `DECISIONS.md` has the same under
+"Additions while the user was away", in its terse form.
+
+324 tests pass and the linter is clean. You installed it with `dist/install.sh --no-build`,
+tried it in a real window on the evening of 2026-12-08, said it all seemed to be working, and
+asked for it to be committed and pushed.
+
+### What was added
+
+| What | Keys (vim / conventional) |
+| --- | --- |
+| Properties: kind, size, what a folder holds, dates, owner, nine permission switches | `g i` / `alt+enter`, and the foot of the right-click menu |
+| Files on the desktop's clipboard: copy here, paste in Dolphin, and the other way | `y` `x` `p` as before |
+| Paste as links | `P` / `ctrl+shift+v` |
+| Search inside the files under a folder | `g /` / `ctrl+shift+f` |
+| Show only the names that fit what you type (`*.jpg` too) | `, f` / `ctrl+i` |
+| Mark by a pattern (`*.jpg`), turn the marks about | `*`, `v` / `ctrl+s`, `ctrl+shift+a` |
+| Mark with the mouse | `ctrl`+click, `shift`+click |
+| Copy the name | `c n` / `ctrl+alt+c` |
+| Drop onto a folder's row or a place in the sidebar, from outside or within the window | the mouse |
+| SVGs previewed as pictures | |
+| Plugin commands in the right-click menu | `menu = true` in `dhd.command` |
+| `dhd --check`: everything wrong with the config, theme and plugins at once | a terminal |
+| Hide and show the preview pane | `, p` / `f11` |
+| Back and forward on a mouse's thumb buttons | |
+| Copies keep the date of their source | |
+| The wiki: twenty pages in `wiki/`, three of them checked by tests | start at `wiki/Home.md` |
+
+### Try, in this order
+
+Safest first. I have seen all of it only in tests and headless renders.
+
+1. `g i` on a file, on a folder with a lot in it, and with several marked. `h j k l` and
+   `space` on the switches. Does the folder's total look right next to `du -sb`?
+2. `*`, type `*.md`, enter. `v`. `ctrl`+click and `shift`+click on rows.
+3. `y` on a file, go elsewhere, `P`. Then `u`. `g /` in a folder of source or notes, type a
+   word, enter; type more to narrow the lines, enter on one.
+4. `, p` twice. The thumb buttons, if your mouse has them.
+5. **The clipboard.** `y` on a file in DHD, paste in Dolphin. Copy a file in Dolphin, `p` in
+   DHD. Cut in one, paste in the other. If anything is off, `[general] clipboard = false` puts
+   it back as it was, and nothing here can close the window: it uses a connection of its own.
+6. **Drag and drop**, now with more to it: drag a file onto a
+   folder in the same list (the folder should light up, then "Move into … / Copy into …");
+   drag between panes; drag in from Dolphin onto a folder row; drag onto a bookmark in the
+   sidebar. If the window closes, `[general] drag_and_drop = false`, and tell me what you were
+   doing.
+7. `, f`, type `txt`, enter: only those names. `ctrl+a` marks what is shown. `esc` shows
+   everything. A right click on a file with the example plugin in place offers "Copy name
+   without its extension".
+8. In a terminal: `dhd --check`. Preview an SVG.
+
+### Yours to decide
+
+Each is what I picked and what else it could be.
+
+1. **The wiki lives in the repository** (`wiki/`), not in GitHub's wiki. Pages change in the
+   same commit as the code and tests can check them. GitHub's own wiki needs a paid plan while
+   the repository is private, and its first page has to be made on the website.
+   `dist/publish-wiki.sh` copies the pages across whenever you want one (`--dry-run` shows what
+   it would publish). *Or:* GitHub's wiki as the only home; or a generated site (mdBook) later.
+2. **A plain click leaves the marks alone**; only `ctrl` and `shift` clicks change them. That
+   fits DHD, where the cursor and the marks are two things, but Dolphin and Nautilus clear the
+   selection on a plain click. *Or:* a plain click clears the marks.
+3. **Permission switches act at once**, with no Apply and no undo on `u`. *Or:* an Apply button;
+   or record the old mode so `u` puts it back.
+4. **Paste means the desktop clipboard's files when another program copied since**, and DHD's
+   own last copy otherwise. *Or:* always DHD's own, with a separate key for the clipboard's.
+5. **A drop from another program is always a copy; a drag within DHD asks** move or copy.
+   *Or:* move within a drive and copy across drives without asking, as some file managers do.
+6. **The example plugin** was `copy-name` on `c n`, which is now built in. I changed it to
+   `copy-stem` (the name without its extension) on `c s`. *Or:* drop the command from the
+   example and leave the previewer.
+7. **Words in the properties:** "Holds" for a folder's total; the switches read Read / Write /
+   Run for a file and List / Change / Enter for a folder, with "No write" when off. *Or:* the
+   usual r/w/x.
+8. **Paste is always in the right-click menus**, even with nothing copied, since what there is
+   to paste may be in another program; with nothing anywhere it says so. *Or:* ask the
+   clipboard each time a menu opens and leave Paste out when it is empty.
+9. **Searching inside files is plain text**, smart about case, and reads no `.gitignore`.
+   *Or:* patterns (regular expressions); or handing it to `ripgrep` when that is installed.
+10. **A filter goes when you leave the folder**, and hides marks along with names. *Or:* keep
+    it across folders until `esc`, as Dolphin's filter bar does.
+11. Still open from before: MIT for the examples; an embedded terminal; whether `programs`
+    should default to `"run"`.
+
+### Added and mended later the same evening
+
+- **`dhd --check`** prints every problem with the config, its keys, the theme and the plugins,
+  where the status bar shows the first. Exits with 1 when there is one. I tried it on a scratch
+  config, not on yours: it is safe to run, it opens no window.
+- **A drive or server that will not let go** (`g e`, the eject button): the panes that stepped
+  out of it come back, where before they were left outside it.
+- **Places, bookmarks, mounted drives and servers in the sidebar take drops**, from outside and
+  from DHD's own lists, and light up while files are over them (`.sidebar .row:drop`).
+- **SVGs are previewed as pictures**, drawn off the UI thread by the renderer iced already
+  brings (no new crate in the build). Files an SVG links to are not read.
+- **Plugin commands in the right-click menu**: `dhd.command { …, menu = true }`, or
+  `menu = { "md", "txt" }` for files that end so. The example plugin's command uses it.
+- **Servers connected to are remembered**: `up` and `down` at the "Connect to:" prompt, and at
+  the foot of `g d`. A password typed into an address is never kept, and no longer shown in
+  the status bar either (it was, before).
+- **Bookmarks can be renamed and reordered** from their right-click menu, which also gained
+  Properties.
+- **Drives and servers in the sidebar have a right-click menu**: open, open in a new tab, eject
+  or disconnect, properties; "Mount and open" for a drive that is not mounted.
+- **"Show properties" from other programs** opens the properties dialog, by a new
+  `dhd --properties FILE`. Needs the new `dhd-portal` running, so log out and in after
+  installing, or it goes on only showing the item.
+
+### A second pair of eyes
+
+With this much uncommitted, I had a separate session read the whole change for bugs, without
+telling it what I thought of the code. It confirmed the drop targets, the filter and the
+permission arithmetic, and found nine things. All nine are mended, each with a test:
+
+1. **`esc` did not call off a cut.** The cut stayed on the desktop's clipboard, so a later
+   paste moved the file after all. Now `esc` takes it off the clipboard, and a paste will not
+   take a called-off cut from there even where the clipboard could not be emptied.
+2. **In the Miller layout, a drop over the parent's column went into a subfolder** of the main
+   list that happened to be level with the pointer. It now goes into the folder shown.
+3. **A mouse's back button worked under an open menu**, after which "Move to trash" would have
+   been about a different list. The thumb buttons and the header's arrows now wait.
+4. **A compressed file named `.svg`** would have been unpacked whole, however large. Not drawn.
+5. **A move by dragging forgot what had been cut elsewhere**, and could empty a clipboard that
+   by then held something else. Only a cut of the very things moved is forgotten, and the
+   clipboard is emptied only if it still holds them.
+6. **A paste went to the folder in front when the clipboard answered**, not when the key was
+   pressed; and a paste straight after a copy could read the clipboard before the copy was on
+   it. The folder is now fixed at the key, and the read waits for the copy to arrive.
+7. **A search inside files given up with `esc`** could fill the next search's list with its
+   own half-finished results.
+8. **Properties of a link to a folder** said the folder "holds" the few bytes of the link.
+9. **`dhd --check`** did not report an icon theme that is not installed.
+
+### Found and left alone
+
+The sessions that wrote the wiki read the code closely and listed what looked wrong or missing.
+I fixed the small ones (see "Smaller" in `DECISIONS.md`). These are left, most useful first:
+
+**Looks wrong**
+
+- A theme rule always beats a more specific rule of the base theme: restyling
+  `.files .row:selected` also changes the pane without the keyboard, since base's
+  `:selected:unfocused` loses to it. This is how CSS ranks a page's rules over the browser's
+  own, and a test pins it (`a_themes_rules_win_over_the_base_ones`), so it is deliberate; but
+  it surprised the session reading the code, and it will surprise theme writers. The other
+  way is to rank by how particular a rule is first, and by whose it is second.
+- A password typed into a server's address (`sftp://me:secret@host`) is passed to `kioclient`
+  or `gio` on their command line, as it always was: visible to your other programs while they
+  run. DHD no longer keeps or shows it, but refusing such addresses and letting the desktop
+  ask would be cleaner.
+- Plugins are not sandboxed: Lua's `io` and `os` are there. The README did not say so; the wiki
+  now does. Worth deciding whether that is the intent.
+- `transparent` and `color-mix()` work in theme rules but not in the ten colour variables.
+- An SVG built to be slow to draw holds up later previews until it is done: drawing it has no
+  time limit, where `pdftoppm` and the like get five seconds. Files over 4 MiB are not drawn.
+- `restore_tabs` has nothing to restore the first time it is turned on.
+- Replacement icons are read once at start; themes, plugins and config reload live.
+- `measures_a_very_large_folder` is `#[ignore]`d, so it guards speed only when run by name.
+
+**Expected of a file manager and not there**
+
+- A picture under the mouse while dragging.
+- Encrypted (LUKS) drives: they are left out of the list with no word.
+- Unmounting a removable drive without powering it off.
+- Dragging the dividers between panes; reordering tabs; a rubber-band selection.
+- Marks are dropped on leaving a folder.
+- Properties: owner and group changes, permissions for everything inside a folder, checksums.
+- File operations for plugins that join undo.
+- Notifications when a long job ends; translations; a screen reader's view of the window.
+
+**Packaging**
+
+- `dist/PKGBUILD` still has `url="https://example.org/dhd"`, and removing the package does not
+  undo `portal.sh enable` or `default-file-manager.sh enable`.
+- No `rust-version` is declared; the code needs a recent stable (let-chains).
+- `portal.sh enable` assumes `[preferred]` is the last section of the portal file it copies.
+- `install.sh` and `uninstall.sh` reload the bus less carefully than `default-file-manager.sh`.
+
+- Evening of 2026-12-08: the above. 324 tests pass.

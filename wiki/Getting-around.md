@@ -1,0 +1,260 @@
+# Getting around
+
+How to get to a folder quickly and keep several in view: tabs, panes, typed paths, search,
+bookmarks, letters, and the lists that take you places. Keys are given as vim / conventional;
+[Keys](Keys.md) has the full tables.
+
+## Back, forward, up, home
+
+| Keys | Does |
+| --- | --- |
+| `h` / `backspace` | up to the parent folder, with the cursor on the folder you came out of |
+| `H` / `alt+left` | back to where you were before |
+| `L` / `alt+right` | forward again |
+| `g h` / `alt+home` | your home folder |
+
+The three buttons at the left of the header do back, forward and up, and a mouse's back and
+forward thumb buttons do the first two. The path beside them is a row of buttons: click a step
+to go to it. Each pane keeps its own history.
+
+## Tabs
+
+| Keys | Does |
+| --- | --- |
+| `t` / `ctrl+t` | a new tab, on the folder you are in, with the cursor where it was |
+| `ctrl+w` | close the tab |
+| `]` or `g t` / `ctrl+tab` | next tab |
+| `[` or `g T` / `ctrl+shift+tab` | previous tab |
+
+The tab bar only appears once there are two tabs. A tab is named after its folder. Click a tab
+to switch to it; middle-click it to close it. The menu on a folder (right-click, or `g m`) has
+"Open in a new tab".
+
+Closing the last tab closes the window. `dhd one two three` starts with a tab for each folder.
+
+## Two panes
+
+`w` (`f6`) splits the tab into two file lists side by side. The second starts on the same folder
+as the first. `tab` moves the keyboard to the other pane, and so does a click on one of its
+rows. `w` again goes back to one pane, keeping the one that has the keyboard.
+
+Each pane has its own folder, cursor, marks and history, and its folder's path is written above
+it. The pane with the keyboard has its path picked out, in the accent colour unless your
+theme says otherwise.
+
+What you copy or cut is shared between the panes, so copying across is `y` in one, `tab`, `p`
+in the other. "Extract to" offers the other pane's folder. With the mouse you can drag files
+from one pane to the other; see [Mouse](Mouse.md).
+
+A split tab is marked with `⫽` in the tab bar. To have every new tab start split:
+
+```toml
+[layout]
+mode = "dual"
+```
+
+## The parent beside the list
+
+```toml
+[layout]
+mode = "miller"
+parent_width = 200
+```
+
+This puts a column to the left of the file list showing the folder above the one you are in,
+with your folder picked out in it. Click another folder in the column to go there. The column
+has no cursor of its own and does not scroll: it shows the stretch around where you are. A split
+tab does not show it.
+
+Changing `mode` in the config rearranges the open tabs at once.
+
+## Going to a path you type
+
+`g l` (or `ctrl+l` in either keymap) opens a "Go to:" prompt in the status bar. It starts with
+the current folder's path, selected, so typing replaces it and an arrow key keeps it to add to.
+
+| You type | You get |
+| --- | --- |
+| `/etc` | that folder |
+| `~` or `~/Projects` | your home folder, or a folder in it |
+| `src/app` | a folder under the one you are in |
+| `../other` | a folder beside the one you are in |
+| the path of a file | the file's folder, with the cursor on the file |
+
+`tab` completes a folder's name as far as the folders there agree. When several fit, they are
+listed beside the prompt. Capitals only matter when something matches with them: `doc` finds
+`Documents` unless there is a `doc…` too. Hidden folders are offered once you type the dot.
+
+A path that is not there keeps the prompt open and says so, so you can put it right.
+
+## Searching the folder you are in
+
+`/` (`ctrl+f`) searches the names in the current folder as you type. The cursor jumps to the
+first match at or after where it was. The matching part of every name is highlighted.
+
+- Lower-case text ignores capitals. Type a capital and the match must be exact.
+- The text is matched as it stands, anywhere in the name. There are no wildcards.
+- `enter` keeps the search. `esc` while typing drops it and puts the cursor back.
+- `n` and `N` (`f3`, `shift+f3`) step to the next and previous match, wrapping round at the
+  ends. The status bar says "Match 2 of 5".
+- `esc` later clears the highlight.
+
+The search is shown at the right of the status bar as `/text`. It is one search for every tab
+and pane: `n` in another folder looks for the same text there.
+
+## Showing only some of the names
+
+`, f` (`ctrl+i`) asks for some text and shows only the names that have it in them. The list
+follows as you type. `enter` keeps it; `esc` while typing shows everything again.
+
+| You type | Shown |
+| --- | --- |
+| `report` | names with "report" anywhere in them |
+| `*.jpg` | names that end in `.jpg`: with `*`, `?` or `[…]` the pattern is the whole name |
+| `2024-??-*` | `2024-03-notes.md`, `2024-11-plan.txt` |
+
+Case is ignored. Where search (`/`) moves the cursor among all the names, a filter takes the
+others out of the list, so what you then mark, copy or delete is only what you can see: `, f`,
+`*.tmp`, `enter`, `ctrl+a`, `d` trashes the temporary files and nothing else.
+
+- The status bar says a filter is on: `only “report”`.
+- `esc` takes it off, before it does anything else. `, f` again brings back what you typed, to
+  change it.
+- It belongs to the folder it was typed in and goes when you leave. Each pane of a split has
+  its own.
+- Marks on names that the filter hides are dropped, so nothing is ever acted on unseen.
+- New files that fit appear as they are made; the filter stays through a refresh.
+
+## Finding a file below this folder
+
+`f` (`ctrl+p`) lists everything under the current folder, however deep, and narrows the list as
+you type. Matching is fuzzy: `apprs` finds `src/app.rs`. `enter` goes to the chosen item's
+folder and puts the cursor on it; it does not open it.
+
+- Hidden files, and everything inside hidden folders, are left out unless hidden files are
+  shown.
+- Links to folders are listed but not gone into.
+- Nearer levels come first. The list stops at 100,000 entries and says so.
+- `.gitignore` is not read: you see what is on disk.
+
+## Finding text inside files
+
+`g /` (`ctrl+shift+f`) asks for some text and looks for it inside every file under the current
+folder. The lines that have it are listed, nearest folders first, each as
+`folder/file.txt:12  the line itself`. Type to narrow the list down, as in any other list;
+`enter` goes to the file's folder and puts the cursor on the file. It does not open it.
+
+- Without capitals in what you type, case is ignored. With one, the search is exact: `gate`
+  finds `Gate`, `Gate` does not find `gate`.
+- It is plain text, not a pattern: what you type is looked for as it is.
+- Files that are not text, and files over 4 MiB, are passed over.
+- Hidden files and folders are left out unless hidden files are shown, and links are not
+  followed. `.gitignore` is not read.
+- At most 20 lines of any one file are listed, and 2,000 in all; a list cut short says so.
+- `esc` puts the list away and stops a search that is still running.
+
+## Folders you have been to
+
+`z` (`ctrl+g`) lists every folder you have visited, most used and most recent first, and narrows
+as you type. `enter` goes there.
+
+DHD counts a visit each time you go into a folder, and weighs recent visits more: four times
+within the hour, twice within a day, half within a week, a quarter after that. A folder that is
+no longer there is dropped from the list when you try to go to it. Opening a tab or splitting
+the view does not count as a visit.
+
+The list is DHD's own, kept in `~/.local/state/dhd/frecency.tsv`.
+
+## Bookmarks
+
+`b` (`ctrl+d`) bookmarks the folder you are in. It appears in the sidebar under "Bookmarks",
+named after the folder. `b` in a bookmarked folder removes the bookmark; so does "Remove the
+bookmark" in the bookmark's right-click menu.
+
+A bookmark's right-click menu also has:
+
+- **Rename the bookmark…**, to call it something else in the sidebar. The folder keeps its
+  name. With nothing typed, the bookmark goes by the folder's name again.
+- **Move up** and **Move down**, to put the bookmarks in the order you want.
+
+A folder that is already one of the sidebar's places cannot be bookmarked as well. Bookmarks are
+kept in `~/.local/state/dhd/bookmarks`, one path a line in their order, with the name after a
+tab where you gave one.
+
+## Letters
+
+A letter is a quicker bookmark that does not take up room in the sidebar.
+
+- `m` then a letter (`ctrl+shift+m`) gives the folder you are in that letter.
+- `'` then the letter (`ctrl+m`) goes to it.
+
+After `m` or `'` a panel lists the letters in use and their folders. Digits work as well as
+letters, and `a` and `A` are different. Giving a folder the letter it already has takes the
+letter away. Giving a letter that another folder has moves it. Letters are kept between runs.
+
+## Places, drives and servers by keyboard
+
+| Keys | Lists |
+| --- | --- |
+| `g p` / `ctrl+b` | the sidebar's places, your bookmarks, and places plugins have added |
+| `g d` / `ctrl+shift+d` | drives and network locations |
+
+Type to narrow the list, `enter` to go. Picking a drive that is not mounted mounts it first.
+
+To have one list with everything in the sidebar's order on `g d`:
+
+```toml
+[general]
+all_destinations = true
+```
+
+The places at the top of the sidebar are yours to set; see `[sidebar]` in
+[Configuration](Configuration.md). [Drives and servers](Drives-and-servers.md) covers the rest.
+
+## Sorting
+
+| Keys | Sorts by |
+| --- | --- |
+| `, n` / `ctrl+1` | name, A first |
+| `, s` / `ctrl+2` | size, largest first |
+| `, m` / `ctrl+3` | date modified, newest first |
+| `, r` / `ctrl+0` | the same thing, turned round |
+
+Asking for the order a folder already has turns it round. A click on a column title does the
+same as the key. The title sorted by carries an arrow.
+
+**The order belongs to the folder.** Sort your Downloads by date and it stays sorted by date,
+this run and the next, while other folders keep the usual order. Putting a folder back to the
+usual order forgets it. The orders are kept in `~/.local/state/dhd/sorts`.
+
+The usual order, and whether folders come before files, are set in the config:
+
+```toml
+[general]
+sort = "name"            # "name", "size" or "modified"
+sort_reverse = false
+dirs_first = true
+sort_scope = "folder"    # "everywhere": one order for every folder, until DHD closes
+```
+
+## Hidden files
+
+`.` (`ctrl+h`) shows or hides files whose names start with a dot. It is one switch for every tab
+and pane, and the status bar says "hidden shown" while it is on. `[general] show_hidden = true`
+starts DHD with them shown.
+
+## Picking up where you left off
+
+```toml
+[general]
+restore_tabs = true
+```
+
+With this, DHD started without a folder (from a launcher, say) opens the tabs and splits it
+closed with, with the same tab in front. `dhd some/folder` always opens just that folder.
+
+## Keeping up with changes
+
+The folders on screen are watched: a file that appears or goes while you look is shown within
+about a second. A tab in the background catches up when you turn to it. `ctrl+r` (`f5`) reads
+the folder again by hand. While a file operation is running the lists wait until it ends.

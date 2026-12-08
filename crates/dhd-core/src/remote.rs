@@ -62,6 +62,24 @@ pub fn check(address: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{rest}"))
 }
 
+/// The address without a password written into it (`user:secret@host`),
+/// as it is safe to keep on disk and show again.
+pub fn without_password(address: &str) -> String {
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return address.to_string();
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(at) => rest.split_at(at),
+        None => (rest, ""),
+    };
+    // A colon after the last `@` is a port; before it, a password.
+    let Some((user, host)) = authority.rsplit_once('@') else {
+        return address.to_string();
+    };
+    let user = user.split(':').next().unwrap_or_default();
+    format!("{scheme}://{user}@{host}{path}")
+}
+
 struct Finished {
     success: bool,
     stdout: String,
@@ -528,5 +546,28 @@ mod tests {
     fn this_machine_can_be_listed() {
         // Only reads.
         let _ = list();
+    }
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::without_password;
+
+    #[test]
+    fn a_password_is_not_kept_with_an_address() {
+        for (written, kept) in [
+            ("sftp://host/srv", "sftp://host/srv"),
+            ("sftp://me@host/srv", "sftp://me@host/srv"),
+            ("sftp://me:secret@host/srv", "sftp://me@host/srv"),
+            (
+                "smb://work;me:p@ss:word@nas:445/films/a:b",
+                "smb://work;me@nas:445/films/a:b",
+            ),
+            ("ftp://host:2121", "ftp://host:2121"),
+            ("ftp://me:x@[::1]:2121/pub", "ftp://me@[::1]:2121/pub"),
+            ("not an address", "not an address"),
+        ] {
+            assert_eq!(without_password(written), kept);
+        }
     }
 }

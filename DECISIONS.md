@@ -641,3 +641,204 @@ list. All **(Claude)** unless said.
 - Everything in the repository is under it, the example plugins, built-in themes and example
   config included. Putting those under MIT, so nobody wonders about a theme they copied, was
   suggested and not decided.
+
+## Additions while the user was away (2026-12-08, evening)
+
+The user asked for work to go on unattended: add what a file manager needs, note it for going
+through later, and start the documentation as a wiki. Everything here is **(Claude)**; the list
+to go through is in `MORNING.md` under "While you were out".
+
+**Links, names, marks**
+
+- `P` (`ctrl+shift+v`) pastes symbolic links to what was copied or cut. Each link holds the full
+  path, so it still leads there after it is moved. A taken name gets a numbered one rather than
+  a question: a link is cheap and nothing is lost. What was copied stays copied.
+- `c n` (`ctrl+alt+c`) copies names, beside `c p` for paths.
+- `*` (`ctrl+s`) marks by a pattern; `v` (`ctrl+shift+a`) turns the marks about. A pattern with
+  a wildcard is the whole name, plain text any part of it, and it adds to the marks: marking
+  `*.jpg` then `*.png` marks both. The matcher is the one the file dialog's type filters use.
+- A click with `ctrl` marks or unmarks the row; with `shift`, from the cursor to the row. A
+  plain click still only moves the cursor and leaves the marks, since in DHD the marks and the
+  cursor are two things; other file managers clear the selection on a plain click.
+  The modifier keys come by a message when they change, not one per mouse move.
+
+**Properties** (`g i`, `alt+enter`, the foot of the right-click menu)
+
+- A dialog, not a pane: it is looked at now and then, and the preview pane already shows the
+  short version.
+- What a folder holds is added up off the UI thread and can be stopped by closing the dialog.
+  It adds file sizes, not blocks used on the drive.
+- Permissions are nine switches, changed at once, with no Apply button: one fewer thing to
+  forget, and each change is one `chmod`. **Not undoable with `u`**; the switch is the undo.
+- A link shows and changes the permissions of what it leads to, which is what `chmod` does.
+- Owner and group names are read from `/etc/passwd` and `/etc/group`; a number with no name
+  there (a directory service, another machine's drive) stays a number. No new dependency.
+- Not in it: changing owner or group, applying permissions to everything inside a folder,
+  checksums, the special bits (setuid, sticky).
+- Themes: `.dialog .switch` (`:on`, `:focused`, `:hover`).
+
+**The desktop's clipboard** (`crates/dhd/src/clip.rs`)
+
+- Copy and cut were DHD's own list. They now also go on the desktop's clipboard, and paste
+  reads it, so files move between DHD and other file managers with the keys.
+- **A connection of its own, by the data-control protocol** (`wl-clipboard-rs`, new
+  dependency), not the window's. Setting the clipboard through the window needs the serial of
+  a key press, which iced does not hand out; and a mistake on the window's connection closes
+  the window, where a mistake here only leaves copy and paste as they were.
+- Forms offered: `text/uri-list`, `x-special/gnome-copied-files` (which says copy or cut),
+  KDE's `application/x-kde-cutselection`, and plain paths.
+- **Which copy a paste means:** the clipboard's files, unless they are the ones DHD itself
+  put there, in which case DHD's own record (it knows about the cut). Text on the clipboard is
+  not files, so DHD's last copy still pastes. After cut files have moved, the clipboard is
+  emptied, as Dolphin does.
+- `[general] clipboard = false` turns it off. **Untried against a real compositor.**
+
+**Drag and drop, further**
+
+- Files can be dropped onto a folder's row, from outside or from DHD's own lists, so a drag
+  within one list works without a split view. The row lights up (`.files .row:drop`).
+- Which row is under the pointer is worked out from the window: the header, tab bar, pane title
+  and column titles above the rows, then the scroll offset and the row height
+  (`App::list_top`). A list only reports its own place once it is long enough to scroll, so
+  that could not be relied on. Checked against headless renders in single, split and tabbed
+  layouts.
+- A drag of DHD's own may now always come back to the window; where nothing would take it
+  (its own folder, a folder being dragged, the trash) the drop does nothing.
+- The sidebar's lines take drops too: places, bookmarks, mounted drives, servers. Not the
+  trash, not a drive that is not mounted. Found the same way, from the window and the order
+  the lines are drawn in (`sidebar_lines`, `place_at`); the sidebar does not scroll. The lists
+  stay where they are: a drop on Documents does not go there.
+- **Tests cannot drop into a real folder.** A test's sidebar shows the real home's places, so
+  under `cfg(test)` a place outside the temporary folder takes no drop at all.
+- Still not: a picture under the mouse.
+
+**Searching inside files** (`g /`, `ctrl+shift+f`; `dhd-core/src/grep.rs`)
+
+- Asks for text, searches every file under the folder off the UI thread, and lists the lines in
+  the same list the file finder uses: type to narrow, enter goes to the file.
+- Plain text, not patterns; capitals make it exact, as in most editors. Not text (a zero byte
+  near the start), over 4 MiB, hidden unless hidden files are shown: passed over. Links are not
+  followed, `.gitignore` is not read, to match the file finder.
+- 20 lines a file and 2,000 in all, so one log file cannot fill the list. Putting the list away
+  stops the search.
+- No new dependency. `ripgrep` would be faster on a big tree and is not assumed to be there.
+
+**`dhd --check`, `dhd --properties`**
+
+- `--check` reads the config, plugins, keymap and theme as the window would and prints every
+  problem; exit 1 if any. The status bar shows one, and the second cannot be seen until the
+  first is mended. It runs the plugins' own top-level code, as starting DHD does.
+- `--properties` opens with the properties dialog over what was named. `dhd-portal` passes it
+  for `FileManager1.ShowItemProperties`, which before only showed the item.
+
+**A failed eject**
+
+- Panes still leave a drive or server before it is let go, so that DHD is not what holds it.
+  When it will not let go they are put back, by going back in their history, unless they have
+  been taken elsewhere meanwhile. Before, they were left outside a drive that was still there.
+
+**Menus**
+
+- Paste is always in the row and folder menus: what there is to paste may be in another
+  program, and asking the clipboard each time a menu opens would make menus wait on it.
+- The folder menu ends with "Properties of this folder": of the folder shown, where `g i` is
+  of the row under the cursor.
+
+**A filter on names** (`, f`, `ctrl+i`)
+
+- Search moves the cursor among all the names; a filter takes the others out of the list, so
+  mark-all and what follows act on what is seen. Other file managers have both.
+- Applied where a listing arrives, so everything that works on the list works on a filtered
+  one without knowing. Per pane; gone when the folder is left, so a folder is never shown
+  short without the reason on screen (the status bar says `only “…”`).
+- Marks on hidden names are dropped: nothing is acted on unseen.
+- Plain text is any part of the name, a wildcard makes it the whole name, case ignored: the
+  same matcher as marking by a pattern and the file dialog's filters.
+- `esc` clears the filter before marks or what was copied: it is the newest thing on screen.
+
+**Plugin commands in the menu**
+
+- `dhd.command` takes `menu`: `true` for the menu of every file and folder, or a list of
+  endings for files that end so, written as a previewer's `extensions` are. One field on the
+  thing that already exists, not a second kind of registration.
+- With several marked, a command is offered only if it is for all of them. Not in the trash,
+  on empty space, or while picking for another program.
+- Not yet: a condition written in Lua (a function that says yes or no), submenus, the
+  sidebar's menus.
+
+**After a review of the whole change** (a separate session, given the code and not my view
+of it; nine findings, all mended, listed in `MORNING.md` under "A second pair of eyes")
+
+- `esc` on something copied or cut takes it off the desktop's clipboard as well, and DHD
+  remembers what was called off, so a clipboard that still lists it is not pasted from.
+- The clipboard is only ever emptied of what DHD knows it holds: it is read first, and left
+  alone if it holds anything else.
+- A finished move says which things it moved. Only a cut of those is used up.
+- A paste's folder is fixed when the key is pressed. Reading the clipboard waits for a copy
+  that is still on its way there.
+- A button, on the mouse or in the header, does nothing while a menu or the properties are up.
+- In the Miller layout the parent's column is not part of the list for a drop.
+- A compressed SVG is not drawn: the renderer would unpack it without limit.
+
+**Remembered servers, named bookmarks**
+
+- The addresses of servers that were connected to are kept (`state/servers`, twenty, latest
+  first), offered with up and down at the prompt and in the list of drives. Only on success:
+  a mistyped address is not kept.
+- **Never with a password.** `user:secret@host` is kept and shown as `user@host`. The status
+  bar used to show the address as typed, password and all; it no longer does.
+- No key to forget one: the file is a line an address. Worth a key if it comes up.
+- A bookmark can be called something else and moved up and down, from its menu. The name goes
+  after a tab in the same file, so files written before still read, and a bookmark that goes
+  by its folder's name is written as before.
+
+**Menus for drives and servers**
+
+- A right click on a drive or server in the sidebar opens a menu with what the click and the
+  button beside it already did, plus a new tab and the properties. Nothing new can be done to
+  a drive from it: no formatting, no unlocking, no unmounting without powering off.
+- A drive that is not mounted has one item, "Mount and open". A drive or server that has gone
+  by the time of the click has no menu.
+
+**The clipboard, again**
+
+- Reading the desktop's clipboard waits a second and a half at most. The program that holds it
+  is asked for its contents, and one that never answers would have swallowed the paste. After
+  the wait, what was copied in DHD is pasted.
+
+**SVG previews**
+
+- Drawn in `dhd-core` with `resvg`, which iced already brings in, so the build gains nothing.
+  Drawn to a picture off the UI thread and shown as any other picture, not handed to iced's
+  SVG widget: that draws on the UI thread, and shows nothing at all for one it cannot read.
+- Files a drawing links to are **not read**. Fonts are looked up only when it has words.
+  Over 4 MiB, or not readable as SVG: shown as text, as before.
+- No time limit on the drawing itself, where the helper programs get five seconds. A drawing
+  built to be slow would hold up later previews until it is done.
+
+**Smaller**
+
+- The thumb buttons of a mouse go back and forward.
+- The status bar says "Copied" in the conventional keymap, and "Yanked" only in vim's.
+- `, p` (`f11`) hides and shows the preview pane for this run. The config's `panes` is what DHD
+  starts with.
+- Copies keep the date their source was last changed, files and folders, as `cp -p` and other
+  file managers do. Before, every copy was dated now.
+- A colour's alpha written as a percentage (`rgb(0 0 0 / 50%)`) was read as 50, so solid. Fixed.
+- The example plugin asked for `c n`, now a built-in key. It became `copy-stem` on `c s`.
+- PKGBUILD: installs `LICENSE`, lists `kio-fuse`.
+
+**The wiki** (`wiki/`)
+
+- **In the repository, not GitHub's wiki.** A change and its page go in one commit, pages are
+  reviewed like code, and tests can read them. GitHub gives a private repository a wiki only on
+  a paid plan, and a wiki repository cannot be made from the command line. `dist/publish-wiki.sh`
+  copies the pages to a GitHub wiki when one is wanted; the pages are named and linked so that
+  they work in both.
+- Twenty pages: using DHD, configuring it, the theme and plugin references, how it is built.
+  Written from the code by three background sessions and checked over; each claim was meant to
+  be checkable in the source.
+- **Three pages are tested** (`crates/dhd-config/tests/docs.rs`): every action has a row in
+  `Keys.md` and is listed in `config.example.toml`; every part and state of the theme engine is
+  in `Theme-reference.md`; every key of the example config is in `Configuration.md`; and no
+  page links to one that is not there.

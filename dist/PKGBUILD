@@ -25,7 +25,8 @@ makedepends=('cargo')
 optdepends=(
     'vulkan-icd-loader: drawing on the graphics card (without it, on the processor)'
     'udisks2: mounting and ejecting drives'
-    'gvfs: connecting to servers (with gvfs-smb, gvfs-nfs, … for each kind)'
+    'kio-fuse: connecting to servers on KDE'
+    'gvfs: connecting to servers elsewhere (with gvfs-smb, gvfs-nfs, … for each kind)'
     'poppler: previews of PDFs'
     'ffmpegthumbnailer: previews of videos'
     'xdg-desktop-portal: Open/Save dialogs of other programs through DHD'
@@ -86,7 +87,10 @@ SERVICE
     install -Dm755 dist/default-file-manager.sh "$pkgdir/usr/share/dhd/default-file-manager.sh"
     install -Dm644 dist/matugen/dhd.css "$pkgdir/usr/share/dhd/matugen/dhd.css"
 
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/dhd/LICENSE"
     install -Dm644 README.md "$pkgdir/usr/share/doc/dhd/README.md"
     install -Dm644 config.example.toml "$pkgdir/usr/share/doc/dhd/config.example.toml"
     install -Dm644 -t "$pkgdir/usr/share/doc/dhd/plugins" examples/plugins/*.lua
+    # The manual, to read where there is no network.
+    install -Dm644 -t "$pkgdir/usr/share/doc/dhd/wiki" wiki/*.md
 }

@@ -2,6 +2,8 @@
 
 mod app;
 mod browser;
+#[cfg_attr(test, allow(dead_code))]
+mod clip;
 // Tests have no compositor: there only its lists of addresses are used.
 #[cfg_attr(test, allow(dead_code))]
 mod dnd;
@@ -31,6 +33,10 @@ Arguments:
 Options:
   -c, --config <FILE>  Config file (default: ~/.config/dhd/config.toml)
       --state-dir <DIR>  Where visit history is kept (default: ~/.local/state/dhd)
+      --properties     Open with the properties of what is named showing
+      --check          Say everything that is wrong with the config, its keys, the
+                       theme and the plugins, and exit; with 1 when something is.
+                       The window has room for the first problem only
       --themes         List the themes there are
       --print-theme <NAME>
                        Print a built-in theme's CSS, to start one of your own
@@ -87,6 +93,11 @@ pub struct Args {
     pub pick: Option<Pick>,
     /// End printed paths with a NUL.
     pub print0: bool,
+    /// Begin with the properties of what was named showing.
+    pub properties: bool,
+    /// Say what is wrong with the config and its companions, and open no
+    /// window.
+    pub check: bool,
 }
 
 impl Args {
@@ -98,6 +109,8 @@ impl Args {
         let mut pick = Pick::new(pick::Kind::File);
         let mut pick_option = None;
         let mut print0 = false;
+        let mut properties = false;
+        let mut check = false;
 
         while let Some(arg) = raw.next() {
             match arg.as_str() {
@@ -149,6 +162,8 @@ impl Args {
                     );
                 }
                 "--print0" => print0 = true,
+                "--properties" => properties = true,
+                "--check" => check = true,
                 "--title" | "--accept" | "--filter" | "--filter-index" | "--name" => {
                     let value = raw.next().ok_or(format!("{arg} needs a value"))?;
                     match arg.as_str() {
@@ -191,6 +206,12 @@ impl Args {
             (None, None) => None,
         };
 
+        if properties && pick.is_some() {
+            return Err("--properties does not go with --pick".to_string());
+        }
+        if properties && start_dirs.is_empty() {
+            return Err("--properties needs a file or a folder".to_string());
+        }
         let restore = start_dirs.is_empty() && pick.is_none();
         if start_dirs.is_empty() {
             start_dirs.push(
@@ -236,6 +257,8 @@ impl Args {
             restore,
             pick,
             print0,
+            properties,
+            check,
         })
     }
 }
@@ -248,6 +271,12 @@ fn main() -> iced::Result {
             std::process::exit(2);
         }
     };
+
+    if args.check {
+        let (report, well) = app::check(&args);
+        say(&report);
+        std::process::exit(if well { 0 } else { 1 });
+    }
 
     // The frame is decided before the window opens; the rest of the config
     // is read, and reread, by the app.
@@ -416,6 +445,11 @@ mod tests {
             (&["--pick", "file", "--filter-index", "x"], "not a number"),
             (&["--pick", "save", "--name", "a/b"], "a name, not a path"),
             (&["--pick", "file", "/", "/tmp"], "one directory"),
+            (
+                &["--pick", "file", "--properties", "/"],
+                "does not go with --pick",
+            ),
+            (&["--properties"], "needs a file or a folder"),
         ] {
             let error = parse(arguments).unwrap_err();
             assert!(error.contains(complaint), "{arguments:?}: {error}");

@@ -1,5 +1,7 @@
 //! Builds the window: path bar, the configured panes, and the status bar.
 
+use std::path::{Path, PathBuf};
+
 use dhd_config::{Action, Mode, Pane};
 use dhd_core::fuzzy;
 use dhd_core::{Entry, search};
@@ -7,7 +9,9 @@ use iced::widget::{
     Column, Row, Space, Stack, Text, button, column, container, mouse_area, opaque, rich_text, row,
     scrollable, span, svg, text, text_input,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, border, mouse, window};
+use iced::{
+    Alignment, Background, Border, Color, Element, Length, Padding, Point, border, mouse, window,
+};
 
 use dhd_config::look::Node;
 
@@ -27,6 +31,8 @@ const OVERSCAN: usize = 4;
 const SIDE_PADDING: f32 = 12.0;
 /// How far the rounded highlight of a row stops short of the pane's edges.
 const PILL_INSET: f32 = 6.0;
+/// The room between two lines of the sidebar.
+const SIDEBAR_GAP: f32 = 2.0;
 /// Between an icon and the name beside it.
 const ICON_GAP: f32 = 9.0;
 /// How near the window's edge a press resizes it.
@@ -51,6 +57,10 @@ const MENU_PADDING: f32 = 5.0;
 const MENU_LINE: f32 = 9.0;
 /// The dialog that asks whether to run a program.
 const RUN_WIDTH: f32 = 520.0;
+/// How wide the names of the facts are in the properties, and each of the
+/// permission switches.
+const PROPS_LABEL: f32 = 84.0;
+const PROPS_SWITCH: f32 = 118.0;
 /// How many names the bulk rename shows at once.
 const BULK_ROWS: usize = 12;
 const BULK_LABEL_WIDTH: f32 = 76.0;
@@ -142,6 +152,9 @@ impl App {
         }
         if let Some(hints) = self.key_hint_panel() {
             layers = layers.push(hints);
+        }
+        if let Some(props) = &self.props {
+            layers = layers.push(self.props_overlay(props));
         }
         if let Some(menu) = &self.menu {
             layers = layers.push(self.menu_overlay(menu));
@@ -683,6 +696,232 @@ impl App {
         opaque(mouse_area(backdrop).on_press(way_out))
     }
 
+    /// What there is to know about a file or folder, or several, with
+    /// switches for who may do what with one.
+    fn props_overlay<'a>(&'a self, props: &'a crate::app::Props) -> Element<'a, Message> {
+        use crate::app::Holds;
+        use dhd_core::props::Kind;
+
+        let dialog: [Node<'_>; 1] = [("dialog", &[])];
+        let look = self.part(&dialog);
+        let title = self.part(&[dialog[0], ("title", &[])]);
+        let note = self.part(&[dialog[0], ("note", &[])]);
+        let problem = self.part(&[dialog[0], ("note", &["problem"])]);
+        let home = dirs::home_dir();
+        let place = |path: &std::path::Path| format::tilde(path, home.as_deref());
+
+        let heading = match props.paths.as_slice() {
+            [one] => crate::app::bookmark_name(one),
+            several => format::count(several.len(), "item"),
+        };
+        let holds = match props.holds {
+            Holds::Measuring => "Adding up…".to_string(),
+            Holds::Unknown => "Not known".to_string(),
+            Holds::Known(tally) => {
+                let mut text = format::size(tally.bytes);
+                if tally.folders > 0 || tally.files > 1 {
+                    text.push_str(&format!(
+                        " in {}",
+                        format::count(tally.files as usize, "file")
+                    ));
+                    // The folder itself is not one of those inside it.
+                    let inside = tally.folders - u64::from(props.facts.is_some());
+                    if inside > 0 {
+                        text.push_str(&format!(
+                            " and {}",
+                            format::count(inside as usize, "folder")
+                        ));
+                    }
+                }
+                if tally.unread > 0 {
+                    text.push_str(&format!(
+                        ", not counting {} that could not be read",
+                        format::count(tally.unread as usize, "folder")
+                    ));
+                }
+                text
+            }
+        };
+
+        let mut known: Vec<(&'static str, String)> = Vec::new();
+        let mut fact = |label: &'static str, value: String| known.push((label, value));
+        match &props.facts {
+            Some(facts) => {
+                fact(
+                    "Kind",
+                    match (facts.kind, facts.is_dir, facts.broken) {
+                        (Kind::File, ..) => "File",
+                        (Kind::Folder, ..) => "Folder",
+                        (Kind::Link, _, true) => "Link to something that is not there",
+                        (Kind::Link, true, _) => "Link to a folder",
+                        (Kind::Link, false, _) => "Link to a file",
+                        (Kind::Other, ..) => "Not a file: a device, a socket or a pipe",
+                    }
+                    .to_string(),
+                );
+                if let Some(target) = &facts.target {
+                    fact("Leads to", place(target));
+                }
+                if let Some(parent) = facts.path.parent() {
+                    fact("In", place(parent));
+                }
+                fact(if facts.is_dir { "Holds" } else { "Size" }, holds);
+                fact("Modified", format::date(facts.modified));
+                fact("Opened", format::date(facts.accessed));
+                if facts.created.is_some() {
+                    fact("Created", format::date(facts.created));
+                }
+                fact("Owner", format!("{}, group {}", facts.owner, facts.group));
+                fact(
+                    "May",
+                    format!(
+                        "{}  ({:o})",
+                        &format::permissions(facts.mode, false, false)[1..],
+                        facts.mode
+                    ),
+                );
+            }
+            None => {
+                if let Some(parent) = props.paths.first().and_then(|path| path.parent()) {
+                    fact("In", place(parent));
+                }
+                fact("Hold", holds);
+            }
+        }
+
+        let mut lines = Column::new().spacing(7);
+        for (label, value) in known {
+            lines = lines.push(
+                row![
+                    container(self.words(&note, label)).width(PROPS_LABEL),
+                    self.words(&look, value)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(12),
+            );
+        }
+        let mut inside = Column::new()
+            .spacing(14)
+            .push(self.shaped(&title, heading, 3.0).color(title.color))
+            .push(lines);
+
+        if let Some(facts) = &props.facts {
+            // Who, down the side; what they may do, along the top.
+            let cell = |content: Element<'a, Message>| container(content).width(PROPS_SWITCH);
+            let mut grid = Column::new().spacing(6);
+            for (row_index, who) in ["Owner", "Group", "Others"].into_iter().enumerate() {
+                let mut switches = Row::new()
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .push(container(self.words(&note, who)).width(PROPS_LABEL + 6.0));
+                let words = if facts.is_dir {
+                    ["List", "Change", "Enter"]
+                } else {
+                    ["Read", "Write", "Run"]
+                };
+                for (column_index, word) in words.into_iter().enumerate() {
+                    let bit = row_index * 3 + column_index;
+                    let on = facts.mode & (0o400 >> bit) != 0;
+                    let states: Vec<&str> = [(on, "on"), (props.cursor == bit, "focused")]
+                        .into_iter()
+                        .filter_map(|(is, state)| is.then_some(state))
+                        .collect();
+                    let (idle, hover) = self.pressable(&dialog, "switch", &states);
+                    let label = if on {
+                        word.to_string()
+                    } else {
+                        format!("No {}", word.to_lowercase())
+                    };
+                    switches = switches.push(cell(
+                        button(container(self.shaped(&idle, label, 0.0)).center_x(Length::Fill))
+                            .width(Length::Fill)
+                            .padding(Padding::from([5.0, 4.0]))
+                            .on_press(Message::PropsToggle(bit))
+                            .style(move |_, status| {
+                                let look = match status {
+                                    button::Status::Hovered | button::Status::Pressed => hover,
+                                    _ => idle,
+                                };
+                                button::Style {
+                                    background: look.fill(),
+                                    text_color: look.color,
+                                    border: look.border,
+                                    ..button::Style::default()
+                                }
+                            })
+                            .into(),
+                    ));
+                }
+                grid = grid.push(switches);
+            }
+            inside = inside.push(grid);
+        }
+        if let Some(complaint) = &props.complaint {
+            inside = inside.push(
+                self.words(&problem, complaint.as_str())
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            );
+        }
+
+        let (idle, hover) = self.pressable(&dialog, "button", &["primary"]);
+        let key_look = self.part(&[dialog[0], ("button", &["primary"]), ("key", &[])]);
+        let close = button(
+            row![
+                self.shaped(&idle, "Close", 0.0),
+                self.shaped(&key_look, "esc", -1.0).color(key_look.color),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([6.0, 14.0]))
+        .on_press(Message::PropsClose)
+        .style(move |_, status| {
+            let look = match status {
+                button::Status::Hovered | button::Status::Pressed => hover,
+                _ => idle,
+            };
+            button::Style {
+                background: look.fill(),
+                text_color: look.color,
+                border: look.border,
+                ..button::Style::default()
+            }
+        });
+        let hint = if props.facts.is_some() {
+            "h j k l move over the switches, space changes one"
+        } else {
+            ""
+        };
+        inside = inside.push(
+            row![
+                self.shaped(&note, hint, -1.0).color(note.color),
+                Space::new().width(Length::Fill),
+                close,
+            ]
+            .align_y(Alignment::Center),
+        );
+
+        let panel = container(inside)
+            .width(RUN_WIDTH)
+            .padding(Padding::from([18.0, 20.0]))
+            .style(move |_| panel(&look));
+        let backdrop = container(opaque(panel)).center(Length::Fill).style({
+            let radius = self.window_radius();
+            move |_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.45,
+                    ..Color::BLACK
+                })),
+                border: Border {
+                    radius: radius.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            }
+        });
+        opaque(mouse_area(backdrop).on_press(Message::PropsClose))
+    }
+
     // --- Picker -------------------------------------------------------------
 
     /// The picker floats over the dimmed window. Clicking outside it closes
@@ -869,8 +1108,81 @@ impl App {
         }
         // Side by side, the lists share the room equally.
         let panes = &self.tab().panes;
+        if !self.tab().is_split() && layout.mode == Mode::Miller {
+            // The parent's column is beside the list, not part of it.
+            let parent = layout.parent_width + 1.0;
+            return (within >= parent).then(|| self.tab().browser().id);
+        }
         let index = ((within / width) * panes.len() as f32) as usize;
         panes.get(index.min(panes.len() - 1)).map(|pane| pane.id)
+    }
+
+    /// The folder each line of the sidebar stands for, from the top as
+    /// [`Self::sidebar`] draws them: nothing for a heading, or for a drive
+    /// that is not mounted.
+    pub(crate) fn sidebar_lines(&self) -> Vec<Option<PathBuf>> {
+        let mut lines: Vec<Option<PathBuf>> = Vec::new();
+        lines.extend(self.places.iter().map(|place| Some(place.path.clone())));
+        if !self.bookmarks.is_empty() {
+            lines.push(None);
+        }
+        lines.extend(self.bookmarks.iter().map(|mark| Some(mark.path.clone())));
+        for (_, places) in &self.place_groups {
+            lines.push(None);
+            lines.extend(places.iter().map(|place| Some(place.path.clone())));
+        }
+        if !self.devices.is_empty() {
+            lines.push(None);
+        }
+        lines.extend(self.devices.iter().map(|volume| volume.mount_point.clone()));
+        if !self.remotes.is_empty() {
+            lines.push(None);
+        }
+        lines.extend(self.remotes.iter().map(|remote| Some(remote.path.clone())));
+        lines
+    }
+
+    /// Where a line of the sidebar is in the window: how far from the left
+    /// the sidebar begins, and how far down its `index`th line does.
+    pub(crate) fn sidebar_line_at(&self, index: usize) -> Option<Point> {
+        let layout = &self.config.layout;
+        let side = |pane: &Pane| match pane {
+            Pane::Sidebar => layout.sidebar_width + 1.0,
+            Pane::Preview => layout.preview_width + 1.0,
+            Pane::Files => 0.0,
+        };
+        let files = (self.window_width - layout.panes.iter().map(side).sum::<f32>()).max(0.0);
+        let mut left = 0.0;
+        for pane in &layout.panes {
+            match pane {
+                Pane::Sidebar => {
+                    let pitch = self.style.row_height + SIDEBAR_GAP;
+                    let top = self.body_top() + PILL_INSET + index as f32 * pitch;
+                    return Some(Point::new(left, top));
+                }
+                Pane::Files => left += files,
+                Pane::Preview => left += layout.preview_width + 1.0,
+            }
+        }
+        None
+    }
+
+    /// The folder of the sidebar's line at this place in the window, if
+    /// one is there: a place, a bookmark, a mounted drive or a server.
+    pub(crate) fn place_at(&self, at: Point) -> Option<PathBuf> {
+        let first = self.sidebar_line_at(0)?;
+        let across = at.x - first.x;
+        let down = at.y - first.y;
+        if across < 0.0 || across >= self.config.layout.sidebar_width || down < 0.0 {
+            return None;
+        }
+        let pitch = self.style.row_height + SIDEBAR_GAP;
+        let index = (down / pitch) as usize;
+        // Between two lines is on neither.
+        if down - index as f32 * pitch >= self.style.row_height {
+            return None;
+        }
+        self.sidebar_lines().into_iter().nth(index).flatten()
     }
 
     /// The width of one file list, worked out from the window and the
@@ -1370,6 +1682,8 @@ impl App {
             Some(Prompt::Compress { input, .. }) => self.text_prompt("Compress to:", input),
             Some(Prompt::Connect { input }) => self.text_prompt("Connect to:", input),
             Some(Prompt::GoTo { input }) => self.text_prompt("Go to:", input),
+            Some(Prompt::MarkPattern { input }) => self.text_prompt("Mark names like:", input),
+            Some(Prompt::FindInFiles { input }) => self.text_prompt("Find in files:", input),
             Some(Prompt::ExtractTo { input, .. }) => self.text_prompt("Extract to:", input),
             Some(Prompt::SaveAs { input }) => self.text_prompt("Save as:", input),
             Some(Prompt::ConfirmOverwrite { path }) => self
@@ -1382,6 +1696,10 @@ impl App {
                 )
                 .into(),
             Some(Prompt::Search { input, .. }) => self.text_prompt("Search:", input),
+            Some(Prompt::Filter { input }) => self.text_prompt("Show only names with:", input),
+            Some(Prompt::NameBookmark { input, .. }) => {
+                self.text_prompt("Call the bookmark:", input)
+            }
             Some(Prompt::BulkRename(bulk)) => self
                 .words(
                     &asking,
@@ -1481,7 +1799,13 @@ impl App {
             facts.push(format!(
                 "{} {}",
                 yank.paths.len(),
-                if yank.cut { "cut" } else { "yanked" }
+                if yank.cut {
+                    "cut"
+                } else if self.vim_words() {
+                    "yanked"
+                } else {
+                    "copied"
+                }
             ));
         }
         if self.show_hidden {
@@ -1492,6 +1816,9 @@ impl App {
         }
         if let Some(query) = self.active_query() {
             facts.push(format!("/{query}"));
+        }
+        if let Some(filter) = &browser.filter {
+            facts.push(format!("only \u{201c}{}\u{201d}", filter.trim()));
         }
         let mut right = Row::new().spacing(SIDE_PADDING).align_y(Alignment::Center);
         if !self.pending.is_empty() {
@@ -1554,6 +1881,7 @@ impl App {
         name: &'a str,
         active: bool,
         dimmed: bool,
+        folder: Option<&Path>,
         on_press: Message,
     ) -> iced::widget::Button<'a, Message> {
         let style = &self.style;
@@ -1563,6 +1891,10 @@ impl App {
         }
         if dimmed {
             states.push("dimmed");
+        }
+        // The place that files being dragged would go into.
+        if folder.is_some() && self.drop_place.as_deref() == folder {
+            states.push("drop");
         }
         let sidebar: [Node<'_>; 1] = [("sidebar", &[])];
         let (idle, hover) = self.pressable(&sidebar, "row", &states);
@@ -1620,7 +1952,7 @@ impl App {
     fn sidebar(&self) -> Element<'_, Message> {
         let cwd = &self.browser().cwd;
         let mut entries = Column::new()
-            .spacing(2)
+            .spacing(SIDEBAR_GAP)
             .padding(Padding::from([PILL_INSET, PILL_INSET]));
 
         for place in &self.places {
@@ -1630,6 +1962,7 @@ impl App {
                     &place.name,
                     place.path == *cwd,
                     false,
+                    Some(&place.path),
                     Message::GoTo(place.path.clone()),
                 )
                 .into(),
@@ -1647,6 +1980,7 @@ impl App {
                     &mark.name,
                     mark.path == *cwd,
                     false,
+                    Some(&mark.path),
                     Message::GoTo(mark.path.clone()),
                 )
                 .into(),
@@ -1663,6 +1997,7 @@ impl App {
                         &place.name,
                         place.path == *cwd,
                         false,
+                        Some(&place.path),
                         Message::GoTo(place.path.clone()),
                     )
                     .into(),
@@ -1687,13 +2022,16 @@ impl App {
                 &volume.name,
                 active,
                 !mounted,
+                volume.mount_point.as_deref(),
                 Message::VolumePressed(volume.device.clone()),
             );
             let mut line = row![entry].align_y(Alignment::Center);
             if volume.ejectable() {
                 line = line.push(self.eject_button(Message::VolumeEject(volume.device.clone())));
             }
-            entries = entries.push(line);
+            entries = entries.push(mouse_area(line).on_right_press(Message::MenuOpen(
+                crate::app::MenuOn::Volume(volume.device.clone()),
+            )));
         }
 
         if !self.remotes.is_empty() {
@@ -1705,6 +2043,7 @@ impl App {
                 &remote.name,
                 cwd.starts_with(&remote.path),
                 false,
+                Some(&remote.path),
                 Message::GoTo(remote.path.clone()),
             );
             let mut line = row![entry].align_y(Alignment::Center);
@@ -1712,7 +2051,9 @@ impl App {
             if remote.via == dhd_core::remote::Via::Gvfs {
                 line = line.push(self.eject_button(Message::RemoteEject(remote.path.clone())));
             }
-            entries = entries.push(line);
+            entries = entries.push(mouse_area(line).on_right_press(Message::MenuOpen(
+                crate::app::MenuOn::Remote(remote.path.clone()),
+            )));
         }
 
         self.side_pane("sidebar", entries.into(), self.config.layout.sidebar_width)
@@ -1835,7 +2176,11 @@ impl App {
 
         let body: Element<'_, Message> = if browser.entries.is_empty() {
             let note = self.part(&[files[0], ("note", &[])]);
-            container(self.words(&note, "Empty folder"))
+            let said = match browser.filter {
+                Some(_) => "No name here fits",
+                None => "Empty folder",
+            };
+            container(self.words(&note, said))
                 .center(Length::Fill)
                 .into()
         } else {
@@ -1875,7 +2220,10 @@ impl App {
             );
         }
         // Where files being dragged would land says so.
-        let look = self.part(&[("files", when(self.drop_over == Some(browser.id), &["drop"]))]);
+        let look = self.part(&[(
+            "files",
+            when(self.drop_over == Some((browser.id, None)), &["drop"]),
+        )]);
         container(list.push(header).push(body))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -2003,6 +2351,10 @@ impl App {
         }
         if self.hover == Some(Hover::Row(browser.id, index)) {
             states.push("hover");
+        }
+        // The folder that files being dragged would go into.
+        if self.drop_over == Some((browser.id, Some(index))) {
+            states.push("drop");
         }
         let row: [Node<'_>; 2] = [("files", &[]), ("row", &states)];
         let look = self.part(&row);

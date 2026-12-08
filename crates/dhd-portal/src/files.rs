@@ -25,8 +25,9 @@ impl FileManager {
     }
 
     /// Opens one DHD window with a tab for each path. DHD itself goes to a
-    /// file's folder and puts the cursor on the file.
-    fn show(&self, uris: &[String]) {
+    /// file's folder and puts the cursor on the file. `option` goes before
+    /// the paths.
+    fn show(&self, uris: &[String], option: Option<&str>) {
         let paths: Vec<PathBuf> = uris
             .iter()
             .filter_map(|uri| ask::path_from_uri(uri))
@@ -37,7 +38,11 @@ impl FileManager {
         if paths.is_empty() {
             return;
         }
-        let started = Command::new(program).args(before).args(&paths).spawn();
+        let started = Command::new(program)
+            .args(before)
+            .args(option)
+            .args(&paths)
+            .spawn();
         match started {
             // Waited for so that it is not left a zombie when it ends.
             Ok(mut child) => {
@@ -56,16 +61,16 @@ impl FileManager {
 #[interface(name = "org.freedesktop.FileManager1")]
 impl FileManager {
     async fn show_folders(&self, uris: Vec<String>, _startup_id: String) {
-        self.show(&uris);
+        self.show(&uris, None);
     }
 
     async fn show_items(&self, uris: Vec<String>, _startup_id: String) {
-        self.show(&uris);
+        self.show(&uris, None);
     }
 
-    /// DHD has no properties window; showing the item is the nearest thing.
+    /// The items are shown with their properties open over them.
     async fn show_item_properties(&self, uris: Vec<String>, _startup_id: String) {
-        self.show(&uris);
+        self.show(&uris, Some("--properties"));
     }
 }
 
@@ -136,7 +141,7 @@ mv "$0.args.part" "$0.args"
         call("ShowFolders", &["file:///home/me/Music"]).await;
         assert_eq!(arguments().await, ["/home/me/Music"]);
         call("ShowItemProperties", &["file:///etc/hosts"]).await;
-        assert_eq!(arguments().await, ["/etc/hosts"]);
+        assert_eq!(arguments().await, ["--properties", "/etc/hosts"]);
 
         // Nothing DHD can show: nothing is started.
         call("ShowItems", &["https://example.org/x"]).await;

@@ -67,6 +67,9 @@ pub struct Browser {
     pub viewport_height: Option<f32>,
     /// The parent folder's names, for the Miller column.
     pub parent: Option<Peek>,
+    /// Only names that fit this are listed. It belongs to the folder it was
+    /// typed in, and goes when the folder is left.
+    pub filter: Option<String>,
 }
 
 impl Browser {
@@ -85,6 +88,7 @@ impl Browser {
             scroll_y: 0.0,
             viewport_height: None,
             parent: None,
+            filter: None,
         }
     }
 
@@ -106,6 +110,7 @@ impl Browser {
             scroll_y: self.scroll_y,
             viewport_height: None,
             parent: self.parent.clone(),
+            filter: self.filter.clone(),
         }
     }
 
@@ -177,6 +182,7 @@ impl Browser {
             }
             self.marked.clear();
             self.parent = None;
+            self.filter = None;
         } else {
             self.marked
                 .retain(|path| entries.iter().any(|entry| &entry.path == path));

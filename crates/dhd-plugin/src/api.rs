@@ -434,6 +434,32 @@ fn command(lua: &Lua, spec: Table) -> mlua::Result<()> {
     let run: Function = required(&spec, "run", what)?;
     let title = spec.get::<Option<String>>("title")?;
     let key = spec.get::<Option<String>>("key")?;
+    // `menu = true` puts it in the menu of every file and folder; a list
+    // of endings, in the menu of files that end so.
+    let menu = match spec.get::<Value>("menu")? {
+        Value::Nil | Value::Boolean(false) => crate::InMenu::Never,
+        Value::Boolean(true) => crate::InMenu::Always,
+        Value::Table(endings) => {
+            let endings: Vec<String> = endings
+                .sequence_values::<String>()
+                .collect::<mlua::Result<Vec<String>>>()?
+                .iter()
+                .map(|ending| ending.trim_start_matches('.').to_lowercase())
+                .filter(|ending| !ending.is_empty())
+                .collect();
+            if endings.is_empty() {
+                return fail(format!(
+                    "{what}: menu is true, or a list of endings such as {{ \"md\" }}"
+                ));
+            }
+            crate::InMenu::Endings(endings)
+        }
+        _ => {
+            return fail(format!(
+                "{what}: menu is true, or a list of endings such as {{ \"md\" }}"
+            ));
+        }
+    };
 
     let mut state = lua.app_data_mut::<State>().expect("state is set");
     if state.reserved.contains(&name) {
@@ -451,6 +477,7 @@ fn command(lua: &Lua, spec: Table) -> mlua::Result<()> {
             name,
             key,
             plugin,
+            menu,
         },
         run,
     ));

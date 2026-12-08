@@ -44,22 +44,28 @@
 --
 -- Commands show up in the command palette and can be bound in config.toml:
 --   [keymap.bind]
---   "c n" = "copy-name"
+--   "c s" = "copy-stem"
 -- A key a plugin asks for is given only if nothing else has it.
 
--- Copies the name of the entry under the cursor to the clipboard. (Its whole
--- path is built in, on `c p`.)
+-- Copies the name of the entry under the cursor without its extension:
+-- "holiday" for holiday.jpg. (Its name and its whole path are built in, on
+-- `c n` and `c p`.)
 dhd.command {
-    name = "copy-name",
-    title = "Copy name to clipboard",
-    key = "c n",
+    name = "copy-stem",
+    title = "Copy name without its extension",
+    key = "c s",
+    -- In the right-click menu of every file and folder. A list of endings,
+    -- menu = { "md", "txt" }, would offer it on those files only.
+    menu = true,
     run = function(ctx)
         if not ctx.hovered then
             return
         end
         local name = ctx.hovered:match("([^/]+)/*$") or ctx.hovered
-        dhd.clipboard(name)
-        dhd.notify("Copied " .. name)
+        -- A dot that begins the name is part of it: .bashrc stays whole.
+        local stem = name:match("^(.+)%.[^.]+$") or name
+        dhd.clipboard(stem)
+        dhd.notify("Copied " .. stem)
     end,
 }
 

@@ -21,6 +21,8 @@ pub(super) static CONNECTABLE: std::sync::Mutex<std::collections::BTreeMap<Strin
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// Devices and network folders the app asked to eject.
 pub(super) static EJECTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Devices that refuse to be ejected: something is using them.
+pub(super) static STUCK: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 thread_local! {
     /// Text the app put on the clipboard.
@@ -33,6 +35,9 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     pub(super) static OPENED: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// What the desktop's clipboard would hold by way of files.
+    pub(super) static CLIPBOARD: std::cell::RefCell<Option<crate::clip::Files>> =
+        const { std::cell::RefCell::new(None) };
     /// The files each drag out of the window would have carried.
     pub(super) static DRAGGED: std::cell::RefCell<Vec<(Vec<PathBuf>, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -66,6 +71,9 @@ impl Harness {
     }
 
     fn with_config(config_text: &str) -> Self {
+        // Each test starts with nothing on the clipboard that stands in
+        // for the desktop's: tests that share a thread share it.
+        CLIPBOARD.with_borrow_mut(|held| *held = None);
         Self::with_tabs(config_text, &[""])
     }
 
@@ -84,7 +92,21 @@ impl Harness {
         self.app.pick.as_ref().and_then(|pick| pick.chosen())
     }
 
+    /// Started as `dhd --properties NAME` is.
+    fn with_properties(name: &str) -> Self {
+        Self::start_with("", &[name], None, true)
+    }
+
     fn start(config_text: &str, folders: &[&str], pick: Option<crate::pick::Pick>) -> Self {
+        Self::start_with(config_text, folders, pick, false)
+    }
+
+    fn start_with(
+        config_text: &str,
+        folders: &[&str],
+        pick: Option<crate::pick::Pick>,
+        properties: bool,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap().join("root");
         fs::create_dir_all(root.join("alpha")).unwrap();
@@ -144,6 +166,8 @@ impl Harness {
             restore: false,
             pick,
             print0: false,
+            properties,
+            check: false,
         });
         let mut harness = Self {
             state: dir.path().join("state"),
@@ -205,6 +229,8 @@ impl Harness {
             restore: true,
             pick: None,
             print0: false,
+            properties: false,
+            check: false,
         });
         self.app = app;
         self.exited = false;
@@ -2259,7 +2285,11 @@ fn servers_are_connected_to_and_left() {
     h.send(Message::Remotes(remotes.clone()));
     let _ = h.app.view();
     h.keys("g d");
-    assert_eq!(h.palette_titles(), ["me@build (sftp)", "//nas/films"]);
+    // With the server that was connected to, to connect to again.
+    assert_eq!(
+        h.palette_titles(),
+        ["me@build (sftp)", "//nas/films", address.as_str()]
+    );
     h.send(Message::PickerInput("nas".to_string()));
     h.send(Message::PickerSubmit);
     assert_eq!(h.app.browser().cwd, h.root.join("beta"));
@@ -3034,7 +3064,7 @@ fn a_prefix_key_shows_what_can_follow() {
     let hints = h.app.key_hints();
     assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
     assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
-    assert_eq!(hints.len(), 14);
+    assert_eq!(hints.len(), 16);
     let _ = h.app.view();
     // Finishing the binding, or leaving it, puts them away.
     h.keys("g");
@@ -4768,13 +4798,16 @@ fn a_right_click_brings_up_a_menu_for_what_was_clicked() {
             "-",
             "Cut",
             "Copy",
+            "Paste",
             "Copy the path",
             "-",
             "Rename…",
             "Compress…",
             "-",
             "Move to trash",
-            "Delete permanently"
+            "Delete permanently",
+            "-",
+            "Properties"
         ]
     );
     // Each names the key that does the same.
@@ -4792,7 +4825,7 @@ fn a_right_click_brings_up_a_menu_for_what_was_clicked() {
     h.keys("j j");
     assert_eq!(h.app.menu.as_ref().unwrap().cursor, 3);
     h.keys("k k k");
-    assert_eq!(h.app.menu.as_ref().unwrap().cursor, 11);
+    assert_eq!(h.app.menu.as_ref().unwrap().cursor, 14);
     assert_eq!(h.under_cursor(), "one.txt");
     // Any other key, or a click elsewhere, puts it away and does nothing.
     h.keys("x");
@@ -4852,7 +4885,15 @@ fn a_right_click_brings_up_a_menu_for_what_was_clicked() {
     h.send(Message::MenuOpen(MenuOn::Place(root.join("alpha"))));
     assert_eq!(
         menu_titles(&h),
-        ["Open", "Open in a new tab", "-", "Remove the bookmark"]
+        [
+            "Open",
+            "Open in a new tab",
+            "-",
+            "Rename the bookmark…",
+            "Remove the bookmark",
+            "-",
+            "Properties"
+        ]
     );
     pick_from_menu(&mut h, "Remove the bookmark");
     assert!(h.app.bookmarks.is_empty());
@@ -4905,8 +4946,7 @@ fn files_are_dragged_out_and_dropped_in() {
     // The mouse going down on a row and moving off makes a drag of it.
     press(&mut h, "one.txt");
     h.send(Message::DragBegin(std::time::Instant::now()));
-    // With one list there is nowhere in the window to drop it.
-    assert_eq!(dragged(), [(vec![root.join("one.txt")], false)]);
+    assert_eq!(dragged(), [(vec![root.join("one.txt")], true)]);
     // The press is spent: moving on does not drag again.
     h.send(Message::DragBegin(std::time::Instant::now()));
     assert_eq!(dragged().len(), 1);
@@ -5050,7 +5090,7 @@ fn files_are_dragged_from_one_pane_to_the_other() {
     h.send(over(in_left));
     assert_eq!(h.app.drop_over, None);
     h.send(over(in_right));
-    assert_eq!(h.app.drop_over, Some(right));
+    assert_eq!(h.app.drop_over, Some((right, None)));
     let _ = h.app.view();
     h.send(Message::Dropped(Event::Left));
     assert_eq!(h.app.drop_over, None);
@@ -5117,11 +5157,12 @@ fn files_are_dragged_from_one_pane_to_the_other() {
     }));
     assert!(root.join("beta/dropped.txt").exists());
     assert!(!root.join("dropped.txt").exists());
-    // Off the lists, on the sidebar say, it is the one with the keyboard.
+    // Off the lists, on the preview say, it is the one with the keyboard.
     h.keys("tab");
+    assert!(h.app.pane_at(h.app.window_width - 20.0).is_none());
     h.send(Message::Dropped(Event::Dropped {
         paths: vec![elsewhere.join("dropped.txt")],
-        x: 20.0,
+        x: (h.app.window_width - 20.0) as f64,
         y: 300.0,
         own: false,
     }));
@@ -5143,7 +5184,7 @@ fn renders_screenshots_of_a_drag_between_panes() {
         index,
     });
     h.send(Message::DragBegin(std::time::Instant::now()));
-    h.app.drop_over = Some(right);
+    h.app.drop_over = Some((right, None));
     shoot(&h, "drag-over-pane");
     h.send(Message::Dropped(crate::dnd::Event::Dropped {
         paths: vec![h.root.join("one.txt")],
@@ -5152,4 +5193,1382 @@ fn renders_screenshots_of_a_drag_between_panes() {
         own: true,
     }));
     shoot(&h, "drag-dropped");
+}
+
+#[test]
+fn what_is_yanked_can_be_pasted_as_links() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    h.keys("P");
+    assert_eq!(
+        h.app.status.text,
+        "Nothing to paste: copy or cut something first"
+    );
+
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("alpha");
+    h.keys("space x");
+    h.cursor_to("beta");
+    h.keys("l P");
+    assert_eq!(h.app.status.text, "Linked 2 items");
+    // Each link leads to the thing itself, which has not moved though it
+    // was cut; and is still there to be pasted.
+    assert_eq!(
+        fs::read_link(root.join("beta/one.txt")).unwrap(),
+        root.join("one.txt")
+    );
+    assert_eq!(
+        fs::read_link(root.join("beta/alpha")).unwrap(),
+        root.join("alpha")
+    );
+    assert!(root.join("one.txt").exists() && h.app.yanked.is_some());
+    // A second time, the names are taken: the links go in beside them.
+    h.keys("P");
+    assert!(root.join("beta/one (1).txt").is_symlink());
+    // Undo takes away the links, not what they lead to.
+    h.keys("u u");
+    assert!(!root.join("beta/one.txt").is_symlink() && !root.join("beta/alpha").is_symlink());
+    assert!(root.join("one.txt").exists() && root.join("alpha").is_dir());
+}
+
+#[test]
+fn names_are_copied_and_marks_set_by_a_pattern() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    COPIED.with_borrow_mut(Vec::clear);
+
+    h.cursor_to("one.txt");
+    h.keys("c n");
+    assert_eq!(COPIED.with_borrow(Vec::clone), ["one.txt"]);
+    assert_eq!(h.app.status.text, "Copied the name one.txt");
+
+    let marked = |h: &Harness| {
+        let mut names: Vec<String> = h
+            .app
+            .browser()
+            .marked
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    // A pattern with a star is the whole name.
+    h.keys("*");
+    assert!(matches!(h.app.prompt, Some(Prompt::MarkPattern { .. })));
+    let _ = h.app.view();
+    h.send(Message::PromptInput("*.TXT".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.prompt.is_none());
+    assert_eq!(marked(&h), ["one.txt", "two.txt"]);
+    assert_eq!(h.app.status.text, "Marked 2 items");
+    // Several names are copied a line each.
+    h.keys("c n");
+    assert_eq!(COPIED.with_borrow(Vec::clone)[1], "one.txt\ntwo.txt");
+    // Plain text is a part of the name, and adds to what is marked.
+    h.keys("*");
+    h.send(Message::PromptInput("alp".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(marked(&h), ["alpha", "one.txt", "two.txt"]);
+    h.keys("*");
+    h.send(Message::PromptInput("nothing-like-this".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(
+        h.app.status.text,
+        "Nothing here is named like nothing-like-this"
+    );
+    // Turned about: what was not marked is, and what was is not.
+    h.keys("v");
+    assert_eq!(marked(&h), ["beta", "three.tar.gz"]);
+    assert!(root.join("beta").is_dir());
+}
+
+#[test]
+fn clicks_with_ctrl_and_shift_mark() {
+    use iced::keyboard::Modifiers;
+
+    let mut h = Harness::new();
+    let id = h.app.browser().id;
+    let index = |h: &Harness, name: &str| h.names().iter().position(|n| *n == name).unwrap();
+    let press = |h: &mut Harness, name: &str| {
+        let index = index(h, name);
+        h.send(Message::RowPressed { browser: id, index });
+    };
+    let marked = |h: &Harness| {
+        let mut names: Vec<String> = h
+            .app
+            .browser()
+            .marked
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+
+    // A plain click moves the cursor and marks nothing.
+    press(&mut h, "beta");
+    assert_eq!(h.under_cursor(), "beta");
+    assert!(marked(&h).is_empty());
+    // With ctrl, the row clicked is marked, or unmarked again.
+    h.send(Message::Held(Modifiers::CTRL));
+    press(&mut h, "two.txt");
+    press(&mut h, "alpha");
+    assert_eq!(marked(&h), ["alpha", "two.txt"]);
+    press(&mut h, "two.txt");
+    assert_eq!(marked(&h), ["alpha"]);
+    // With shift, everything from the cursor to the row clicked is.
+    h.send(Message::Held(Modifiers::default()));
+    press(&mut h, "beta");
+    h.send(Message::Held(Modifiers::SHIFT));
+    press(&mut h, "three.tar.gz");
+    assert_eq!(marked(&h), ["alpha", "beta", "one.txt", "three.tar.gz"]);
+    assert_eq!(h.under_cursor(), "three.tar.gz");
+    // And upwards as well as down.
+    h.keys("esc");
+    h.send(Message::Held(Modifiers::default()));
+    press(&mut h, "two.txt");
+    h.send(Message::Held(Modifiers::SHIFT));
+    press(&mut h, "one.txt");
+    assert!(marked(&h).contains(&"three.tar.gz".to_string()));
+    assert!(marked(&h).contains(&"two.txt".to_string()));
+}
+
+#[test]
+fn properties_say_what_a_thing_is_and_change_who_may_use_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::Holds;
+    use dhd_core::props::Kind;
+
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    let mode = |name: &str| fs::metadata(root.join(name)).unwrap().permissions().mode() & 0o777;
+    fs::set_permissions(root.join("one.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+
+    // One file: what it is, and its size at once.
+    h.cursor_to("one.txt");
+    h.keys("g i");
+    let props = h.app.props.as_ref().unwrap();
+    let facts = props.facts.as_ref().unwrap();
+    assert_eq!((facts.kind, facts.mode), (Kind::File, 0o644));
+    assert!(matches!(props.holds, Holds::Known(tally) if tally.files == 1));
+    let _ = h.app.view();
+    // The keys go to the switches and nowhere else: j does not move the
+    // cursor in the list behind.
+    h.keys("l space");
+    assert_eq!(mode("one.txt"), 0o444, "the owner may no longer write");
+    h.keys("space");
+    assert_eq!(mode("one.txt"), 0o644);
+    h.keys("j j l");
+    assert_eq!(h.app.props.as_ref().unwrap().cursor, 8);
+    h.keys("x");
+    assert_eq!(mode("one.txt"), 0o645, "everyone else may run it");
+    assert_eq!(h.under_cursor(), "one.txt");
+    // A click on a switch does the same and takes the keyboard there.
+    h.send(Message::PropsToggle(8));
+    h.send(Message::PropsToggle(3));
+    assert_eq!(mode("one.txt"), 0o604);
+    assert_eq!(h.app.props.as_ref().unwrap().cursor, 3);
+    assert_eq!(
+        h.app.props.as_ref().unwrap().facts.as_ref().unwrap().mode,
+        0o604
+    );
+    h.keys("esc");
+    assert!(h.app.props.is_none());
+
+    // A folder: what it holds is added up.
+    fs::write(root.join("alpha/inside.txt"), "four").unwrap();
+    fs::create_dir(root.join("alpha/deeper")).unwrap();
+    h.cursor_to("alpha");
+    h.keys("g i");
+    let props = h.app.props.as_ref().unwrap();
+    assert_eq!(props.facts.as_ref().unwrap().kind, Kind::Folder);
+    let Holds::Known(tally) = props.holds else {
+        panic!("not added up: {:?}", props.holds);
+    };
+    assert!(tally.bytes >= 4 && tally.files >= 1 && tally.folders >= 2);
+    let _ = h.app.view();
+    h.keys("q");
+
+    // Several marked: their sum, and no switches.
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("alpha");
+    h.keys("space g i");
+    let props = h.app.props.as_ref().unwrap();
+    assert!(props.facts.is_none());
+    assert_eq!(props.paths, [root.join("alpha"), root.join("one.txt")]);
+    assert!(matches!(props.holds, Holds::Known(tally) if tally.files >= 2));
+    let before = mode("one.txt");
+    h.keys("space");
+    assert_eq!(mode("one.txt"), before);
+    let _ = h.app.view();
+    h.send(Message::PropsClose);
+    assert!(h.app.props.is_none());
+    h.keys("esc");
+
+    // And from the menu.
+    h.cursor_to("two.txt");
+    h.keys("g m");
+    assert!(menu_titles(&h).contains(&"Properties".to_string()));
+    pick_from_menu(&mut h, "Properties");
+    assert_eq!(h.app.props.as_ref().unwrap().paths, [root.join("two.txt")]);
+}
+
+/// The properties, to look at.
+#[test]
+#[ignore = "writes images to target/screenshots"]
+fn renders_screenshots_of_properties() {
+    let mut h = Harness::new();
+    fs::write(h.root.join("alpha/inside.txt"), "four").unwrap();
+    h.cursor_to("one.txt");
+    h.keys("g i l");
+    shoot(&h, "properties-file");
+    h.keys("esc");
+    h.cursor_to("alpha");
+    h.keys("g i");
+    shoot(&h, "properties-folder");
+    h.keys("esc space");
+    h.cursor_to("two.txt");
+    h.keys("space g i");
+    shoot(&h, "properties-several");
+}
+
+#[test]
+fn files_are_dropped_onto_a_folder_in_the_list() {
+    use crate::dnd::Event;
+
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    DRAGGED.with_borrow_mut(Vec::clear);
+    let id = h.app.browser().id;
+    let row = h.app.style.row_height;
+    // Where the rows begin, worked out from the window.
+    let top = h.app.list_top();
+    let x = (h.app.config.layout.sidebar_width + 40.0) as f64;
+    let y_of = |h: &Harness, name: &str| {
+        let index = h.names().iter().position(|n| *n == name).unwrap();
+        (top + (index as f32 + 0.5) * row) as f64
+    };
+    let index_of = |h: &Harness, name: &str| h.names().iter().position(|n| *n == name).unwrap();
+
+    // From another program, onto a folder: copied into it, not beside it.
+    let elsewhere = root.parent().unwrap().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("dropped.txt"), "from outside").unwrap();
+    let outside = vec![elsewhere.join("dropped.txt")];
+    let y = y_of(&h, "beta");
+    h.send(Message::Dropped(Event::Over { x, y, own: false }));
+    assert_eq!(h.app.drop_over, Some((id, Some(index_of(&h, "beta")))));
+    let _ = h.app.view();
+    h.send(Message::Dropped(Event::Dropped {
+        paths: outside.clone(),
+        x,
+        y,
+        own: false,
+    }));
+    assert!(root.join("beta/dropped.txt").exists() && !root.join("dropped.txt").exists());
+    assert_eq!(h.app.drop_over, None);
+    // Onto a file, or under the rows, it goes into the list's own folder.
+    let y = y_of(&h, "one.txt");
+    h.send(Message::Dropped(Event::Over { x, y, own: false }));
+    assert_eq!(h.app.drop_over, Some((id, None)));
+    h.send(Message::Dropped(Event::Dropped {
+        paths: outside,
+        x,
+        y: (top + 9.5 * row) as f64,
+        own: false,
+    }));
+    assert!(root.join("dropped.txt").exists());
+
+    // One of the list's own files, dragged onto a folder beside it.
+    let index = index_of(&h, "two.txt");
+    h.send(Message::RowPressed { browser: id, index });
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    assert!(
+        DRAGGED.with_borrow(|dragged| dragged[0].1),
+        "it may come back"
+    );
+    let dragged = vec![root.join("two.txt")];
+    // Over its own list, off the folders, nothing would take it.
+    h.send(Message::Dropped(Event::Over {
+        x,
+        y: y_of(&h, "one.txt"),
+        own: true,
+    }));
+    assert_eq!(h.app.drop_over, None);
+    let y = y_of(&h, "alpha");
+    h.send(Message::Dropped(Event::Over { x, y, own: true }));
+    assert_eq!(h.app.drop_over, Some((id, Some(index_of(&h, "alpha")))));
+    h.send(Message::Dropped(Event::Dropped {
+        paths: dragged,
+        x,
+        y,
+        own: true,
+    }));
+    assert_eq!(
+        menu_titles(&h),
+        ["Move into alpha", "Copy into alpha", "-", "Cancel"]
+    );
+    h.keys("enter");
+    assert!(root.join("alpha/two.txt").exists() && !root.join("two.txt").exists());
+    assert_eq!(h.app.status.text, "Moved 1 item");
+    h.keys("u");
+    assert!(root.join("two.txt").exists());
+
+    // A folder is not dropped into itself: over its own row there is
+    // nothing to take it, and a drop there does nothing.
+    let index = index_of(&h, "alpha");
+    h.send(Message::RowPressed { browser: id, index });
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    let y = y_of(&h, "alpha");
+    h.send(Message::Dropped(Event::Over { x, y, own: true }));
+    assert_eq!(h.app.drop_over, None);
+    h.send(Message::Dropped(Event::Dropped {
+        paths: vec![root.join("alpha")],
+        x,
+        y,
+        own: true,
+    }));
+    assert!(h.app.menu.is_none() && root.join("alpha").is_dir());
+
+    // The list scrolled: the rows are further up than they were.
+    h.send(Message::Scrolled {
+        browser: id,
+        y: row,
+        height: 10.0 * row,
+    });
+    h.send(Message::Dropped(Event::Over {
+        x,
+        y: (top + 0.5 * row) as f64,
+        own: false,
+    }));
+    assert_eq!(h.app.drop_over, Some((id, Some(1))));
+}
+
+/// A drop onto a folder's row, to look at: the row lit is the one that the
+/// place worked out for it says is under the pointer.
+#[test]
+#[ignore = "writes images to target/screenshots"]
+fn renders_screenshots_of_a_drop_onto_a_folder() {
+    let mut h = Harness::new();
+    let x = (h.app.config.layout.sidebar_width + 60.0) as f64;
+    // Half a row below where the rows begin is the first row; one and a
+    // half, the second.
+    let y = (h.app.list_top() + 1.5 * h.app.style.row_height) as f64;
+    h.send(Message::Dropped(crate::dnd::Event::Over {
+        x,
+        y,
+        own: false,
+    }));
+    shoot(&h, "drop-on-folder");
+    // With tabs and a split view there is more above the rows.
+    h.keys("t w");
+    let y = (h.app.list_top() + 1.5 * h.app.style.row_height) as f64;
+    h.send(Message::Dropped(crate::dnd::Event::Over {
+        x,
+        y,
+        own: false,
+    }));
+    shoot(&h, "drop-on-folder-split-tabs");
+}
+
+#[test]
+fn the_preview_pane_is_hidden_and_shown_with_a_key() {
+    use dhd_config::Pane;
+
+    let mut h = Harness::new();
+    let wide = h.app.list_width();
+    assert_eq!(
+        h.app.config.layout.panes,
+        [Pane::Sidebar, Pane::Files, Pane::Preview]
+    );
+    h.keys(", p");
+    assert_eq!(h.app.config.layout.panes, [Pane::Sidebar, Pane::Files]);
+    assert!(h.app.list_width() > wide, "the list has the room");
+    let _ = h.app.view();
+    // Back where it was.
+    h.keys(", p");
+    assert_eq!(
+        h.app.config.layout.panes,
+        [Pane::Sidebar, Pane::Files, Pane::Preview]
+    );
+    assert_eq!(h.app.list_width(), wide);
+}
+
+#[test]
+fn files_are_copied_to_and_pasted_from_other_file_managers() {
+    use crate::clip::Files;
+
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    CLIPBOARD.with_borrow_mut(|held| *held = None);
+    let held = || CLIPBOARD.with_borrow(Clone::clone);
+
+    // What is copied here goes on the clipboard for others, and says
+    // whether it was cut.
+    h.cursor_to("one.txt");
+    h.keys("y");
+    assert_eq!(
+        held(),
+        Some(Files {
+            paths: vec![root.join("one.txt")],
+            cut: false
+        })
+    );
+    h.keys("x");
+    assert!(held().unwrap().cut);
+    // Pasting it is as it always was, and once what was cut has moved the
+    // clipboard no longer offers it.
+    h.cursor_to("beta");
+    h.keys("l p");
+    assert!(root.join("beta/one.txt").exists() && !root.join("one.txt").exists());
+    assert_eq!(held(), None);
+    assert!(h.app.yanked.is_none());
+    h.keys("p");
+    assert_eq!(
+        h.app.status.text,
+        "Nothing to paste: copy or cut something first"
+    );
+
+    // Files copied in another file manager are pasted here.
+    let elsewhere = root.parent().unwrap().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("theirs.txt"), "from another program").unwrap();
+    let theirs = |cut: bool| {
+        CLIPBOARD.with_borrow_mut(|held| {
+            *held = Some(Files {
+                paths: vec![elsewhere.join("theirs.txt")],
+                cut,
+            });
+        });
+    };
+    theirs(false);
+    h.keys("p");
+    assert_eq!(h.app.status.text, "Copied 1 item");
+    assert!(root.join("beta/theirs.txt").exists() && elsewhere.join("theirs.txt").exists());
+    // And as links.
+    h.keys("h P");
+    assert!(root.join("theirs.txt").is_symlink());
+
+    // What was copied elsewhere since is what a paste means, not what was
+    // copied here before it.
+    h.cursor_to("two.txt");
+    h.keys("y");
+    theirs(true);
+    h.cursor_to("alpha");
+    h.keys("l p");
+    assert!(root.join("alpha/theirs.txt").exists() && !root.join("alpha/two.txt").exists());
+    assert_eq!(h.app.status.text, "Moved 1 item");
+    // It was cut there: it has moved, and the clipboard is emptied.
+    assert!(!elsewhere.join("theirs.txt").exists());
+    assert_eq!(held(), None);
+    assert!(h.app.yanked.is_none());
+
+    // Files that have gone since they were copied are not pasted.
+    theirs(false);
+    h.keys("p");
+    assert_eq!(h.app.status.text, "What was copied is no longer there");
+
+    // Text on the clipboard is not files: what was copied here still is.
+    h.keys("h");
+    h.cursor_to("two.txt");
+    h.keys("y");
+    CLIPBOARD.with_borrow_mut(|held| *held = None);
+    h.cursor_to("beta");
+    h.keys("l p");
+    assert!(root.join("beta/two.txt").exists());
+
+    // Turned off, the clipboard is neither written nor read.
+    h.write_config("[general]\nclipboard = false\n");
+    h.send(Message::Watch);
+    h.keys("h");
+    h.cursor_to("three.tar.gz");
+    h.keys("y");
+    assert_eq!(held(), None);
+    fs::write(elsewhere.join("theirs.txt"), "again").unwrap();
+    theirs(false);
+    h.cursor_to("alpha");
+    h.keys("l p");
+    assert!(root.join("alpha/three.tar.gz").exists());
+    CLIPBOARD.with_borrow_mut(|held| *held = None);
+}
+
+#[test]
+fn text_is_searched_for_inside_the_files_under_a_folder() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    fs::write(
+        root.join("alpha/notes.md"),
+        "first line\nthe chevron is locked\n",
+    )
+    .unwrap();
+    fs::write(root.join("two.txt"), "Chevron seven\n").unwrap();
+
+    h.keys("g /");
+    assert!(matches!(h.app.prompt, Some(Prompt::FindInFiles { .. })));
+    let _ = h.app.view();
+    h.send(Message::PromptInput("chevron".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.prompt.is_none());
+    let picker = h.app.picker.as_ref().unwrap();
+    assert_eq!(picker.kind, crate::picker::Kind::Lines);
+    assert!(!picker.loading);
+    let labels: Vec<&str> = picker
+        .items
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    // The nearest first, each with its file, its line and the line itself.
+    assert_eq!(
+        labels,
+        [
+            "two.txt:1  Chevron seven",
+            "alpha/notes.md:2  the chevron is locked"
+        ]
+    );
+    let _ = h.app.view();
+    // Typing narrows them down; choosing one goes to its file.
+    h.send(Message::PickerInput("locked".into()));
+    assert_eq!(h.app.picker.as_ref().unwrap().matches.len(), 1);
+    h.send(Message::PickerSubmit);
+    assert!(h.app.picker.is_none());
+    assert_eq!(h.app.browser().cwd, root.join("alpha"));
+    assert_eq!(h.under_cursor(), "notes.md");
+
+    // Capitals make it exact; and what is nowhere is said to be nowhere.
+    h.keys("h g /");
+    h.send(Message::PromptInput("Chevron".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.picker.as_ref().unwrap().items.len(), 1);
+    h.keys("esc g /");
+    h.send(Message::PromptInput("no such words".into()));
+    h.send(Message::PromptSubmit);
+    let picker = h.app.picker.as_ref().unwrap();
+    assert!(picker.items.is_empty());
+    assert_eq!(
+        picker.empty_text(),
+        "No file under this folder has that in it"
+    );
+    let _ = h.app.view();
+}
+
+#[test]
+fn copying_is_called_yanking_only_in_the_vim_keymap() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys("y");
+    assert_eq!(h.app.status.text, "Yanked 1 item; paste with the paste key");
+
+    let mut h = Harness::with_config("[keymap]\npreset = \"conventional\"\n");
+    h.cursor_to("one.txt");
+    h.keys("ctrl+c");
+    assert_eq!(h.app.status.text, "Copied 1 item; paste with the paste key");
+    let _ = h.app.view();
+}
+
+#[test]
+fn panes_come_back_when_a_drive_will_not_let_go() {
+    let mut h = Harness::new();
+    let [stick, _, _] = pretend_drives(&mut h);
+    fs::create_dir(h.root.join("alpha/deep")).unwrap();
+    h.send(Message::GoTo(h.root.join("alpha/deep")));
+    STUCK.lock().unwrap().push(stick.device.clone());
+
+    h.keys("g e");
+    // It said why, and the pane is where it was, not left outside a drive
+    // that is still there.
+    assert!(h.app.status.is_error);
+    assert_eq!(h.app.status.text, "STICK is in use");
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha/deep"));
+    assert!(!EJECTED.lock().unwrap().contains(&stick.device));
+    // And going back does not pass through the place it stepped out to.
+    assert_ne!(
+        h.app.browser().back.last(),
+        Some(&h.root.join("alpha/deep"))
+    );
+
+    STUCK
+        .lock()
+        .unwrap()
+        .retain(|device| device != &stick.device);
+    h.keys("g e");
+    assert_eq!(h.app.status.text, "STICK can be unplugged");
+    assert_eq!(h.app.browser().cwd, h.root);
+}
+
+#[test]
+fn everything_wrong_with_the_config_is_said_at_once() {
+    let mut h = Harness::new();
+    let dir = h.config.parent().unwrap().to_path_buf();
+    let args = |h: &Harness| Args {
+        start_dirs: vec![h.root.clone()],
+        reveal: vec![None],
+        config_path: Some(h.config.clone()),
+        state_dir: Some(h.state.clone()),
+        gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
+        apps: dhd_core::apps::Sources::default(),
+        icons: dhd_core::icontheme::Sources::default(),
+        desktop: Desktop::default(),
+        rounded: false,
+        restore: false,
+        pick: None,
+        print0: false,
+        properties: false,
+        check: true,
+    };
+    let (report, well) = crate::app::check(&args(&h));
+    assert!(well, "{report}");
+    assert!(report.ends_with("Nothing is wrong.\n"), "{report}");
+    assert!(
+        report.contains("plugins  0 commands, 0 previewers, 0 places"),
+        "{report}"
+    );
+
+    // Two keys that cannot be, a theme rule for a part there is not, and a
+    // plugin that does not run: the window would show one of them.
+    h.write_config(
+        "[keymap.bind]\n\"ctrl+nonsense\" = \"quit\"\n\"q\" = \"no_such_action\"\n\
+         [theme]\nname = \"mine\"\n",
+    );
+    fs::create_dir_all(dir.join("themes")).unwrap();
+    fs::write(
+        dir.join("themes/mine.css"),
+        ":root { --background: #000000; --text: #ffffff; --accent: #ff0000 }\n.no-such-part { color: red }\n.files .row { colour: red }\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("plugins")).unwrap();
+    fs::write(dir.join("plugins/broken.lua"), "this is not lua").unwrap();
+
+    let (report, well) = crate::app::check(&args(&h));
+    assert!(!well);
+    let problems: Vec<&str> = report
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .collect();
+    assert_eq!(problems.len(), 5, "{report}");
+    assert!(
+        report.contains("theme    mine (themes/mine.css)"),
+        "{report}"
+    );
+    assert!(report.ends_with("5 things to mend.\n"), "{report}");
+    for said in [
+        "broken.lua",
+        "nonsense",
+        "no_such_action",
+        "no-such-part",
+        "colour",
+    ] {
+        assert!(report.contains(said), "{said}: {report}");
+    }
+}
+
+#[test]
+fn properties_are_asked_for_on_the_command_line() {
+    let h = Harness::with_properties("one.txt");
+    let props = h.app.props.as_ref().expect("the properties are showing");
+    assert_eq!(props.paths, [h.root.join("one.txt")]);
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert_eq!(h.under_cursor(), "one.txt");
+    let _ = h.app.view();
+}
+
+#[test]
+fn files_are_dropped_onto_a_place_in_the_sidebar() {
+    use crate::dnd::Event;
+
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    DRAGGED.with_borrow_mut(Vec::clear);
+    // A bookmark, so that the sidebar has a line for a folder of the test's.
+    h.keys("l");
+    assert_eq!(h.app.browser().cwd, root.join("alpha"));
+    h.keys("b h");
+    let _ = h.app.view();
+    let line = |h: &Harness, folder: &Path| {
+        let index = h
+            .app
+            .sidebar_lines()
+            .iter()
+            .position(|line| line.as_deref() == Some(folder))
+            .expect("the sidebar has a line for it");
+        let at = h.app.sidebar_line_at(index).unwrap();
+        (
+            (at.x + 30.0) as f64,
+            (at.y + h.app.style.row_height / 2.0) as f64,
+        )
+    };
+    let (x, y) = line(&h, &root.join("alpha"));
+
+    // From another program: copied into the place.
+    let elsewhere = root.parent().unwrap().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("dropped.txt"), "from outside").unwrap();
+    h.send(Message::Dropped(Event::Over { x, y, own: false }));
+    assert_eq!(h.app.drop_place, Some(root.join("alpha")));
+    assert_eq!(h.app.drop_over, None);
+    let _ = h.app.view();
+    h.send(Message::Dropped(Event::Dropped {
+        paths: vec![elsewhere.join("dropped.txt")],
+        x,
+        y,
+        own: false,
+    }));
+    assert!(root.join("alpha/dropped.txt").exists() && !root.join("dropped.txt").exists());
+    assert_eq!(h.app.drop_place, None);
+    assert_eq!(h.app.browser().cwd, root, "the list stays where it was");
+
+    // The real places a test's sidebar shows are never dropped into.
+    let home = h.app.sidebar_line_at(0).unwrap();
+    assert!(h.app.sidebar_lines()[0].is_some());
+    h.send(Message::Dropped(Event::Over {
+        x,
+        y: (home.y + 4.0) as f64,
+        own: false,
+    }));
+    assert_eq!((h.app.drop_place.clone(), h.app.drop_over), (None, None));
+
+    // A heading, and the gap between two lines, take nothing for the
+    // sidebar: over them it is the list in front that would.
+    let heading = h
+        .app
+        .sidebar_lines()
+        .iter()
+        .position(Option::is_none)
+        .unwrap();
+    let at = h.app.sidebar_line_at(heading).unwrap();
+    h.send(Message::Dropped(Event::Over {
+        x,
+        y: (at.y + 4.0) as f64,
+        own: false,
+    }));
+    assert_eq!(h.app.drop_place, None);
+    h.send(Message::Dropped(Event::Over {
+        x,
+        y: y + (h.app.style.row_height / 2.0 + 1.0) as f64,
+        own: false,
+    }));
+    assert_eq!(h.app.drop_place, None);
+
+    // One of the list's own files: asked whether to move or copy, by name.
+    let id = h.app.browser().id;
+    let index = h.names().iter().position(|n| *n == "two.txt").unwrap();
+    h.send(Message::RowPressed { browser: id, index });
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    h.send(Message::Dropped(Event::Over { x, y, own: true }));
+    assert_eq!(h.app.drop_place, Some(root.join("alpha")));
+    h.send(Message::Dropped(Event::Dropped {
+        paths: vec![root.join("two.txt")],
+        x,
+        y,
+        own: true,
+    }));
+    assert_eq!(
+        menu_titles(&h),
+        ["Move into alpha", "Copy into alpha", "-", "Cancel"]
+    );
+    pick_from_menu(&mut h, "Move into alpha");
+    assert!(root.join("alpha/two.txt").exists() && !root.join("two.txt").exists());
+    h.keys("u");
+    assert!(root.join("two.txt").exists());
+
+    // A folder is not dropped into itself by way of its bookmark, nor a
+    // file into the folder it is already in.
+    let index = h.names().iter().position(|n| *n == "alpha").unwrap();
+    h.send(Message::RowPressed { browser: id, index });
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    h.send(Message::Dropped(Event::Over { x, y, own: true }));
+    assert_eq!(h.app.drop_place, None);
+    h.send(Message::Dropped(Event::Left));
+    h.keys("l");
+    let inside = h.app.browser().id;
+    h.send(Message::RowPressed {
+        browser: inside,
+        index: 0,
+    });
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    h.send(Message::Dropped(Event::Over { x, y, own: true }));
+    assert_eq!(h.app.drop_place, None);
+}
+
+/// Where a place in the sidebar is, as worked out for a drop, against
+/// where it is drawn: the bookmark should be lit.
+#[test]
+#[ignore = "writes images to target/screenshots"]
+fn renders_screenshots_of_a_drop_onto_a_place() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    h.keys("l b h");
+    let index = h
+        .app
+        .sidebar_lines()
+        .iter()
+        .position(|line| line.as_deref() == Some(&root.join("alpha")))
+        .unwrap();
+    let at = h.app.sidebar_line_at(index).unwrap();
+    let over = |h: &mut Harness, at: iced::Point| {
+        h.send(Message::Dropped(crate::dnd::Event::Over {
+            x: (at.x + 30.0) as f64,
+            y: (at.y + h.app.style.row_height / 2.0) as f64,
+            own: false,
+        }));
+    };
+    over(&mut h, at);
+    shoot(&h, "drop-on-place");
+    // With tabs there is more above the sidebar.
+    h.keys("t");
+    let at = h.app.sidebar_line_at(index).unwrap();
+    over(&mut h, at);
+    shoot(&h, "drop-on-place-tabs");
+}
+
+#[test]
+fn only_the_names_that_fit_are_shown() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    fs::write(root.join("Notes.TXT"), "").unwrap();
+    h.keys("ctrl+r");
+    assert_eq!(h.names().len(), 6);
+
+    // The list follows what is typed; case is ignored.
+    h.keys(", f");
+    assert!(matches!(h.app.prompt, Some(Prompt::Filter { .. })));
+    let _ = h.app.view();
+    h.send(Message::PromptInput("txt".into()));
+    assert_eq!(h.names(), ["Notes.TXT", "one.txt", "two.txt"]);
+    h.send(Message::PromptInput("o".into()));
+    assert_eq!(h.names(), ["Notes.TXT", "one.txt", "two.txt"]);
+    // With a wildcard it is the whole name.
+    h.send(Message::PromptInput("*.txt".into()));
+    assert_eq!(h.names(), ["Notes.TXT", "one.txt", "two.txt"]);
+    h.send(Message::PromptInput("t*".into()));
+    assert_eq!(h.names(), ["three.tar.gz", "two.txt"]);
+    h.send(Message::PromptInput("NOTES".into()));
+    assert_eq!(h.names(), ["Notes.TXT"]);
+    h.send(Message::PromptInput("zzz".into()));
+    assert!(h.names().is_empty());
+    let _ = h.app.view();
+
+    // Kept once entered, and said in the status bar; what is done is
+    // done to what is shown.
+    h.send(Message::PromptInput("two".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.prompt.is_none());
+    assert_eq!(
+        h.app.status.text,
+        "Showing 1 name that fit; esc shows everything"
+    );
+    assert_eq!(h.names(), ["two.txt"]);
+    let _ = h.app.view();
+    h.keys("ctrl+a");
+    assert_eq!(h.app.browser().marked.len(), 1);
+    // It outlasts a change in the folder.
+    fs::write(root.join("two-more.txt"), "").unwrap();
+    h.send(Message::Watch);
+    h.keys("ctrl+r");
+    assert_eq!(h.names(), ["two-more.txt", "two.txt"]);
+
+    // Asked for again, what was typed is there to change; esc while
+    // typing shows everything.
+    h.keys(", f");
+    assert!(matches!(&h.app.prompt, Some(Prompt::Filter { input }) if input == "two"));
+    h.keys("esc");
+    assert_eq!(h.names().len(), 7);
+    assert_eq!(h.app.browser().filter, None);
+
+    // Esc with a filter in place takes it off before anything else; and
+    // it goes when the folder is left.
+    h.keys(", f");
+    h.send(Message::PromptInput("alp".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.names(), ["alpha"]);
+    h.keys("esc");
+    assert_eq!(h.names().len(), 7);
+    h.keys(", f");
+    h.send(Message::PromptInput("alp".into()));
+    h.send(Message::PromptSubmit);
+    h.keys("l");
+    assert_eq!(h.app.browser().cwd, root.join("alpha"));
+    assert_eq!(h.names(), ["inner.txt"]);
+    h.keys("h");
+    assert_eq!(h.names().len(), 7);
+}
+
+#[test]
+fn plugin_commands_are_offered_in_the_menu_of_what_they_are_for() {
+    let mut h = Harness::new();
+    h.write_plugin(
+        "menus.lua",
+        r#"
+        dhd.command {
+            name = "shout", title = "Shout its name", key = "g !", menu = true,
+            run = function(ctx) dhd.notify(ctx.hovered:match("[^/]+$"):upper()) end,
+        }
+        dhd.command {
+            name = "count-words", title = "Count the words", menu = { "txt" },
+            run = function(ctx) dhd.notify(#ctx.selected .. " to count") end,
+        }
+        dhd.command { name = "quiet", title = "Not in menus", run = function() end }
+        "#,
+    );
+    assert_eq!(h.app.status.text, "Plugins reloaded");
+    let offered = |h: &Harness| -> Vec<String> {
+        menu_titles(h)
+            .into_iter()
+            .filter(|title| {
+                ["Shout its name", "Count the words", "Not in menus"].contains(&title.as_str())
+            })
+            .collect()
+    };
+
+    // On a text file both; on a folder only the one that is for anything.
+    h.cursor_to("one.txt");
+    h.keys("g m");
+    assert_eq!(offered(&h), ["Shout its name", "Count the words"]);
+    // In a group of their own, above the properties, with the key beside.
+    let titles = menu_titles(&h);
+    let at = titles
+        .iter()
+        .position(|title| title == "Shout its name")
+        .unwrap();
+    assert_eq!(titles[at - 1], "-");
+    assert_eq!(&titles[at + 2..], ["-", "Properties"]);
+    let menu = h.app.menu.as_ref().unwrap();
+    assert!(
+        matches!(&menu.items[at], MenuItem::Do { keys, .. } if keys == "g !"),
+        "{:?}",
+        menu.items[at]
+    );
+    let _ = h.app.view();
+    pick_from_menu(&mut h, "Shout its name");
+    assert_eq!(h.app.status.text, "ONE.TXT");
+
+    h.cursor_to("alpha");
+    h.keys("g m");
+    assert_eq!(offered(&h), ["Shout its name"]);
+    h.keys("esc");
+
+    // With several marked, only what is for every one of them.
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("two.txt");
+    h.keys("space g m");
+    assert_eq!(offered(&h), ["Shout its name", "Count the words"]);
+    pick_from_menu(&mut h, "Count the words");
+    assert_eq!(h.app.status.text, "2 to count");
+    h.cursor_to("alpha");
+    h.keys("space g m");
+    assert_eq!(offered(&h), ["Shout its name"]);
+    h.keys("esc");
+
+    // Not on the empty part of a list.
+    h.keys("esc l l");
+    h.send(Message::GoTo(h.root.join("beta")));
+    assert!(h.names().is_empty());
+    h.keys("g m");
+    assert!(offered(&h).is_empty());
+}
+
+#[test]
+fn a_cut_called_off_is_not_pasted_from_the_clipboard() {
+    use crate::clip::Files;
+
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    let held = || CLIPBOARD.with_borrow(Clone::clone);
+
+    // Cut, then escape: the clipboard no longer offers it either, and a
+    // paste elsewhere moves nothing.
+    h.cursor_to("one.txt");
+    h.keys("x");
+    assert!(held().is_some_and(|files| files.cut));
+    h.keys("esc");
+    assert!(h.app.yanked.is_none());
+    assert_eq!(held(), None);
+    h.send(Message::GoTo(root.join("alpha")));
+    h.keys("p");
+    assert!(root.join("one.txt").exists() && !root.join("alpha/one.txt").exists());
+    assert_eq!(
+        h.app.status.text,
+        "Nothing to paste: copy or cut something first"
+    );
+
+    // Where the clipboard could not be emptied and still says so, the
+    // paste still does not take what was called off.
+    CLIPBOARD.with_borrow_mut(|held| {
+        *held = Some(Files {
+            paths: vec![root.join("one.txt")],
+            cut: true,
+        });
+    });
+    h.keys("p");
+    assert!(root.join("one.txt").exists() && !root.join("alpha/one.txt").exists());
+    // Cut again, it is wanted again.
+    h.send(Message::GoTo(root.clone()));
+    h.cursor_to("one.txt");
+    h.keys("x");
+    h.send(Message::GoTo(root.join("alpha")));
+    h.keys("p");
+    assert!(!root.join("one.txt").exists() && root.join("alpha/one.txt").exists());
+    assert_eq!(held(), None, "moved: no longer on the clipboard");
+
+    // Escape does not empty a clipboard that holds something else by now.
+    h.cursor_to("inner.txt");
+    h.keys("y");
+    let other = Files {
+        paths: vec![root.join("two.txt")],
+        cut: false,
+    };
+    CLIPBOARD.with_borrow_mut(|held| *held = Some(other.clone()));
+    h.keys("esc");
+    assert_eq!(held(), Some(other));
+}
+
+#[test]
+fn a_move_by_dragging_leaves_what_was_cut_elsewhere() {
+    use crate::clip::Files;
+    use crate::dnd::Event;
+
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    let held = || CLIPBOARD.with_borrow(Clone::clone);
+
+    // one.txt is cut and waiting; two.txt is then dragged onto a folder
+    // and moved. The cut is still waiting, here and on the clipboard.
+    h.cursor_to("one.txt");
+    h.keys("x");
+    let id = h.app.browser().id;
+    let index = h.names().iter().position(|n| *n == "two.txt").unwrap();
+    let onto = h.names().iter().position(|n| *n == "beta").unwrap();
+    let x = (h.app.config.layout.sidebar_width + 40.0) as f64;
+    let y = (h.app.list_top() + (onto as f32 + 0.5) * h.app.style.row_height) as f64;
+    h.send(Message::RowPressed { browser: id, index });
+    h.send(Message::DragBegin(std::time::Instant::now()));
+    h.send(Message::Dropped(Event::Dropped {
+        paths: vec![root.join("two.txt")],
+        x,
+        y,
+        own: true,
+    }));
+    pick_from_menu(&mut h, "Move into beta");
+    assert!(root.join("beta/two.txt").exists());
+    assert_eq!(
+        h.app.yanked.as_ref().map(|yank| yank.paths.clone()),
+        Some(vec![root.join("one.txt")])
+    );
+    assert_eq!(
+        held(),
+        Some(Files {
+            paths: vec![root.join("one.txt")],
+            cut: true
+        })
+    );
+    // And it still pastes.
+    h.send(Message::GoTo(root.join("alpha")));
+    h.keys("p");
+    assert!(root.join("alpha/one.txt").exists() && !root.join("one.txt").exists());
+    assert_eq!(held(), None);
+}
+
+#[test]
+fn the_buttons_of_the_mouse_and_the_header_wait_for_a_menu_to_go() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    h.keys("l");
+    assert_eq!(h.app.browser().cwd, root.join("alpha"));
+    // A menu on a file, then the mouse's back button: the list stays, so
+    // that what the menu says is still about what it was opened on.
+    h.keys("g m");
+    assert!(h.app.menu.is_some());
+    h.send(Message::Run(Action::Back));
+    assert_eq!(h.app.browser().cwd, root.join("alpha"));
+    assert!(h.app.menu.is_some());
+    h.keys("esc");
+    // The same under the properties.
+    h.keys("g i");
+    assert!(h.app.props.is_some());
+    h.send(Message::Run(Action::Back));
+    assert_eq!(h.app.browser().cwd, root.join("alpha"));
+    h.keys("esc");
+    h.send(Message::Run(Action::Back));
+    assert_eq!(h.app.browser().cwd, root);
+}
+
+#[test]
+fn a_drop_on_the_parent_column_goes_into_the_folder_shown() {
+    use crate::dnd::Event;
+
+    let mut h = Harness::with_config("[layout]\nmode = \"miller\"\n");
+    let root = h.root.clone();
+    h.keys("l");
+    fs::create_dir(root.join("alpha/deeper")).unwrap();
+    h.keys("ctrl+r");
+    assert_eq!(h.names(), ["deeper", "inner.txt"]);
+    let elsewhere = root.parent().unwrap().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("dropped.txt"), "from outside").unwrap();
+
+    // Level with the first row, which is a folder, but over the column
+    // that shows the parent: not that folder's to take.
+    let x = (h.app.config.layout.sidebar_width + 1.0 + 20.0) as f64;
+    let y = (h.app.list_top() + 0.5 * h.app.style.row_height) as f64;
+    assert!(h.app.pane_at(x as f32).is_none());
+    h.send(Message::Dropped(Event::Over { x, y, own: false }));
+    assert_eq!(h.app.drop_over, Some((h.app.browser().id, None)));
+    h.send(Message::Dropped(Event::Dropped {
+        paths: vec![elsewhere.join("dropped.txt")],
+        x,
+        y,
+        own: false,
+    }));
+    assert!(root.join("alpha/dropped.txt").exists());
+    assert!(!root.join("alpha/deeper/dropped.txt").exists());
+
+    // Over the list itself, the folder's row takes it.
+    let x = x + (h.app.config.layout.parent_width + 1.0) as f64;
+    h.send(Message::Dropped(Event::Dropped {
+        paths: vec![elsewhere.join("dropped.txt")],
+        x,
+        y,
+        own: false,
+    }));
+    assert!(root.join("alpha/deeper/dropped.txt").exists());
+}
+
+#[test]
+fn a_link_to_a_folder_says_what_the_folder_holds() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    fs::write(root.join("alpha/big.bin"), vec![0u8; 5000]).unwrap();
+    std::os::unix::fs::symlink(root.join("alpha"), root.join("to-alpha")).unwrap();
+    h.keys("ctrl+r");
+    h.cursor_to("to-alpha");
+    h.keys("g i");
+    let props = h.app.props.as_ref().unwrap();
+    let Holds::Known(tally) = &props.holds else {
+        panic!("still adding up");
+    };
+    // The file of 5000 bytes and inner.txt, not the length of the link.
+    assert_eq!((tally.files, tally.bytes), (2, 5005));
+}
+
+#[test]
+fn servers_connected_to_are_remembered_without_their_passwords() {
+    let mut h = Harness::new();
+    let unique = h.root.display().to_string().len() + std::process::id() as usize;
+    let first = format!("sftp://me:secret@first-{unique}/srv");
+    let second = format!("smb://second-{unique}/films");
+    for (address, folder) in [(&first, "alpha"), (&second, "beta")] {
+        CONNECTABLE
+            .lock()
+            .unwrap()
+            .insert(address.clone(), h.root.join(folder));
+    }
+    let kept_first = format!("sftp://me@first-{unique}/srv");
+
+    // Nothing remembered: nothing said, and the keys do nothing.
+    h.keys("g c");
+    assert_eq!(h.app.status.text, "");
+    h.keys("up");
+    assert!(matches!(&h.app.prompt, Some(Prompt::Connect { input }) if input.is_empty()));
+    h.send(Message::PromptInput(first.clone()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    h.keys("g c");
+    h.send(Message::PromptInput(second.clone()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+    // One that could not be reached is not kept.
+    h.keys("g c");
+    h.send(Message::PromptInput("ftp://nowhere/pub".into()));
+    h.send(Message::PromptSubmit);
+
+    // The latest first, and the password nowhere: not in memory, not on
+    // disk.
+    assert_eq!(h.app.servers, [second.clone(), kept_first.clone()]);
+    let on_disk = fs::read_to_string(h.state.join("servers")).unwrap();
+    assert_eq!(on_disk, format!("{second}\n{kept_first}\n"));
+    assert!(!on_disk.contains("secret"));
+
+    // Up and down in the prompt go through them.
+    h.keys("g c");
+    assert_eq!(
+        h.app.status.text,
+        "up and down go through the 2 servers connected to before"
+    );
+    let shown = |h: &Harness| match &h.app.prompt {
+        Some(Prompt::Connect { input }) => input.clone(),
+        other => panic!("{other:?}"),
+    };
+    h.keys("up");
+    assert_eq!(shown(&h), second);
+    h.keys("up up");
+    assert_eq!(shown(&h), kept_first);
+    h.keys("down");
+    assert_eq!(shown(&h), second);
+    h.keys("down");
+    assert_eq!(shown(&h), "");
+    h.keys("esc");
+
+    // They are in the list of drives and servers, and outlast a restart.
+    h.reopen();
+    assert_eq!(h.app.servers, [second.clone(), kept_first.clone()]);
+    h.keys("g d");
+    assert_eq!(h.palette_titles(), [second.as_str(), kept_first.as_str()]);
+    h.send(Message::PickerInput("films".into()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+    assert_eq!(h.app.status.text, format!("Connected to {second}"));
+    // The one whose password was dropped is asked for again by whatever
+    // connects; here the stand-in does not know it without, and says so.
+    h.keys("g d");
+    h.send(Message::PickerInput("first".into()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(
+        h.app.status.text,
+        format!("Could not connect to {kept_first}")
+    );
+}
+
+#[test]
+fn bookmarks_are_renamed_and_put_in_order() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    for folder in ["alpha", "beta"] {
+        h.send(Message::GoTo(root.join(folder)));
+        h.keys("b");
+    }
+    h.send(Message::GoTo(root.clone()));
+    let names = |h: &Harness| -> Vec<String> {
+        h.app
+            .bookmarks
+            .iter()
+            .map(|mark| mark.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&h), ["alpha", "beta"]);
+    let on_disk = |h: &Harness| fs::read_to_string(h.state.join("bookmarks")).unwrap();
+
+    // Called something else in the sidebar; the folder keeps its name.
+    h.send(Message::MenuOpen(MenuOn::Place(root.join("alpha"))));
+    pick_from_menu(&mut h, "Rename the bookmark…");
+    assert!(matches!(&h.app.prompt, Some(Prompt::NameBookmark { input, .. }) if input == "alpha"));
+    let _ = h.app.view();
+    h.send(Message::PromptInput("  Work in hand ".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(names(&h), ["Work in hand", "beta"]);
+    assert!(root.join("alpha").is_dir());
+    assert_eq!(
+        on_disk(&h),
+        format!(
+            "{}\tWork in hand\n{}\n",
+            root.join("alpha").display(),
+            root.join("beta").display()
+        )
+    );
+    let _ = h.app.view();
+
+    // Moved down, and no further than the end.
+    h.send(Message::MenuOpen(MenuOn::Place(root.join("alpha"))));
+    assert!(!menu_titles(&h).contains(&"Move up".to_string()));
+    pick_from_menu(&mut h, "Move down");
+    assert_eq!(names(&h), ["beta", "Work in hand"]);
+    h.send(Message::MenuOpen(MenuOn::Place(root.join("alpha"))));
+    assert!(!menu_titles(&h).contains(&"Move down".to_string()));
+    h.keys("esc");
+
+    // Both outlast a restart.
+    h.reopen();
+    assert_eq!(names(&h), ["beta", "Work in hand"]);
+    assert_eq!(h.app.bookmarks[1].path, root.join("alpha"));
+
+    // With nothing typed it goes by its folder's name again.
+    h.send(Message::MenuOpen(MenuOn::Place(root.join("alpha"))));
+    pick_from_menu(&mut h, "Rename the bookmark…");
+    h.send(Message::PromptInput(String::new()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(names(&h), ["beta", "alpha"]);
+    assert!(!on_disk(&h).contains('\t'));
+
+    // The sidebar's menu shows a place's properties without going there.
+    h.send(Message::MenuOpen(MenuOn::Place(root.join("beta"))));
+    pick_from_menu(&mut h, "Properties");
+    assert_eq!(h.app.props.as_ref().unwrap().paths, [root.join("beta")]);
+    assert_eq!(h.app.browser().cwd, root);
+}
+
+#[test]
+fn drives_and_servers_in_the_sidebar_have_menus() {
+    use dhd_core::remote::{Remote, Via};
+
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    let [stick, camera, _windows] = pretend_drives(&mut h);
+    let _ = h.app.view();
+
+    // A mounted drive that unplugs.
+    h.send(Message::MenuOpen(MenuOn::Volume(stick.device.clone())));
+    assert_eq!(
+        menu_titles(&h),
+        ["Open", "Open in a new tab", "-", "Eject", "-", "Properties"]
+    );
+    let _ = h.app.view();
+    pick_from_menu(&mut h, "Open in a new tab");
+    assert_eq!(h.app.tabs.len(), 2);
+    assert_eq!(h.app.browser().cwd, root.join("alpha"));
+    h.send(Message::MenuOpen(MenuOn::Volume(stick.device.clone())));
+    pick_from_menu(&mut h, "Properties");
+    assert_eq!(h.app.props.as_ref().unwrap().paths, [root.join("alpha")]);
+    h.keys("esc");
+    // Ejected from the menu, the pane that showed it leaves first.
+    h.send(Message::MenuOpen(MenuOn::Volume(stick.device.clone())));
+    pick_from_menu(&mut h, "Eject");
+    assert!(EJECTED.lock().unwrap().contains(&stick.device));
+    assert!(!h.app.browser().cwd.starts_with(root.join("alpha")));
+
+    // One that is not mounted can only be mounted.
+    h.send(Message::MenuOpen(MenuOn::Volume(camera.device.clone())));
+    assert_eq!(menu_titles(&h), ["Mount and open"]);
+    pick_from_menu(&mut h, "Mount and open");
+    assert_eq!(h.app.browser().cwd, root.join("beta"));
+    assert_eq!(h.app.status.text, "Mounted CAMERA");
+
+    // One that has gone since has no menu at all.
+    h.send(Message::MenuOpen(MenuOn::Volume(root.join("dev/gone"))));
+    assert!(h.app.menu.is_none());
+
+    // Servers: only what DHD can take down offers to disconnect.
+    let remote = |name: &str, folder: &str, via| Remote {
+        name: name.to_string(),
+        path: root.join(folder),
+        via,
+    };
+    h.send(Message::Remotes(vec![
+        remote("me@build (sftp)", "alpha", Via::Gvfs),
+        remote("//nas/films", "beta", Via::System),
+    ]));
+    let _ = h.app.view();
+    h.send(Message::MenuOpen(MenuOn::Remote(root.join("beta"))));
+    assert_eq!(
+        menu_titles(&h),
+        ["Open", "Open in a new tab", "-", "Properties"]
+    );
+    h.keys("esc");
+    h.send(Message::MenuOpen(MenuOn::Remote(root.join("alpha"))));
+    assert_eq!(
+        menu_titles(&h),
+        [
+            "Open",
+            "Open in a new tab",
+            "-",
+            "Disconnect",
+            "-",
+            "Properties"
+        ]
+    );
+    pick_from_menu(&mut h, "Disconnect");
+    assert!(EJECTED.lock().unwrap().contains(&root.join("alpha")));
+    assert_eq!(h.app.status.text, "Disconnected from me@build (sftp)");
 }

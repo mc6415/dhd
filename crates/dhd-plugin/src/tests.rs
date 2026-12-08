@@ -66,12 +66,14 @@ fn commands_are_registered_in_load_order() {
                 title: "The first".into(),
                 key: Some("g 1".into()),
                 plugin: "a".into(),
+                menu: InMenu::Never,
             },
             Command {
                 name: "second".into(),
                 title: "second".into(),
                 key: None,
                 plugin: "b".into(),
+                menu: InMenu::Never,
             },
         ]
     );
@@ -414,7 +416,7 @@ fn the_example_plugin_loads() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
     let host = Host::start(&examples, &[]);
     assert_eq!(host.errors(), &[] as &[String]);
-    assert_eq!(host.commands()[0].name, "copy-name");
+    assert_eq!(host.commands()[0].name, "copy-stem");
     assert_eq!(host.previewer_for(Path::new("/x/library.sqlite")), Some(0));
 }
 
@@ -650,7 +652,7 @@ fn the_example_plugins_load() {
         .iter()
         .map(|command| command.name.as_str())
         .collect();
-    assert_eq!(names, ["copy-name", "new-from-template", "terminal-here"]);
+    assert_eq!(names, ["copy-stem", "new-from-template", "terminal-here"]);
     assert_eq!(host.previewers().len(), 1);
 }
 
@@ -795,4 +797,46 @@ fn plugins_hear_of_events_and_add_to_the_sidebar_and_status_bar() {
     // Without plugins nothing listens.
     assert!(!Host::default().listens("cd"));
     assert!(Host::default().places().is_empty());
+}
+
+#[test]
+fn a_command_says_whether_the_menu_offers_it() {
+    let (host, _dir) = host(&[(
+        "m.lua",
+        r#"
+        dhd.command { name = "anywhere", menu = true, run = function() end }
+        dhd.command { name = "notes", menu = { ".MD", "tar.zst" }, run = function() end }
+        dhd.command { name = "nowhere", run = function() end }
+        dhd.command { name = "off", menu = false, run = function() end }
+        "#,
+    )]);
+    assert_eq!(host.errors(), &[] as &[String]);
+    let menu = |name: &str| {
+        let command = host.commands().iter().find(|c| c.name == name).unwrap();
+        command.menu.clone()
+    };
+    assert_eq!(menu("anywhere"), InMenu::Always);
+    assert_eq!(menu("nowhere"), InMenu::Never);
+    assert_eq!(menu("off"), InMenu::Never);
+    assert_eq!(
+        menu("notes"),
+        InMenu::Endings(vec!["md".into(), "tar.zst".into()])
+    );
+    assert!(menu("anywhere").offers("a folder", true));
+    assert!(menu("notes").offers("Read Me.MD", false));
+    assert!(menu("notes").offers("backup.tar.zst", false));
+    // Not a folder that happens to end so, nor a name that is the ending.
+    assert!(!menu("notes").offers("docs.md", true));
+    assert!(!menu("notes").offers("md", false));
+    assert!(!menu("nowhere").offers("a.md", false));
+
+    for wrong in ["menu = 3", "menu = {}", "menu = 'md'"] {
+        let source = format!("dhd.command {{ name = 'x', {wrong}, run = function() end }}");
+        let (refused, _dir) = super::tests::host(&[("w.lua", source.as_str())]);
+        assert!(
+            refused.errors()[0].contains("menu is true, or a list of endings"),
+            "{wrong}: {:?}",
+            refused.errors()
+        );
+    }
 }

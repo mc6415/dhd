@@ -141,6 +141,9 @@ pub struct General {
     pub programs: Programs,
     /// Whether files can be dragged out of the window and dropped into it.
     pub drag_and_drop: bool,
+    /// Whether files copied and cut go on the desktop's clipboard, and
+    /// files there are pasted: so that it works with other file managers.
+    pub clipboard: bool,
 }
 
 /// The archive kinds `general.archive_format` accepts.
@@ -177,6 +180,7 @@ impl Default for General {
             terminal: String::new(),
             programs: Programs::Ask,
             drag_and_drop: true,
+            clipboard: true,
         }
     }
 }
