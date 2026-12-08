@@ -1,5 +1,7 @@
 # DHD
 
+<img src="dist/dhd.svg" width="96" alt="DHD's icon: a dial of keys round a lit dome" align="right">
+
 A keyboard-first file manager for Wayland, written in Rust with iced. Named after the Stargate
 Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best effort.
 

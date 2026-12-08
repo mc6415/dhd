@@ -522,6 +522,16 @@ kept as they were.
 - **Git**: the user said to init and commit locally. One commit was made (`81db92c`), under the
   personal identity, before this review's changes; those are not committed.
 
+## The icon (2026-12-08)
+
+- **The icon is the dial**: two rings of keys round a lit amber dome, on a dark tile, in
+  dhd-dark's own blue. It is the device the project is named after, drawn abstractly: no glyphs
+  from the series. `dist/dhd.svg`, replacing the first night's flat placeholder. **(Claude)**,
+  asked for an icon without a brief; two alternatives are kept in `docs/icons/` (the dial on a
+  folder, and a D whose bowl is the keys), all three shown at 256 to 16 pixels on dark and
+  light in `docs/icons.png`. `cp docs/icons/folder.svg dist/dhd.svg` switches.
+- Plain gradients only, no filters, so Qt's and GTK's SVG renderers both draw it.
+
 ## Not done, waiting on the user
 
 - **A commit of the review's changes**, and any push: neither was asked for.

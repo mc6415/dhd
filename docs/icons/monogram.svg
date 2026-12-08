@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- DHD's icon, as a letter: a D whose bowl is the keys and whose counter is the dome. -->
+  <defs>
+  <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#232c37"/><stop offset="1" stop-color="#10141a"/>
+  </linearGradient>
+  <linearGradient id="key" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#6cc7e8"/><stop offset="1" stop-color="#3489b0"/>
+  </linearGradient>
+  <linearGradient id="keydim" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#34475a"/><stop offset="1" stop-color="#263545"/>
+  </linearGradient>
+  <radialGradient id="dome" cx="0.38" cy="0.32" r="0.75">
+    <stop offset="0" stop-color="#ffe2a0"/><stop offset="0.35" stop-color="#ffb347"/>
+    <stop offset="0.75" stop-color="#f0762f"/><stop offset="1" stop-color="#c8442a"/>
+  </radialGradient>
+  <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#ff9a3c" stop-opacity="0.55"/>
+    <stop offset="1" stop-color="#ff9a3c" stop-opacity="0"/>
+  </radialGradient>
+</defs><rect x="16" y="16" width="224" height="224" rx="54" fill="url(#tile)"/><rect x="17" y="17" width="222" height="222" rx="53" fill="none" stroke="#fff" stroke-opacity="0.07" stroke-width="2"/><rect x="69" y="46" width="32" height="164" rx="10" fill="url(#key)"/><path d="M116.66 49.37A79 79 0 0 1 149.02 59.89L136.86 80.58A55 55 0 0 0 114.33 73.26Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M161.41 68.89A79 79 0 0 1 181.41 96.42L159.41 106.01A55 55 0 0 0 145.49 86.85Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M186.15 110.99A79 79 0 0 1 186.15 145.01L162.71 139.84A55 55 0 0 0 162.71 116.16Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M181.41 159.58A79 79 0 0 1 161.41 187.11L145.49 169.15A55 55 0 0 0 159.41 149.99Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M149.02 196.11A79 79 0 0 1 116.66 206.63L114.33 182.74A55 55 0 0 0 136.86 175.42Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><circle cx="134" cy="128" r="38.5" fill="url(#glow)"/><circle cx="134" cy="128" r="22" fill="url(#dome)"/><circle cx="134" cy="128" r="20.5" fill="none" stroke="#7a2416" stroke-opacity="0.35" stroke-width="3"/><ellipse cx="127.8" cy="119.6" rx="9.2" ry="5.7" fill="#fff" fill-opacity="0.38" transform="rotate(-28 127.8 119.6)"/></svg>

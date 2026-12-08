@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- DHD's icon, as a folder: the dial lit on a folder's front. -->
+  <defs>
+  <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#232c37"/><stop offset="1" stop-color="#10141a"/>
+  </linearGradient>
+  <linearGradient id="key" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#6cc7e8"/><stop offset="1" stop-color="#3489b0"/>
+  </linearGradient>
+  <linearGradient id="keydim" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#34475a"/><stop offset="1" stop-color="#263545"/>
+  </linearGradient>
+  <radialGradient id="dome" cx="0.38" cy="0.32" r="0.75">
+    <stop offset="0" stop-color="#ffe2a0"/><stop offset="0.35" stop-color="#ffb347"/>
+    <stop offset="0.75" stop-color="#f0762f"/><stop offset="1" stop-color="#c8442a"/>
+  </radialGradient>
+  <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#ff9a3c" stop-opacity="0.55"/>
+    <stop offset="1" stop-color="#ff9a3c" stop-opacity="0"/>
+  </radialGradient>
+
+  <linearGradient id="back" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#5fbfe2"/><stop offset="1" stop-color="#3489b0"/>
+  </linearGradient>
+  <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#2b3644"/><stop offset="1" stop-color="#161c24"/>
+  </linearGradient></defs><path d="M20 60a22 22 0 0 1 22-22h52a16 16 0 0 1 12.500 6l9 11.200a16 16 0 0 0 12.500 6H214a22 22 0 0 1 22 22V198a22 22 0 0 1-22 22H42a22 22 0 0 1-22-22Z" fill="url(#back)"/><rect x="20" y="84" width="216" height="136" rx="22" fill="url(#front)"/><rect x="21.500" y="85.500" width="213" height="133" rx="20.500" fill="none" stroke="#6cc7e8" stroke-opacity="0.35" stroke-width="3"/><path d="M135.37 97.50A55 55 0 0 1 166.02 112.26L154.27 124.54A38 38 0 0 0 133.09 114.34Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M175.21 123.78A55 55 0 0 1 182.78 156.95L165.85 155.42A38 38 0 0 0 160.62 132.50Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M179.50 171.31A55 55 0 0 1 158.29 197.91L148.92 183.72A38 38 0 0 0 163.58 165.34Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M145.01 204.30A55 55 0 0 1 110.99 204.30L116.25 188.14A38 38 0 0 0 139.75 188.14Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M97.71 197.91A55 55 0 0 1 76.50 171.31L92.42 165.34A38 38 0 0 0 107.08 183.72Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M73.22 156.95A55 55 0 0 1 80.79 123.78L95.38 132.50A38 38 0 0 0 90.15 155.42Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><path d="M89.98 112.26A55 55 0 0 1 120.63 97.50L122.91 114.34A38 38 0 0 0 101.73 124.54Z" fill="url(#key)" stroke="url(#key)" stroke-width="6" stroke-linejoin="round"/><circle cx="128" cy="152" r="36.8" fill="url(#glow)"/><circle cx="128" cy="152" r="21" fill="url(#dome)"/><circle cx="128" cy="152" r="19.5" fill="none" stroke="#7a2416" stroke-opacity="0.35" stroke-width="3"/><ellipse cx="122.1" cy="144.0" rx="8.8" ry="5.5" fill="#fff" fill-opacity="0.38" transform="rotate(-28 122.1 144.0)"/></svg>
