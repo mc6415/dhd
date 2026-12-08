@@ -1,0 +1,14 @@
+/* Catppuccin Latte (catppuccin.com, MIT). */
+:root {
+  --background: #eff1f5;
+  --surface: #e6e9ef;
+  --text: #4c4f69;
+  --muted: #8c8fa1;
+  --accent: #1e66f5;
+  --selection: #ccd0da;
+  --marked: #df8e1d;
+  --search: #f2dca8;
+  --border: #ccd0da;
+  --danger: #d20f39;
+  --syntax: "Catppuccin Latte";
+}

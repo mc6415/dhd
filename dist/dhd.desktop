@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=DHD
+GenericName=File Manager
+Comment=Keyboard-first file manager
+Exec=dhd %F
+Icon=dhd
+Terminal=false
+Categories=System;FileManager;
+MimeType=inode/directory;
+Keywords=files;folders;browse;explorer;
+StartupWMClass=dhd
+StartupNotify=true

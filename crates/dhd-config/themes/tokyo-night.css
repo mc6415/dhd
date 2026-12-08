@@ -1,0 +1,14 @@
+/* Tokyo Night (github.com/folke/tokyonight.nvim, Apache-2.0). */
+:root {
+  --background: #1a1b26;
+  --surface: #16161e;
+  --text: #c0caf5;
+  --muted: #565f89;
+  --accent: #7aa2f7;
+  --selection: #283457;
+  --marked: #e0af68;
+  --search: #574a2e;
+  --border: #292e42;
+  --danger: #f7768e;
+  --syntax: "auto";
+}

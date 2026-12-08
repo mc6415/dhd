@@ -1,0 +1,14 @@
+/* Catppuccin Mocha (catppuccin.com, MIT). */
+:root {
+  --background: #1e1e2e;
+  --surface: #181825;
+  --text: #cdd6f4;
+  --muted: #7f849c;
+  --accent: #89b4fa;
+  --selection: #313244;
+  --marked: #f9e2af;
+  --search: #5b5238;
+  --border: #313244;
+  --danger: #f38ba8;
+  --syntax: "Catppuccin Mocha";
+}

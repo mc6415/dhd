@@ -1,0 +1,17 @@
+[package]
+name = "dhd-portal"
+version.workspace = true
+edition.workspace = true
+description = "Open and Save dialogs for other programs, shown by DHD (xdg-desktop-portal backend)"
+
+[dependencies]
+dirs.workspace = true
+tokio = { version = "1", features = ["rt", "macros", "process", "sync", "io-util", "net"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "service"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+# Tests talk to the service over a socket pair of their own, never the
+# session bus.
+zbus = { version = "6", default-features = false, features = ["tokio", "service", "p2p"] }
+tokio = { version = "1", features = ["rt", "macros", "process", "sync", "io-util", "net", "time"] }

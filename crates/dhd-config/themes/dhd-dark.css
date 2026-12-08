@@ -1,0 +1,14 @@
+/* DHD Dark: the built-in look. */
+:root {
+  --background: #14181d;
+  --surface: #1a2027;
+  --text: #d7dde5;
+  --muted: #7d8896;
+  --accent: #4fb3d9;
+  --selection: #24384a;
+  --marked: #e0af68;
+  --search: #5c4a1f;
+  --border: #2a323c;
+  --danger: #e06c75;
+  --syntax: "auto";
+}

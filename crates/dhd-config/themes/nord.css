@@ -1,0 +1,14 @@
+/* Nord (nordtheme.com, MIT). */
+:root {
+  --background: #2e3440;
+  --surface: #292e39;
+  --text: #d8dee9;
+  --muted: #7b88a1;
+  --accent: #88c0d0;
+  --selection: #434c5e;
+  --marked: #ebcb8b;
+  --search: #5e5947;
+  --border: #3b4252;
+  --danger: #bf616a;
+  --syntax: "Nord";
+}

@@ -1,0 +1,14 @@
+/* Everforest Dark (github.com/sainnhe/everforest, MIT). */
+:root {
+  --background: #2d353b;
+  --surface: #272e33;
+  --text: #d3c6aa;
+  --muted: #859289;
+  --accent: #a7c080;
+  --selection: #3d484d;
+  --marked: #dbbc7f;
+  --search: #5c5540;
+  --border: #3d484d;
+  --danger: #e67e80;
+  --syntax: "auto";
+}

@@ -1,0 +1,32 @@
+//! UI-free core of DHD: the file model and file operations.
+//!
+//! Nothing in this crate depends on a UI toolkit, so the file manager window
+//! and the later picker mode can share it.
+
+pub mod apps;
+pub mod archive;
+pub mod bulk;
+pub mod devices;
+pub mod entry;
+pub mod error;
+pub mod frecency;
+pub mod fuzzy;
+pub mod glob;
+pub mod goto;
+pub mod highlight;
+pub mod icontheme;
+pub mod listing;
+pub mod ops;
+pub mod places;
+pub mod preview;
+pub mod remote;
+pub mod search;
+pub mod space;
+pub mod undo;
+pub mod walk;
+
+pub use entry::Entry;
+pub use error::{Error, Result};
+pub use listing::{ListOptions, Name, SortKey, list_dir, list_names};
+pub use ops::{Control, Report};
+pub use places::{Place, default_places};

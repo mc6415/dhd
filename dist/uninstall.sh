@@ -1,0 +1,31 @@
+#!/bin/sh
+# Takes out what dist/install.sh put in, and switches off what portal.sh and
+# default-file-manager.sh switched on. Your config (~/.config/dhd) and what
+# DHD remembers (~/.local/state/dhd) are left; delete them yourself if you
+# want them gone.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+prefix=${PREFIX:-$HOME/.local}
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+config=${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal
+
+# Every desktop that was switched over, not only the current one.
+for file in "$config"/*-portals.conf; do
+    [ -e "$file" ] || continue
+    desktop=$(basename "$file" -portals.conf)
+    "$here/portal.sh" disable "$desktop"
+done
+"$here/default-file-manager.sh" disable
+
+rm -f "$prefix/bin/dhd" "$prefix/bin/dhd-portal" \
+    "$data/applications/dhd.desktop" \
+    "$data/icons/hicolor/scalable/apps/dhd.svg" \
+    "$data/xdg-desktop-portal/portals/dhd.portal" \
+    "$data/dbus-1/services/org.freedesktop.impl.portal.desktop.dhd.service"
+
+if [ -z "${DHD_SKIP_REFRESH:-}" ]; then
+    command -v update-desktop-database >/dev/null 2>&1 &&
+        update-desktop-database "$data/applications" >/dev/null 2>&1 || true
+fi
+echo "DHD is uninstalled. Config and history were kept."

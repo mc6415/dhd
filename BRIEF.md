@@ -1,0 +1,154 @@
+# DHD: File Manager Brief
+
+As of 2026-12-07. Working folder: `~/Projects/dhd`.
+
+## Summary
+
+DHD is a keyboard-first, fully themeable, scriptable file manager for Wayland, written in Rust
+with iced. It replaces Dolphin and Nautilus for daily use on KDE Plasma and niri.
+
+It is a personal tool first, with a public release possible later. A picker mode with an
+xdg-desktop-portal FileChooser backend follows once the file manager is usable, so the same app also
+becomes the system Open/Save dialog.
+
+## Problem
+
+Dolphin, Nautilus, yazi and ranger each fall short in at least one of three ways:
+
+- **Rigid look and layout.** They can't be properly restyled or have their panes rearranged, and toolkit
+  theming is inconsistent between KDE and niri.
+- **Poor extensibility.** Adding custom actions, previewers or automation means patching or awkward
+  service menus.
+- **Weak keyboard flow.** Navigation, selection and jumping to a location take too many steps and too
+  much mousing.
+
+Speed was not named as a pain point. It is a constraint (stay responsive), not a differentiator.
+
+## Goals
+
+1. Every action is reachable from the keyboard, and every binding is remappable, including modal and
+   chorded bindings.
+2. Look and layout are defined in config: colours, fonts, density, which panes exist and where. Changes
+   apply live.
+3. Lua plugins can add actions, commands and previewers without touching the app's source.
+4. Interaction is hybrid: a traditional pane layout by default, with a fuzzy/command overlay on a
+   keypress.
+5. The core has no UI code, so picker mode and the portal backend can be added without a rewrite.
+
+## Non-goals for v1
+
+- X11 support.
+- The portal backend and picker mode (planned for after v1).
+- Packaging, documentation or compatibility work for other people's setups.
+- First-class support for Wayland compositors other than KDE Plasma and niri (best effort only).
+
+## Decisions
+
+| Area | Decision | Notes |
+| --- | --- | --- |
+| Name | DHD | After the Stargate Dial-Home Device; binary `dhd` |
+| Scope | Full file manager | Replaces Dolphin/Nautilus for daily use |
+| Interaction | Hybrid, switchable | Traditional panes plus a fuzzy/command overlay |
+| Default layout | Sidebar + list + preview | Miller columns and dual pane selectable in config |
+| Stack | Rust + iced | Pure-Rust UI with full control over look and feel |
+| Config | TOML with live reload | Keymap, theme, layout |
+| Keymap | Vim-style modal by default | Conventional preset (arrows, Ctrl+C/V, F2) one config line away; all bindings remappable |
+| Plugins | Lua 5.4 (mlua) | Custom actions, commands, previewers |
+| Previews | Hybrid | Built-in images and highlighted text; external tools for video and PDF; Lua previewers for the rest |
+| Remote locations | Reuse system mounts | gvfs or kio-fuse mounts browsed as local folders; no SFTP/SMB code in the core |
+| Platforms | Wayland only | KDE Plasma and niri first-class, others best effort |
+| Audience | Personal, maybe public later | No packaging or docs until it is proven |
+| Open/Save dialog | After v1 | xdg-desktop-portal FileChooser backend plus picker mode |
+
+## v1 features
+
+| Group | Includes |
+| --- | --- |
+| Basics | Browse, copy, move, delete, trash |
+| Fuzzy find and jump | Fuzzy filename search, frecency-ranked directory jumping, command palette |
+| Preview pane | Image and video thumbnails, syntax-highlighted text, PDF, archive listing |
+| Tabs and split panes | Tabs, dual pane, Miller columns |
+| Bulk ops and devices | Bulk rename, archive create/extract, removable drives, SFTP/SMB via system mounts |
+
+Default layout (others selectable in config):
+
+```
+┌────────┬──────────────────┬──────────┐
+│ Places │ ~/Projects       │ Preview  │
+│ Home   │ > src/           │          │
+│ Docs   │   Cargo.toml     │  (file   │
+│ USB    │   README.md      │ contents)│
+└────────┴──────────────────┴──────────┘
+```
+
+## Architecture (proposed)
+
+A Cargo workspace with a UI-free core, so the file manager window and the later picker share everything
+below the UI.
+
+```
+┌──────────────────────── Front ends (iced) ────────────────────────┐
+│  File manager window              Picker mode + portal backend    │
+│  panes, tabs, preview, palette    (later) FileChooser over D-Bus  │
+└───────┬──────────────────────┬──────────────────────┬─────────────┘
+        ▼                      ▼                      ▼
+┌───────────────┐   ┌──────────────────────┐   ┌──────────────────┐
+│ Config (TOML) │   │ Core (no UI code)    │◄──│ Plugin host (Lua)│
+│ keymap, theme,│   │ file model, op queue,│   │ actions, commands│
+│ layout; live  │   │ search + frecency,   │   │ previewers       │
+│ reload        │   │ devices, remotes,    │   │                  │
+│               │   │ trash                │   │                  │
+└───────────────┘   └──────────┬───────────┘   └──────────────────┘
+                               ▼
+┌───────────────────── Operating system services ───────────────────┐
+│ Filesystem, trash, UDisks2 devices, thumbnail cache, remote mounts│
+└───────────────────────────────────────────────────────────────────┘
+```
+
+- **Core:** file model, a queue for copy/move/delete/trash, search and frecency index, devices and
+  remotes. No UI dependency.
+- **Config:** TOML schema for keymap, theme and layout, reloaded on save.
+- **Plugin host:** embedded Lua exposing an API for actions, commands and previewers. Plugins call the
+  core, never the UI toolkit directly.
+- **Front ends:** the iced file manager window now; picker mode and the portal backend later.
+
+## Phasing
+
+Status on 2026-12-08: all five phases are built and covered by automated tests that drive the
+real update loop. Phases 1 to 4 have had a first hands-on check; phase 5 has not been tried
+against the real desktop, and is switched on by scripts in `dist/` that have yet to be run.
+Decisions made while building are in `DECISIONS.md`.
+
+1. **Skeleton (built).** Workspace, iced window, default layout, browse, copy/move/delete/trash,
+   TOML config with keymap and theme. Done when it handles basic browsing with a custom keymap and
+   theme.
+2. **Keyboard flow and layouts (built).** Fuzzy find, frecency jump, command palette, tabs, dual
+   pane and Miller columns, plus an in-folder `/` search. Done when navigation needs no mouse.
+3. **Preview and plugins (built).** Preview pane and the Lua plugin host with custom previewers, actions and
+   commands. Done when a previewer can be added as a plugin.
+4. **Bulk ops and devices (built).** Bulk rename, archives, removable drives, SFTP/SMB. Done when it replaces
+   Dolphin day to day (v1).
+5. **Picker mode and portal backend (built, not yet switched on).** FileChooser portal implementation launching the app in picker
+   mode. Done when Open/Save dialogs in portal-aware apps use it.
+
+Added after the phases, at the user's asking (2026-12-08): a "go to path" prompt, "extract to",
+a borderless window with its own header, icons and rounded highlights, colours that follow the
+desktop (Matugen), and themes as CSS files with a live theme picker.
+
+Added overnight and on the first day of use (2026-12-08), each logged in `DECISIONS.md`: key
+hints, sorting from the keys with an order remembered per folder, bookmarks, "open with" for
+files and for the folder in front, undo for file operations, optional tab restoring, the
+desktop's icon theme as an option, and a wider plugin API (questions, events, status-bar text,
+sidebar places).
+
+## Risks
+
+- **Scope.** All four feature groups are in v1, which is a large build. The phasing keeps it usable
+  from phase 1.
+- **iced maturity.** It has fewer ready-made widgets than GTK or Qt. Large-directory list
+  virtualisation, drag and drop between apps, and accessibility need an early spike.
+- **Plugin API churn.** The Lua API will change while the core settles, so early plugins will break.
+- **Remote mounts depend on system services.** SFTP/SMB only works where gvfs or kio-fuse is installed
+  and running, and errors and progress come through the mount, not from DHD.
+- **External preview tools.** Video and PDF previews need ffmpegthumbnailer and pdftoppm installed;
+  the pane must degrade cleanly when they are missing.

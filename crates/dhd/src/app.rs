@@ -1,0 +1,4262 @@
+//! Application state and the update loop.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use dhd_config::keymap::display_sequence;
+use dhd_config::{
+    Action, Chord, Config, Keymap, KeymapConfig, Lookup, Mode, Pane, PluginCommand, SortScope,
+};
+use dhd_core::archive;
+use dhd_core::bulk::{self, Planned};
+use dhd_core::devices::Volume;
+use dhd_core::frecency::{self, Frecency};
+use dhd_core::fuzzy::Fuzzy;
+use dhd_core::goto;
+use dhd_core::preview;
+use dhd_core::remote::{self, Remote};
+use dhd_core::undo::{Bin, Undo};
+use dhd_core::walk::{self, Walk};
+use dhd_core::{Control, Entry, ListOptions, Name, Place, SortKey, ops, search};
+use dhd_plugin::{Custom, Effect, Host};
+use iced::keyboard::{self, Key, Modifiers};
+use iced::widget::operation::{self, AbsoluteOffset};
+use iced::{Event, Subscription, Task, Theme, event, window};
+
+use crate::Args;
+use crate::browser::{Browser, BrowserId, Focus, History, Listing, Peek, Tab, modified};
+use crate::format::{self, count};
+use crate::keys::chord_from;
+use crate::pick::{self, Pick};
+use crate::picker::{self, Picker, Target};
+use crate::previewer::{self, Previews};
+use crate::style::Style;
+
+pub const INITIAL_WINDOW: (f32, f32) = (1100.0, 700.0);
+pub const PROMPT_ID: &str = "prompt";
+pub const BULK_FIND_ID: &str = "bulk-find";
+pub const BULK_REPLACE_ID: &str = "bulk-replace";
+
+/// How often the config file and the directories on screen are checked for
+/// changes made outside the app.
+const WATCH_INTERVAL: Duration = Duration::from_millis(750);
+/// How often the progress of a running operation is redrawn.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Key {
+        key: Key,
+        modifiers: Modifiers,
+        captured: bool,
+    },
+    Resized(iced::Size),
+    Watch,
+    /// Time to redraw the progress of a running operation.
+    Progress,
+    /// The window's close button was pressed.
+    CloseRequested,
+    Listed(Listing, Result<Vec<Entry>, String>),
+    /// The names in a file list's parent folder, for the Miller column.
+    Peeked {
+        browser: BrowserId,
+        path: PathBuf,
+        names: Vec<Name>,
+    },
+    OpDone(OpDone),
+    Scrolled {
+        browser: BrowserId,
+        y: f32,
+        height: f32,
+    },
+    RowPressed {
+        browser: BrowserId,
+        index: usize,
+    },
+    RowOpened {
+        browser: BrowserId,
+        index: usize,
+    },
+    GoTo(PathBuf),
+    TabPressed(usize),
+    TabClosed(usize),
+    PromptInput(String),
+    PromptSubmit,
+    /// Typing in the bulk rename's "find" and "replace" fields.
+    BulkFind(String),
+    BulkReplace(String),
+    PickerInput(String),
+    PickerSubmit,
+    /// Choose the picker row with this position among the current matches.
+    PickerChoose(usize),
+    PickerClose,
+    /// The tree under this directory has been collected for the file finder.
+    Walked(PathBuf, Arc<Walk>),
+    /// A preview has been worked out.
+    Previewed(previewer::Key, Arc<previewer::Content>),
+    /// Show this in the status bar.
+    Said(Status),
+    /// The drives were listed again.
+    Devices(Result<Vec<Volume>, String>),
+    /// A button that stands for a key.
+    Run(Action),
+    /// A column title was clicked.
+    SortBy(dhd_config::Sort),
+    /// The header's window controls, and the edges that resize.
+    Window(Frame),
+    /// Whether the window fills the screen, asked after each resize.
+    Maximized(bool),
+    /// How much room is left on the filesystem a folder is on.
+    FreeSpace(PathBuf, Option<u64>),
+    /// The kind of file "Open with" was asked for, and the applications
+    /// that can open it.
+    Apps(String, Vec<dhd_core::apps::App>),
+    /// The wait before key hints is over, for the prefix with this number.
+    HintsDue(u64),
+    /// The network locations were listed again.
+    Remotes(Vec<Remote>),
+    /// The eject button beside a network location; holds its folder.
+    RemoteEject(PathBuf),
+    Connected {
+        address: String,
+        result: Result<PathBuf, String>,
+    },
+    Disconnected {
+        name: String,
+        result: Result<(), String>,
+    },
+    /// A drive was chosen in the sidebar; holds its device.
+    VolumePressed(PathBuf),
+    /// The eject button beside a drive.
+    VolumeEject(PathBuf),
+    Mounted {
+        name: String,
+        result: Result<PathBuf, String>,
+    },
+    /// `Ok(true)` when the drive was powered off as well as unmounted.
+    Ejected {
+        name: String,
+        result: Result<bool, String>,
+    },
+    /// A plugin command finished: what it asked for, or why it failed.
+    PluginRan(Result<Vec<Effect>, String>),
+    /// What the plugins that listen asked for on being told something.
+    PluginEvent(Told, Result<Vec<Effect>, String>),
+    /// The mouse is over this row, or has left it.
+    Hovered(Hover),
+    Unhovered(Hover),
+}
+
+#[derive(Debug, Clone)]
+pub struct Yank {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+/// Renaming several entries from a pattern, with the outcome shown as it is
+/// typed.
+#[derive(Debug, Clone)]
+pub struct BulkRename {
+    pub paths: Vec<PathBuf>,
+    pub find: String,
+    pub replace: String,
+    /// The new names, or why the pattern cannot be used.
+    pub plan: Result<Vec<Planned>, String>,
+    /// The keyboard is in the "replace" field rather than "find".
+    pub in_replace: bool,
+}
+
+impl BulkRename {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        Self {
+            plan: bulk::plan(&paths, "", ""),
+            paths,
+            find: String::new(),
+            replace: String::new(),
+            in_replace: false,
+        }
+    }
+
+    fn replan(&mut self) {
+        self.plan = bulk::plan(&self.paths, &self.find, &self.replace);
+    }
+
+    /// How many entries would get a new name, and how many cannot.
+    pub fn counts(&self) -> (usize, usize) {
+        match &self.plan {
+            Ok(plan) => (
+                plan.iter()
+                    .filter(|item| item.changes() && item.problem.is_none())
+                    .count(),
+                plan.iter().filter(|item| item.problem.is_some()).count(),
+            ),
+            Err(_) => (0, 0),
+        }
+    }
+}
+
+/// What the header's window controls ask for.
+#[derive(Debug, Clone, Copy)]
+pub enum Frame {
+    Drag,
+    Resize(window::Direction),
+    ToggleMaximize,
+    Minimize,
+    Close,
+}
+
+/// The kind of desktop, which decides how much of a frame the window gives
+/// itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Desktop {
+    /// Windows are tiled and shaped by the compositor (niri, sway, Hyprland).
+    Tiling,
+    Gnome,
+    #[default]
+    Other,
+}
+
+impl Desktop {
+    /// From `XDG_CURRENT_DESKTOP` and whether niri's socket is there.
+    pub fn detect(current: &str, niri: bool) -> Self {
+        let current = current.to_lowercase();
+        let tiling = ["niri", "sway", "hyprland", "river", "i3"];
+        if niri || current.split(':').any(|name| tiling.contains(&name)) {
+            Desktop::Tiling
+        } else if current.split(':').any(|name| name == "gnome") {
+            Desktop::Gnome
+        } else {
+            Desktop::Other
+        }
+    }
+}
+
+/// What plugins were told of, as far as it decides whether what they then
+/// asked for still applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Told {
+    /// This folder came to the front.
+    Arrived(PathBuf),
+    /// The cursor came to rest on this entry.
+    Hovered(Option<PathBuf>),
+    /// Something that has happened and stays happened.
+    Happened,
+}
+
+/// A row the mouse is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hover {
+    /// An entry of a file list, by position.
+    Row(BrowserId, usize),
+    /// A row of the picker, by position among the matches.
+    Pick(usize),
+}
+
+#[derive(Debug, Clone)]
+pub enum Prompt {
+    BulkRename(BulkRename),
+    Rename {
+        path: PathBuf,
+        input: String,
+    },
+    NewDir {
+        input: String,
+    },
+    NewFile {
+        input: String,
+    },
+    /// A line of text a plugin's command asked for.
+    Plugin {
+        id: u64,
+        title: String,
+        input: String,
+    },
+    /// Naming the file to save, when picking for another program.
+    SaveAs {
+        input: String,
+    },
+    /// The name to save under is taken; asks before choosing it anyway.
+    ConfirmOverwrite {
+        path: PathBuf,
+    },
+    /// Typing the path of a folder to go to, such as `~/Dev/project`.
+    GoTo {
+        input: String,
+    },
+    /// Typing the address of a server, such as `sftp://host/folder`.
+    Connect {
+        input: String,
+    },
+    /// Typing the folder to unpack `archives` into.
+    ExtractTo {
+        archives: Vec<PathBuf>,
+        input: String,
+    },
+    /// Naming the archive to pack `sources` into.
+    Compress {
+        sources: Vec<PathBuf>,
+        input: String,
+    },
+    ConfirmDelete {
+        paths: Vec<PathBuf>,
+    },
+    /// Searching as you type. `origin` is where the cursor was when the
+    /// prompt opened, so Escape can put it back.
+    Search {
+        input: String,
+        origin: usize,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Status {
+    pub text: String,
+    pub is_error: bool,
+}
+
+impl Status {
+    fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: false,
+        }
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: true,
+        }
+    }
+}
+
+/// A file operation to run off the UI thread.
+#[derive(Debug)]
+enum Op {
+    Copy {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+    },
+    Move {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+    },
+    Trash(Vec<PathBuf>),
+    Delete(Vec<PathBuf>),
+    Rename {
+        path: PathBuf,
+        name: String,
+    },
+    BulkRename(Vec<Planned>),
+    NewDir {
+        parent: PathBuf,
+        name: String,
+    },
+    NewFile {
+        parent: PathBuf,
+        name: String,
+    },
+    Extract(Vec<PathBuf>),
+    ExtractTo {
+        archives: Vec<PathBuf>,
+        folder: PathBuf,
+    },
+    Compress {
+        sources: Vec<PathBuf>,
+        archive: PathBuf,
+    },
+    /// Takes back an earlier operation, named by `what`.
+    Undo {
+        what: &'static str,
+        step: Undo,
+    },
+}
+
+/// An operation that is running in the background.
+#[derive(Debug)]
+pub struct Job {
+    id: u64,
+    /// What it is doing, as in "Copying".
+    pub verb: &'static str,
+    /// How many paths it was given.
+    pub total: usize,
+    pub control: Arc<Control>,
+}
+
+/// The result of an [`Op`], reduced to what the UI needs.
+#[derive(Debug, Clone)]
+pub struct OpDone {
+    /// The [`Job`] this ends.
+    job: u64,
+    message: String,
+    is_error: bool,
+    /// Entry to put the cursor on after the refresh.
+    focus: Option<PathBuf>,
+    /// The yank buffer was a cut and every source has been moved.
+    consumed_cut: bool,
+    /// How to take it back, and what to call it: "copy", "rename".
+    undo: Option<(&'static str, Undo)>,
+}
+
+impl OpDone {
+    /// Notes how the operation can be taken back, if it did anything.
+    fn undoable(mut self, what: &'static str, undo: Option<Undo>) -> Self {
+        self.undo = undo
+            .filter(|undo| !undo.is_empty())
+            .map(|undo| (what, undo));
+        self
+    }
+}
+
+impl Op {
+    /// What the operation is doing, for the progress display.
+    fn verb(&self) -> &'static str {
+        match self {
+            Op::Copy { .. } => "Copying",
+            Op::Move { .. } => "Moving",
+            Op::Trash(_) => "Trashing",
+            Op::Delete(_) => "Deleting",
+            Op::Rename { .. } | Op::BulkRename(_) => "Renaming",
+            Op::NewDir { .. } | Op::NewFile { .. } => "Creating",
+            Op::Extract(_) | Op::ExtractTo { .. } => "Extracting",
+            Op::Compress { .. } => "Compressing",
+            Op::Undo { .. } => "Undoing",
+        }
+    }
+
+    /// How many paths it works through.
+    fn total(&self) -> usize {
+        match self {
+            Op::Copy { sources, .. } | Op::Move { sources, .. } => sources.len(),
+            Op::Trash(paths) | Op::Delete(paths) | Op::Extract(paths) => paths.len(),
+            Op::ExtractTo { archives, .. } => archives.len(),
+            Op::BulkRename(plan) => plan
+                .iter()
+                .filter(|item| item.changes() && item.problem.is_none())
+                .count(),
+            Op::Rename { .. } | Op::NewDir { .. } | Op::NewFile { .. } | Op::Compress { .. } => 1,
+            Op::Undo { step, .. } => step.len(),
+        }
+    }
+
+    fn run(self, control: &Control, bin: &dyn Bin) -> OpDone {
+        let batch = |verb: &str, report: ops::Report, is_cut: bool| {
+            let mut message = match (report.done.len(), report.cancelled) {
+                (0, true) => "Stopped before anything was done".to_string(),
+                (0, false) if report.failed.is_empty() => "Nothing to do: already here".to_string(),
+                (done, true) => format!("{verb} {}, then stopped", count(done, "item")),
+                (done, false) => format!("{verb} {}", count(done, "item")),
+            };
+            if let Some((_, error)) = report.failed.first() {
+                message.push_str(&format!(", {} failed: {error}", report.failed.len()));
+            }
+            OpDone {
+                job: 0,
+                message,
+                is_error: !report.is_clean(),
+                focus: report.done.first().filter(|p| p.exists()).cloned(),
+                consumed_cut: is_cut && report.is_clean() && !report.cancelled,
+                undo: None,
+            }
+        };
+        let single = |result: dhd_core::Result<PathBuf>, verb: &str| match result {
+            Ok(path) => OpDone {
+                job: 0,
+                message: format!(
+                    "{verb} {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                is_error: false,
+                focus: Some(path),
+                consumed_cut: false,
+                undo: None,
+            },
+            Err(error) => OpDone {
+                job: 0,
+                message: error.to_string(),
+                is_error: true,
+                focus: None,
+                consumed_cut: false,
+                undo: None,
+            },
+        };
+        // What a single thing made is taken back by binning it.
+        let made = |result: &dhd_core::Result<PathBuf>| {
+            result
+                .as_ref()
+                .ok()
+                .map(|path| Undo::Discard(vec![path.clone()]))
+        };
+
+        match self {
+            Op::Copy { sources, dest } => {
+                let report = ops::copy_into(&sources, &dest, control);
+                let undo = Undo::Discard(report.done.clone());
+                batch("Copied", report, false).undoable("copy", Some(undo))
+            }
+            Op::Move { sources, dest } => {
+                let report = ops::move_into(&sources, &dest, control);
+                let undo = Undo::of_moves(&report);
+                batch("Moved", report, true).undoable("move", undo)
+            }
+            Op::Trash(paths) => {
+                let report = ops::trash(&paths, bin, control);
+                let undo = Undo::Restore(report.done.clone());
+                batch("Trashed", report, false).undoable("trash", Some(undo))
+            }
+            // Gone for good: there is nothing to take back.
+            Op::Delete(paths) => batch("Deleted", ops::delete(&paths, control), false),
+            Op::Rename { path, name } => {
+                let renamed = ops::rename(&path, &name);
+                let undo = renamed
+                    .as_ref()
+                    .ok()
+                    .filter(|now| **now != path)
+                    .map(|now| Undo::MoveBack(vec![(now.clone(), path.clone())]));
+                single(renamed, "Renamed to").undoable("rename", undo)
+            }
+            Op::BulkRename(plan) => {
+                let report = bulk::apply(&plan, control);
+                let undo = Undo::of_moves(&report);
+                batch("Renamed", report, false).undoable("rename", undo)
+            }
+            Op::NewDir { parent, name } => {
+                let created = ops::create_dir(&parent, &name);
+                let undo = made(&created);
+                single(created, "Created").undoable("new folder", undo)
+            }
+            Op::NewFile { parent, name } => {
+                let created = ops::create_file(&parent, &name);
+                let undo = made(&created);
+                single(created, "Created").undoable("new file", undo)
+            }
+            Op::Extract(archives) => {
+                let report = archive::extract_all(&archives, control);
+                let undo = Undo::Discard(report.done.clone());
+                batch("Extracted", report, false).undoable("extraction", Some(undo))
+            }
+            // Not taken back: the folder may have held other things before,
+            // and binning it would take those too.
+            Op::ExtractTo { archives, folder } => {
+                let report = archive::extract_to(&archives, &folder, control);
+                let left_out = report.skipped.len();
+                let mut done = batch("Extracted", report, false);
+                if left_out > 0 {
+                    // Nothing is replaced; say what that meant.
+                    done.message.push_str(&format!(
+                        ", {} already there and left as {}",
+                        count(left_out, "item"),
+                        if left_out == 1 { "it was" } else { "they were" }
+                    ));
+                    done.is_error = true;
+                }
+                done
+            }
+            Op::Compress { sources, archive } => {
+                let created = archive::create(&sources, &archive, control);
+                let undo = made(&created);
+                single(created, "Created").undoable("archive", undo)
+            }
+            Op::Undo { what, step } => {
+                let how = match step {
+                    Undo::Discard(_) => "moved to the trash",
+                    Undo::MoveBack(_) => "put back",
+                    Undo::Restore(_) => "restored from the trash",
+                };
+                let report = step.apply(bin, control);
+                let message = match (report.done.len(), report.failed.first()) {
+                    (0, Some((_, error))) => format!("Could not undo the {what}: {error}"),
+                    (0, None) => format!("Nothing was left of the {what} to undo"),
+                    (done, Some((_, error))) => format!(
+                        "Undid the {what}: {} {how}, {} failed: {error}",
+                        count(done, "item"),
+                        report.failed.len()
+                    ),
+                    (done, None) => format!("Undid the {what}: {} {how}", count(done, "item")),
+                };
+                OpDone {
+                    job: 0,
+                    message,
+                    is_error: !report.is_clean(),
+                    focus: match step {
+                        Undo::Discard(_) => None,
+                        _ => report.done.first().cloned(),
+                    },
+                    consumed_cut: false,
+                    undo: None,
+                }
+            }
+        }
+    }
+}
+
+pub struct App {
+    pub(crate) config: Config,
+    config_path: Option<PathBuf>,
+    config_stamp: Option<SystemTime>,
+    /// `colors.toml` beside the config file, and GTK's stylesheet: where
+    /// colours from outside the config are looked for.
+    /// The folder the config file is in, where theme files live too.
+    config_dir: Option<PathBuf>,
+    gtk_css: Option<PathBuf>,
+    /// A theme picked while running, which stands in for the config's.
+    chosen_theme: Option<String>,
+    /// Where the pick is kept between runs.
+    theme_file: Option<PathBuf>,
+    /// The name of the theme in use: `auto` or a theme's.
+    pub(crate) theme_name: String,
+    /// What was chosen before the theme picker opened, to go back to.
+    theme_before: Option<Option<String>>,
+    /// The files the colours were last read from, and when each changed.
+    palette_stamp: Stamp,
+    keymap: Keymap,
+    pub(crate) style: Style,
+    theme: Theme,
+    /// The Lua plugins: `plugins/` beside the config file.
+    pub(crate) plugins: Host,
+    plugin_dir: Option<PathBuf>,
+    plugin_stamp: Vec<(PathBuf, Option<SystemTime>)>,
+
+    pub(crate) tabs: Vec<Tab>,
+    /// Which tab is on screen.
+    pub(crate) active: usize,
+    last_browser_id: BrowserId,
+    /// Hidden files are shown or hidden everywhere at once.
+    pub(crate) show_hidden: bool,
+    /// How the lists are sorted now: the config's way until changed here.
+    pub(crate) sort: dhd_config::Sort,
+    pub(crate) sort_reverse: bool,
+    /// Operations in progress, oldest first.
+    pub(crate) jobs: Vec<Job>,
+    /// Where trashed things go: the desktop's trash.
+    bin: Arc<dyn Bin>,
+    /// The operations that can be taken back, the newest last.
+    undo_stack: Vec<(&'static str, Undo)>,
+    last_job_id: u64,
+
+    /// Shared by every tab and pane, so files can be carried between them.
+    pub(crate) yanked: Option<Yank>,
+    /// The last confirmed search; its matches stay highlighted until
+    /// cancelled.
+    pub(crate) search: Option<String>,
+    pub(crate) pending: Vec<Chord>,
+    /// Counts the prefixes begun, to tell a wait that is over from one for
+    /// keys since abandoned.
+    hint_round: u64,
+    /// The wait is over: what can follow the pending keys may be shown.
+    hints_due: bool,
+    pub(crate) prompt: Option<Prompt>,
+    pub(crate) picker: Option<Picker>,
+    pub(crate) previews: Previews,
+    fuzzy: Fuzzy,
+    fuzzy_paths: Fuzzy,
+    pub(crate) frecency: Frecency,
+    /// Where the frecency store is kept; `None` keeps it in memory only.
+    frecency_file: Option<PathBuf>,
+    /// The folders sorted their own way, and how.
+    folder_sorts: std::collections::HashMap<PathBuf, (dhd_config::Sort, bool)>,
+    sorts_file: Option<PathBuf>,
+    /// Where the tabs open at the end of a run are kept for the next.
+    session_file: Option<PathBuf>,
+    pub(crate) status: Status,
+    pub(crate) places: Vec<Place>,
+    /// Folders bookmarked while running, listed under the places.
+    pub(crate) bookmarks: Vec<Place>,
+    /// The row the mouse is over, if it was the last thing to move.
+    pub(crate) hover: Option<Hover>,
+    /// What plugins have put in the status bar, by the names they gave.
+    pub(crate) segments: std::collections::BTreeMap<String, String>,
+    /// The folder plugins were last told is in front.
+    event_cwd: Option<PathBuf>,
+    /// The entry plugins were last told the cursor is on.
+    event_hovered: Option<Option<PathBuf>>,
+    /// They have not answered that yet.
+    hover_being_told: bool,
+    /// Where the desktop lists its applications.
+    apps: dhd_core::apps::Sources,
+    /// Where the desktop keeps its icon themes.
+    icon_sources: dhd_core::icontheme::Sources,
+    /// The desktop's icons, when the config asks for them over DHD's own.
+    pub(crate) desktop_icons: Option<crate::icons::Desktop>,
+    /// The files "Open with" is choosing an application for.
+    open_with: Vec<PathBuf>,
+    /// The kind of file they are, as a MIME type.
+    open_with_kind: String,
+    /// The applications chosen before for each kind of file, by the names
+    /// of their `.desktop` files, the last used first.
+    recent_apps: std::collections::HashMap<String, Vec<String>>,
+    recent_apps_file: Option<PathBuf>,
+    /// Room left on the filesystem of each folder on screen, in bytes.
+    pub(crate) free_space: std::collections::HashMap<PathBuf, u64>,
+    bookmarks_file: Option<PathBuf>,
+    /// Drives that can be opened, removable ones first.
+    pub(crate) devices: Vec<Volume>,
+    device_stamp: u64,
+    /// Network locations that are mounted.
+    pub(crate) remotes: Vec<Remote>,
+    /// A listing of them is under way.
+    remote_scan_running: bool,
+    watch_ticks: u32,
+    /// Set when choosing files for another program instead of managing them.
+    pub(crate) pick: Option<Pick>,
+    pub(crate) desktop: Desktop,
+    /// The window is see-through where nothing is drawn, so it can be round.
+    rounded: bool,
+    pub(crate) maximized: bool,
+
+    pub(crate) window_width: f32,
+    window_height: f32,
+}
+
+impl App {
+    pub fn new(args: Args) -> (Self, Task<Message>) {
+        let (config, mut status) = match &args.config_path {
+            Some(path) => match Config::load(path) {
+                Ok(config) => (config, Status::default()),
+                Err(error) => (Config::default(), Status::error(error.to_string())),
+            },
+            None => (Config::default(), Status::default()),
+        };
+        let plugin_dir = args
+            .config_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|dir| dir.join("plugins"));
+        let plugins = load_plugins(plugin_dir.as_deref());
+        let (keymap, warnings) = build_keymap(&config.keymap, &plugins);
+        if let (false, Some(warning)) = (status.is_error, warnings.first()) {
+            status = Status::error(warning.clone());
+        }
+        let config_dir = args
+            .config_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        crate::icons::look_in(config_dir.as_ref().map(|dir| dir.join("icons")));
+        // A theme picked in an earlier run is worn again, unless the config
+        // file has since named one.
+        let theme_file = args.state_dir.as_ref().map(|dir| dir.join("theme"));
+        let chosen_theme = theme_file
+            .as_deref()
+            .filter(|_| !config.theme.written.iter().any(|key| key == "name"))
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        let (style, palette_stamp, complaint, theme_name) = styled(
+            &config.theme,
+            chosen_theme.as_deref(),
+            config_dir.as_deref(),
+            args.gtk_css.as_deref(),
+        );
+        if let (false, Some(complaint)) = (status.is_error, complaint) {
+            status = Status::error(complaint);
+        }
+        if let (false, Some(error)) = (status.is_error, plugins.errors().first()) {
+            status = Status::error(error.clone());
+        }
+        let (desktop_icons, complaint) =
+            desktop_icons(&config.theme.icons, &args.icons, &args.apps);
+        if let (false, Some(complaint)) = (status.is_error, complaint) {
+            status = Status::error(complaint);
+        }
+        let frecency_file = args.state_dir.as_ref().map(|dir| dir.join("frecency.tsv"));
+        let bookmarks_file = args.state_dir.as_ref().map(|dir| dir.join("bookmarks"));
+        let sorts_file = args.state_dir.as_ref().map(|dir| dir.join("sorts"));
+        let recent_apps_file = args.state_dir.as_ref().map(|dir| dir.join("open-with"));
+        let places = places_for(&config.sidebar, &plugins);
+
+        // One tab for each directory named on the command line.
+        let mut last_browser_id = 0;
+        let mut fresh_id = || {
+            last_browser_id += 1;
+            last_browser_id
+        };
+        let session_file = args.state_dir.as_ref().map(|dir| dir.join("session"));
+        // Or, with no folder named and the config asking for it, the tabs
+        // the last run closed with.
+        let session = session_file
+            .as_deref()
+            .filter(|_| args.restore && config.general.restore_tabs)
+            .map(read_session)
+            .filter(|session| !session.tabs.is_empty());
+        let (tabs, active): (Vec<Tab>, usize) = match session {
+            Some(session) => {
+                let tabs = session
+                    .tabs
+                    .into_iter()
+                    .map(|(focus, folders)| {
+                        let mut folders = folders.into_iter();
+                        let first = folders.next().expect("a kept tab has a folder");
+                        let mut tab = Tab::new(Browser::new(fresh_id(), first));
+                        tab.panes
+                            .extend(folders.map(|folder| Browser::new(fresh_id(), folder)));
+                        tab.focus = focus.min(tab.panes.len() - 1);
+                        tab
+                    })
+                    .collect();
+                (tabs, session.active)
+            }
+            None => {
+                let tabs = args
+                    .start_dirs
+                    .iter()
+                    .map(|dir| {
+                        let mut tab = Tab::new(Browser::new(fresh_id(), dir.clone()));
+                        if config.layout.mode == Mode::Dual {
+                            let mut second = Browser::new(fresh_id(), dir.clone());
+                            // Starting in the same folder twice is one
+                            // visit, not two.
+                            second.listed_once = true;
+                            tab.panes.push(second);
+                        }
+                        tab
+                    })
+                    .collect();
+                (tabs, 0)
+            }
+        };
+
+        let mut app = Self {
+            theme: style.iced_theme(),
+            style,
+            keymap,
+            plugin_stamp: plugin_dir
+                .as_deref()
+                .map(dhd_plugin::stamp)
+                .unwrap_or_default(),
+            plugins,
+            plugin_dir,
+            show_hidden: config.general.show_hidden,
+            sort: config.general.sort,
+            sort_reverse: config.general.sort_reverse,
+            config_stamp: args.config_path.as_deref().and_then(modified),
+            config_dir,
+            gtk_css: args.gtk_css.clone(),
+            chosen_theme,
+            theme_file,
+            theme_name,
+            theme_before: None,
+            palette_stamp,
+            config_path: args.config_path,
+            config,
+
+            tabs,
+            active,
+            last_browser_id,
+            jobs: Vec::new(),
+            bin: the_bin(args.state_dir.as_deref()),
+            undo_stack: Vec::new(),
+            last_job_id: 0,
+
+            yanked: None,
+            search: None,
+            pending: Vec::new(),
+            hint_round: 0,
+            hints_due: false,
+            prompt: None,
+            picker: None,
+            previews: Previews::default(),
+            fuzzy: Fuzzy::new(),
+            fuzzy_paths: Fuzzy::for_paths(),
+            frecency: frecency_file
+                .as_deref()
+                .map(Frecency::load)
+                .unwrap_or_default(),
+            frecency_file,
+            folder_sorts: sorts_file.as_deref().map(read_sorts).unwrap_or_default(),
+            sorts_file,
+            session_file,
+            status,
+            places,
+            bookmarks: bookmarks_file
+                .as_deref()
+                .map(read_bookmarks)
+                .unwrap_or_default(),
+            bookmarks_file,
+            hover: None,
+            segments: std::collections::BTreeMap::new(),
+            event_cwd: None,
+            event_hovered: None,
+            hover_being_told: false,
+            free_space: std::collections::HashMap::new(),
+            apps: args.apps.clone(),
+            icon_sources: args.icons.clone(),
+            desktop_icons,
+            open_with: Vec::new(),
+            open_with_kind: String::new(),
+            recent_apps: recent_apps_file
+                .as_deref()
+                .map(read_recent_apps)
+                .unwrap_or_default(),
+            recent_apps_file,
+            devices: Vec::new(),
+            // The first watch tick lists the drives.
+            device_stamp: 0,
+            remotes: Vec::new(),
+            remote_scan_running: false,
+            watch_ticks: 0,
+            pick: args.pick.clone(),
+            desktop: args.desktop,
+            rounded: args.rounded,
+            maximized: false,
+
+            window_width: INITIAL_WINDOW.0,
+            window_height: INITIAL_WINDOW.1,
+        };
+        let mut tasks = vec![app.refresh_all()];
+        // A file named on the command line: its folder is listed with the
+        // cursor on it, and hidden files shown if it is one.
+        for (tab, file) in args.reveal.iter().enumerate() {
+            let (Some(file), Some(tab)) = (file, app.tabs.get(tab)) else {
+                continue;
+            };
+            let (id, cwd) = (tab.panes[0].id, tab.panes[0].cwd.clone());
+            if file
+                .file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+            {
+                app.show_hidden = true;
+            }
+            tasks.push(app.list_in(id, cwd, Focus::Path(file.clone()), History::Unchanged));
+        }
+        (app, Task::batch(tasks))
+    }
+
+    pub fn title(&self) -> String {
+        let cwd = self.browser().cwd.display();
+        match &self.pick {
+            Some(pick) => format!("{} — {cwd} — DHD", pick.title()),
+            None => format!("{cwd} — DHD"),
+        }
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.theme.clone()
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = vec![
+            event::listen_with(on_event),
+            window::close_requests().map(|_| Message::CloseRequested),
+            iced::time::every(WATCH_INTERVAL).map(|_| Message::Watch),
+        ];
+        if !self.jobs.is_empty() {
+            subscriptions.push(iced::time::every(PROGRESS_INTERVAL).map(|_| Message::Progress));
+        }
+        Subscription::batch(subscriptions)
+    }
+
+    // --- Tabs and panes ---------------------------------------------------
+
+    /// The tab on screen.
+    pub(crate) fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    /// The file list that has the keyboard.
+    pub(crate) fn browser(&self) -> &Browser {
+        self.tab().browser()
+    }
+
+    pub(crate) fn browser_mut(&mut self) -> &mut Browser {
+        self.tabs[self.active].browser_mut()
+    }
+
+    /// Any file list, on screen or in a background tab.
+    fn browser_by_id(&mut self, id: BrowserId) -> Option<&mut Browser> {
+        self.tabs
+            .iter_mut()
+            .flat_map(|tab| tab.panes.iter_mut())
+            .find(|browser| browser.id == id)
+    }
+
+    fn fresh_id(&mut self) -> BrowserId {
+        self.last_browser_id += 1;
+        self.last_browser_id
+    }
+
+    /// Gives a tab a second pane showing the same folder.
+    fn split(&mut self, tab: usize) {
+        let id = self.fresh_id();
+        let tab = &mut self.tabs[tab];
+        let twin = tab.browser().duplicate(id);
+        tab.panes.push(twin);
+    }
+
+    /// Reduces a tab to the pane that has the keyboard.
+    fn unsplit(&mut self, tab: usize) {
+        let tab = &mut self.tabs[tab];
+        let keep = tab.panes.swap_remove(tab.focus);
+        tab.panes = vec![keep];
+        tab.focus = 0;
+    }
+
+    fn new_tab(&mut self) -> Task<Message> {
+        let id = self.fresh_id();
+        let tab = Tab::new(self.browser().duplicate(id));
+        self.active += 1;
+        self.tabs.insert(self.active, tab);
+        if self.config.layout.mode == Mode::Dual {
+            self.split(self.active);
+        }
+        self.layout_changed()
+    }
+
+    fn close_tab(&mut self, index: usize) -> Task<Message> {
+        if index >= self.tabs.len() {
+            return Task::none();
+        }
+        // Closing the last tab closes the window, as in a browser.
+        if self.tabs.len() == 1 {
+            return self.quit();
+        }
+        self.tabs.remove(index);
+        if index < self.active || self.active == self.tabs.len() {
+            self.active -= 1;
+        }
+        self.layout_changed()
+    }
+
+    fn step_tab(&mut self, delta: isize) -> Task<Message> {
+        let total = self.tabs.len() as isize;
+        self.active = (self.active as isize + delta).rem_euclid(total) as usize;
+        self.layout_changed()
+    }
+
+    /// Call after the set of lists on screen changes. Measured heights are
+    /// dropped, because the lists may have a different amount of room, and
+    /// each list on screen is scrolled back to where it was: the toolkit
+    /// keeps scroll positions by place in the window, not by list.
+    fn layout_changed(&mut self) -> Task<Message> {
+        self.pending.clear();
+        for browser in self.tabs.iter_mut().flat_map(|tab| tab.panes.iter_mut()) {
+            browser.viewport_height = None;
+        }
+        Task::batch(self.tab().panes.iter().map(|browser| {
+            operation::scroll_to(
+                browser.scroll_id(),
+                AbsoluteOffset {
+                    x: 0.0,
+                    y: browser.scroll_y,
+                },
+            )
+        }))
+    }
+
+    // --- Update -----------------------------------------------------------
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        // Whatever happened, the entry under the cursor may be a different
+        // one now, and so may the folder in front.
+        Task::batch([task, self.sync_preview(), self.announce()])
+    }
+
+    /// Tells the plugins that listen for it that the folder in front has
+    /// changed: by going somewhere, or by turning to another tab or pane.
+    fn announce(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        let cwd = self.browser().cwd.clone();
+        if self.plugins.listens("cd") && self.event_cwd.as_ref() != Some(&cwd) {
+            self.event_cwd = Some(cwd.clone());
+            tasks.push(self.tell("cd", Told::Arrived(cwd), Vec::new()));
+        }
+        // The cursor moving on is told one at a time: held down, a key
+        // passes many entries, and only where it stops is worth the trip.
+        let hovered = self.browser().current().map(|entry| entry.path.clone());
+        if self.plugins.listens("hover")
+            && !self.hover_being_told
+            && self.event_hovered.as_ref() != Some(&hovered)
+        {
+            self.event_hovered = Some(hovered.clone());
+            self.hover_being_told = true;
+            tasks.push(self.tell("hover", Told::Hovered(hovered), Vec::new()));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Tells the plugins that listen for an event that it has happened, in
+    /// the background. What they ask for arrives as
+    /// [`Message::PluginEvent`].
+    fn tell(
+        &self,
+        event: &'static str,
+        told: Told,
+        detail: Vec<(&'static str, dhd_plugin::Detail)>,
+    ) -> Task<Message> {
+        if !self.plugins.listens(event) {
+            return Task::none();
+        }
+        let context = dhd_plugin::Context {
+            detail,
+            ..self.plugin_context()
+        };
+        let plugins = self.plugins.clone();
+        Task::perform(
+            async move {
+                let heard = tokio::task::spawn_blocking(move || plugins.emit(event, context))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()));
+                (told, heard)
+            },
+            |(told, heard)| Message::PluginEvent(told, heard),
+        )
+    }
+
+    /// Keeps the preview pane on the entry under the cursor, starting a load
+    /// when its preview is not to hand.
+    fn sync_preview(&mut self) -> Task<Message> {
+        if !self.config.layout.panes.contains(&Pane::Preview) {
+            return Task::none();
+        }
+        let current = self.tabs[self.active].browser().current();
+        let Some(key) = self.previews.want(current) else {
+            return Task::none();
+        };
+
+        let options = self.list_options(&key.path);
+        let syntax_theme = self.style.syntax.clone();
+        let plugins = self.plugins.clone();
+        Task::perform(
+            async move {
+                let path = key.path.clone();
+                let content = tokio::task::spawn_blocking(move || {
+                    let limits = preview::Limits::default();
+                    // A plugin's previewer goes first; it can decline.
+                    let custom = plugins
+                        .previewer_for(&path)
+                        .filter(|_| !path.is_dir())
+                        .and_then(|previewer| plugins.preview(previewer, &path).transpose());
+                    match custom {
+                        Some(Ok(Custom::Text { text, syntax })) => {
+                            // Coloured as the kind of file the plugin names.
+                            let name = syntax.map(|s| format!("preview.{s}")).unwrap_or_default();
+                            let text = preview::text(&text, &limits);
+                            previewer::Content::new(text, &name, &syntax_theme)
+                        }
+                        Some(Ok(Custom::Picture(picture))) => {
+                            let loaded = preview::load(&picture, &options, &limits);
+                            previewer::Content::new(loaded, "", &syntax_theme)
+                        }
+                        Some(Ok(Custom::Message(message))) | Some(Err(message)) => {
+                            previewer::Content::Nothing(message)
+                        }
+                        None => {
+                            let loaded = preview::load(&path, &options, &limits);
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            previewer::Content::new(loaded, &name, &syntax_theme)
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|error| previewer::Content::Nothing(error.to_string()));
+                (key, Arc::new(content))
+            },
+            |(key, content)| Message::Previewed(key, content),
+        )
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Key {
+                key,
+                modifiers,
+                captured,
+            } => {
+                // The keyboard has taken over from the mouse.
+                self.hover = None;
+                self.on_key(&key, modifiers, captured)
+            }
+            Message::Hovered(hover) => {
+                self.hover = Some(hover);
+                Task::none()
+            }
+            Message::Unhovered(hover) => {
+                if self.hover == Some(hover) {
+                    self.hover = None;
+                }
+                Task::none()
+            }
+            Message::PluginEvent(told, heard) => {
+                // Somewhere else is in front by now, or the cursor has moved
+                // on: what was asked for there no longer applies.
+                let stale = match told {
+                    Told::Arrived(cwd) => cwd != self.browser().cwd,
+                    Told::Hovered(hovered) => {
+                        self.hover_being_told = false;
+                        hovered != self.browser().current().map(|entry| entry.path.clone())
+                    }
+                    Told::Happened => false,
+                };
+                if stale {
+                    return Task::none();
+                }
+                match heard {
+                    Ok(effects) => self.apply(effects),
+                    Err(message) => {
+                        self.status = Status::error(message);
+                        Task::none()
+                    }
+                }
+            }
+            Message::Resized(size) => {
+                self.window_width = size.width;
+                self.window_height = size.height;
+                for browser in self.tabs.iter_mut().flat_map(|tab| tab.panes.iter_mut()) {
+                    browser.viewport_height = None;
+                }
+                // A window that fills the screen has square corners.
+                with_window(window::is_maximized).map(Message::Maximized)
+            }
+            Message::Maximized(maximized) => {
+                self.maximized = maximized;
+                Task::none()
+            }
+            Message::SortBy(sort) => self.sort_by(sort),
+            Message::FreeSpace(folder, free) => {
+                // Only the folders on screen are worth remembering.
+                let shown: Vec<PathBuf> = self
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| tab.panes.iter().map(|browser| browser.cwd.clone()))
+                    .collect();
+                self.free_space.retain(|known, _| shown.contains(known));
+                match free {
+                    Some(free) => self.free_space.insert(folder, free),
+                    None => self.free_space.remove(&folder),
+                };
+                Task::none()
+            }
+            Message::Apps(kind, mut apps) => {
+                let Some(picker) = &mut self.picker else {
+                    return Task::none();
+                };
+                if picker.kind != picker::Kind::Apps || !picker.loading {
+                    return Task::none();
+                }
+                // The ones chosen before for this kind of file lead, the
+                // last used first: asking again most likely means the same.
+                let recent = self.recent_apps.get(&kind).cloned().unwrap_or_default();
+                let used = |app: &dhd_core::apps::App| recent.iter().position(|id| *id == app.id);
+                apps.sort_by_key(|app| used(app).unwrap_or(usize::MAX));
+                let items = apps
+                    .into_iter()
+                    .map(|app| picker::Item {
+                        detail: match (used(&app), app.is_default, app.handles) {
+                            (Some(0), _, _) => "last used".to_string(),
+                            (Some(_), _, _) => "used before".to_string(),
+                            (None, true, _) => "default".to_string(),
+                            (None, false, true) => String::new(),
+                            (None, false, false) => "other application".to_string(),
+                        },
+                        target: Target::App {
+                            exec: app.exec,
+                            name: app.name.clone(),
+                            id: app.id,
+                        },
+                        label: app.name,
+                    })
+                    .collect();
+                self.open_with_kind = kind;
+                picker.set_items(items, false, &mut self.fuzzy);
+                Task::none()
+            }
+            Message::HintsDue(round) => {
+                if round == self.hint_round {
+                    self.hints_due = true;
+                }
+                Task::none()
+            }
+            Message::Window(frame) => match frame {
+                Frame::Drag => with_window(window::drag),
+                Frame::Resize(direction) => {
+                    with_window(move |id| window::drag_resize(id, direction))
+                }
+                Frame::ToggleMaximize => with_window(window::toggle_maximize),
+                Frame::Minimize => with_window(|id| window::minimize(id, true)),
+                Frame::Close => self.quit(),
+            },
+            Message::Watch => self.watch(),
+            // Nothing changes; the update makes the window redraw.
+            Message::Progress => Task::none(),
+            Message::CloseRequested => self.quit(),
+            Message::Listed(listing, result) => self.on_listed(listing, result),
+            Message::Peeked {
+                browser,
+                path,
+                names,
+            } => {
+                if let Some(browser) = self.browser_by_id(browser)
+                    && browser.cwd.parent() == Some(path.as_path())
+                {
+                    browser.parent = Some(Peek { path, names });
+                }
+                Task::none()
+            }
+            Message::OpDone(done) => {
+                self.jobs.retain(|job| job.id != done.job);
+                if done.consumed_cut {
+                    self.yanked = None;
+                }
+                if let Some(undo) = done.undo {
+                    self.undo_stack.push(undo);
+                    if self.undo_stack.len() > UNDO_DEPTH {
+                        self.undo_stack.remove(0);
+                    }
+                }
+                let told = self.tell(
+                    "done",
+                    Told::Happened,
+                    vec![
+                        ("message", dhd_plugin::Detail::Text(done.message.clone())),
+                        ("failed", dhd_plugin::Detail::Flag(done.is_error)),
+                    ],
+                );
+                self.status = Status {
+                    text: done.message,
+                    is_error: done.is_error,
+                };
+                // Bring every list on screen up to date, with the cursor on
+                // the result where it is listed.
+                let panes: Vec<(BrowserId, PathBuf)> = self
+                    .tab()
+                    .panes
+                    .iter()
+                    .map(|browser| (browser.id, browser.cwd.clone()))
+                    .collect();
+                let mut tasks: Vec<Task<Message>> = panes
+                    .into_iter()
+                    .map(|(id, cwd)| {
+                        match done
+                            .focus
+                            .as_ref()
+                            .filter(|path| path.parent() == Some(&cwd))
+                        {
+                            Some(path) => {
+                                self.list_in(id, cwd, Focus::Path(path.clone()), History::Unchanged)
+                            }
+                            None => self.refresh_in(id),
+                        }
+                    })
+                    .collect();
+                tasks.push(told);
+                Task::batch(tasks)
+            }
+            Message::Scrolled { browser, y, height } => {
+                // The rows have moved under the mouse.
+                self.hover = None;
+                if let Some(browser) = self.browser_by_id(browser) {
+                    browser.scroll_y = y;
+                    browser.viewport_height = Some(height);
+                }
+                Task::none()
+            }
+            Message::RowPressed { browser, index } => {
+                self.press_row(browser, index);
+                Task::none()
+            }
+            Message::RowOpened { browser, index } => {
+                if self.press_row(browser, index) {
+                    self.run(Action::Open)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::GoTo(path) => {
+                if self.prompt.is_some() {
+                    return Task::none();
+                }
+                self.list(path, Focus::Top, History::Push)
+            }
+            Message::TabPressed(index) => {
+                if self.prompt.is_some() || index >= self.tabs.len() {
+                    return Task::none();
+                }
+                self.active = index;
+                self.layout_changed()
+            }
+            Message::TabClosed(index) => {
+                if self.prompt.is_some() {
+                    return Task::none();
+                }
+                self.close_tab(index)
+            }
+            Message::PromptInput(text) => match &mut self.prompt {
+                Some(
+                    Prompt::Rename { input, .. }
+                    | Prompt::NewDir { input }
+                    | Prompt::NewFile { input }
+                    | Prompt::Plugin { input, .. }
+                    | Prompt::Compress { input, .. }
+                    | Prompt::Connect { input }
+                    | Prompt::GoTo { input }
+                    | Prompt::ExtractTo { input, .. }
+                    | Prompt::SaveAs { input },
+                ) => {
+                    *input = text;
+                    // A complaint about what was typed before has been read.
+                    self.status = Status::default();
+                    Task::none()
+                }
+                Some(Prompt::Search { input, origin }) => {
+                    *input = text;
+                    // Jump to the first match at or after where the search
+                    // began; with no match, wait there.
+                    let origin = *origin;
+                    let query = input.clone();
+                    let target = self
+                        .browser()
+                        .find_match(&query, origin, true, true)
+                        .unwrap_or(origin);
+                    self.set_cursor(target)
+                }
+                Some(
+                    Prompt::ConfirmDelete { .. }
+                    | Prompt::ConfirmOverwrite { .. }
+                    | Prompt::BulkRename(_),
+                )
+                | None => Task::none(),
+            },
+            Message::PromptSubmit => self.submit_prompt(),
+            Message::BulkFind(text) => {
+                if let Some(Prompt::BulkRename(bulk)) = &mut self.prompt {
+                    bulk.find = text;
+                    bulk.in_replace = false;
+                    bulk.replan();
+                }
+                Task::none()
+            }
+            Message::BulkReplace(text) => {
+                if let Some(Prompt::BulkRename(bulk)) = &mut self.prompt {
+                    bulk.replace = text;
+                    bulk.in_replace = true;
+                    bulk.replan();
+                }
+                Task::none()
+            }
+            Message::PickerInput(text) => {
+                if let Some(mut picker) = self.picker.take() {
+                    picker.set_input(text, self.matcher(picker.kind));
+                    self.picker = Some(picker);
+                }
+                self.try_on_theme();
+                Task::none()
+            }
+            Message::PickerSubmit => match &self.picker {
+                Some(picker) => self.choose_from_picker(picker.selected),
+                None => Task::none(),
+            },
+            Message::PickerChoose(position) => self.choose_from_picker(position),
+            Message::PickerClose => {
+                self.close_picker();
+                Task::none()
+            }
+            Message::Walked(root, walked) => {
+                self.on_walked(root, &walked);
+                Task::none()
+            }
+            Message::Previewed(key, content) => {
+                self.previews.loaded(key, content);
+                Task::none()
+            }
+            Message::Said(status) => {
+                self.status = status;
+                Task::none()
+            }
+            Message::Devices(Ok(devices)) => {
+                self.devices = devices;
+                Task::none()
+            }
+            Message::Devices(Err(error)) => {
+                self.devices.clear();
+                self.status = Status::error(format!("Could not list the drives: {error}"));
+                Task::none()
+            }
+            Message::Run(action) => {
+                let naming = matches!(
+                    self.prompt,
+                    Some(Prompt::SaveAs { .. } | Prompt::ConfirmOverwrite { .. })
+                );
+                match action {
+                    // The buttons under the name being typed finish it.
+                    Action::Choose if naming => self.submit_prompt(),
+                    Action::Quit if naming => {
+                        self.prompt = None;
+                        self.quit()
+                    }
+                    _ if self.prompt.is_some() || self.picker.is_some() => Task::none(),
+                    _ => self.run(action),
+                }
+            }
+            Message::Remotes(remotes) => {
+                self.remotes = remotes;
+                self.remote_scan_running = false;
+                Task::none()
+            }
+            Message::RemoteEject(path) => {
+                if self.prompt.is_some() {
+                    return Task::none();
+                }
+                self.disconnect_remote(&path)
+            }
+            Message::Connected { address, result } => match result {
+                Ok(path) => {
+                    let said = Message::Said(Status::info(format!("Connected to {address}")));
+                    Task::batch([
+                        self.list(path, Focus::Top, History::Push)
+                            .chain(Task::done(said)),
+                        self.load_remotes(),
+                    ])
+                }
+                Err(error) => {
+                    self.status = Status::error(error);
+                    Task::none()
+                }
+            },
+            Message::Disconnected { name, result } => {
+                self.status = match result {
+                    Ok(()) => Status::info(format!("Disconnected from {name}")),
+                    Err(error) => Status::error(error),
+                };
+                self.load_remotes()
+            }
+            Message::VolumePressed(device) => {
+                if self.prompt.is_some() {
+                    return Task::none();
+                }
+                self.open_volume(&device)
+            }
+            Message::VolumeEject(device) => {
+                if self.prompt.is_some() {
+                    return Task::none();
+                }
+                self.eject_volume(&device)
+            }
+            Message::Mounted { name, result } => match result {
+                Ok(path) => {
+                    let said = Message::Said(Status::info(format!("Mounted {name}")));
+                    Task::batch([
+                        self.list(path, Focus::Top, History::Push)
+                            .chain(Task::done(said)),
+                        self.load_devices(),
+                    ])
+                }
+                Err(error) => {
+                    self.status = Status::error(error);
+                    Task::none()
+                }
+            },
+            Message::Ejected { name, result } => {
+                self.status = match result {
+                    Ok(true) => Status::info(format!("{name} can be unplugged")),
+                    Ok(false) => Status::info(format!("Unmounted {name}")),
+                    Err(error) => Status::error(error),
+                };
+                self.load_devices()
+            }
+            Message::PluginRan(Ok(effects)) => self.apply(effects),
+            Message::PluginRan(Err(message)) => {
+                self.status = Status::error(message);
+                Task::none()
+            }
+        }
+    }
+
+    // --- Drives -----------------------------------------------------------
+
+    /// Tests set the drives themselves, with [`Message::Devices`].
+    #[cfg(test)]
+    fn load_devices(&self) -> Task<Message> {
+        Task::none()
+    }
+
+    #[cfg(not(test))]
+    fn load_devices(&self) -> Task<Message> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(system::volumes)
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            Message::Devices,
+        )
+    }
+
+    /// Goes to a drive, mounting it first when it is not.
+    fn open_volume(&mut self, device: &Path) -> Task<Message> {
+        let Some(volume) = self.devices.iter().find(|volume| volume.device == device) else {
+            return Task::none();
+        };
+        if let Some(mount_point) = volume.mount_point.clone() {
+            return self.list(mount_point, Focus::Top, History::Push);
+        }
+        let (name, device) = (volume.name.clone(), volume.device.clone());
+        self.status = Status::info(format!("Mounting {name}…"));
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || system::mount(&device))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            move |result| Message::Mounted {
+                name: name.clone(),
+                result,
+            },
+        )
+    }
+
+    /// Unmounts a drive; a removable one is powered off too. Panes showing
+    /// it are sent home first, since their folder is about to vanish.
+    fn eject_volume(&mut self, device: &Path) -> Task<Message> {
+        let Some(volume) = self
+            .devices
+            .iter()
+            .find(|volume| volume.device == device)
+            .cloned()
+        else {
+            return Task::none();
+        };
+        let Some(mount_point) = volume.mount_point.clone() else {
+            self.status = Status::info(format!("{} is not mounted", volume.name));
+            return Task::none();
+        };
+
+        let refuge = system::refuge(&mount_point);
+        let inside: Vec<BrowserId> = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes.iter())
+            .filter(|browser| browser.cwd.starts_with(&mount_point))
+            .map(|browser| browser.id)
+            .collect();
+        let leave: Vec<Task<Message>> = inside
+            .into_iter()
+            .map(|id| self.list_in(id, refuge.clone(), Focus::Top, History::Push))
+            .collect();
+
+        let name = volume.name.clone();
+        self.status = Status::info(format!("Ejecting {name}…"));
+        let eject = Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || system::eject(&volume))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            move |result| Message::Ejected {
+                name: name.clone(),
+                result,
+            },
+        );
+        // Leave the drive first, then let go of it.
+        Task::batch(leave).chain(eject)
+    }
+
+    /// Tests set the network locations themselves, with
+    /// [`Message::Remotes`].
+    #[cfg(test)]
+    fn load_remotes(&mut self) -> Task<Message> {
+        Task::none()
+    }
+
+    /// Lists the network locations in the background; one listing at a
+    /// time, since a server that has stopped answering can make it slow.
+    #[cfg(not(test))]
+    fn load_remotes(&mut self) -> Task<Message> {
+        if self.remote_scan_running {
+            return Task::none();
+        }
+        self.remote_scan_running = true;
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(remote::list)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::Remotes,
+        )
+    }
+
+    fn connect(&mut self, address: String) -> Task<Message> {
+        self.status = Status::info(format!("Connecting to {address}…"));
+        let wanted = address.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || system::connect(&wanted))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            move |result| Message::Connected {
+                address: address.clone(),
+                result,
+            },
+        )
+    }
+
+    /// The network location the current folder is in, if any.
+    fn remote_here(&self) -> Option<&Remote> {
+        let cwd = &self.browser().cwd;
+        self.remotes
+            .iter()
+            .filter(|remote| cwd.starts_with(&remote.path))
+            .max_by_key(|remote| remote.path.as_os_str().len())
+    }
+
+    /// Takes a network location down, after sending the panes that show it
+    /// home.
+    fn disconnect_remote(&mut self, path: &Path) -> Task<Message> {
+        let Some(remote) = self
+            .remotes
+            .iter()
+            .find(|remote| remote.path == path)
+            .cloned()
+        else {
+            return Task::none();
+        };
+        let refuge = system::refuge(&remote.path);
+        let inside: Vec<BrowserId> = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes.iter())
+            .filter(|browser| browser.cwd.starts_with(&remote.path))
+            .map(|browser| browser.id)
+            .collect();
+        let leave: Vec<Task<Message>> = inside
+            .into_iter()
+            .map(|id| self.list_in(id, refuge.clone(), Focus::Top, History::Push))
+            .collect();
+
+        let name = remote.name.clone();
+        let disconnect = Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || system::disconnect(&remote))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            move |result| Message::Disconnected {
+                name: name.clone(),
+                result,
+            },
+        );
+        Task::batch(leave).chain(disconnect)
+    }
+
+    /// The drive the current folder is on, if it is one that can be ejected.
+    fn volume_here(&self) -> Option<&Volume> {
+        let cwd = &self.browser().cwd;
+        self.devices
+            .iter()
+            .filter(|volume| {
+                volume.ejectable()
+                    && volume
+                        .mount_point
+                        .as_ref()
+                        .is_some_and(|mount_point| cwd.starts_with(mount_point))
+            })
+            .max_by_key(|volume| {
+                volume
+                    .mount_point
+                    .as_ref()
+                    .map(|path| path.as_os_str().len())
+            })
+    }
+
+    fn open_devices(&mut self) -> Task<Message> {
+        // The whole sidebar, in its order: places, bookmarks, drives, servers.
+        let home = dirs::home_dir();
+        let mut items: Vec<picker::Item> = self
+            .places
+            .iter()
+            .map(|place| picker::Item {
+                label: place.name.clone(),
+                detail: format::tilde(&place.path, home.as_deref()),
+                target: Target::GoTo(place.path.clone()),
+            })
+            .collect();
+        items.extend(self.bookmarks.iter().map(|mark| picker::Item {
+            label: mark.name.clone(),
+            detail: format!(
+                "bookmark  ·  {}",
+                format::tilde(&mark.path, home.as_deref())
+            ),
+            target: Target::GoTo(mark.path.clone()),
+        }));
+        let volumes = self.devices.iter().map(|volume| picker::Item {
+            label: volume.name.clone(),
+            detail: format!(
+                "{}  ·  {}  ·  {}",
+                format::size(volume.size),
+                volume.filesystem,
+                match &volume.mount_point {
+                    Some(mount_point) => mount_point.display().to_string(),
+                    None => "not mounted".to_string(),
+                }
+            ),
+            target: Target::Volume(volume.device.clone()),
+        });
+        items.extend(volumes);
+        items.extend(self.remotes.iter().map(|remote| picker::Item {
+            label: remote.name.clone(),
+            detail: format!("network  ·  {}", remote.path.display()),
+            target: Target::GoTo(remote.path.clone()),
+        }));
+        self.picker = Some(Picker::new(picker::Kind::Devices, items, &mut self.fuzzy));
+        operation::focus(picker::INPUT_ID)
+    }
+
+    // --- Plugins ----------------------------------------------------------
+
+    /// Runs a plugin's command in the background, telling it where the
+    /// keyboard is. What it asks for arrives as [`Message::PluginRan`].
+    fn run_command(&mut self, name: String) -> Task<Message> {
+        let context = self.plugin_context();
+        let plugins = self.plugins.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || plugins.run(&name, context))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            Message::PluginRan,
+        )
+    }
+
+    /// What a plugin's command is told about where the keyboard is.
+    fn plugin_context(&self) -> dhd_plugin::Context {
+        let browser = self.browser();
+        dhd_plugin::Context {
+            cwd: browser.cwd.clone(),
+            hovered: browser.current().map(|entry| entry.path.clone()),
+            selected: browser.targets(),
+            show_hidden: self.show_hidden,
+            detail: Vec::new(),
+        }
+    }
+
+    /// Gives a plugin's command the answer to what it asked, in the
+    /// background. What it asks for next arrives as [`Message::PluginRan`].
+    fn answer_plugin(&mut self, id: u64, answer: dhd_plugin::Answer) -> Task<Message> {
+        let context = self.plugin_context();
+        let plugins = self.plugins.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || plugins.answer(id, answer, context))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            Message::PluginRan,
+        )
+    }
+
+    /// Does what a plugin command asked for, in the order it asked.
+    fn apply(&mut self, effects: Vec<Effect>) -> Task<Message> {
+        let mut tasks = Vec::new();
+        let mut said = None;
+        for effect in effects {
+            match effect {
+                Effect::Notify(text) => said = Some(Status::info(text)),
+                Effect::Error(text) => said = Some(Status::error(text)),
+                Effect::GoTo(path) => tasks.push(self.list(path, Focus::Top, History::Push)),
+                Effect::Reveal(path) => {
+                    if let Some(parent) = path.parent() {
+                        let parent = parent.to_path_buf();
+                        tasks.push(self.list(parent, Focus::Path(path), History::Push));
+                    }
+                }
+                Effect::Open(path) => {
+                    if let Err(error) = open_externally(&path) {
+                        said = Some(Status::error(format!(
+                            "Could not open {}: {error}",
+                            path.display()
+                        )));
+                    }
+                }
+                Effect::Clipboard(text) => tasks.push(copy_to_clipboard(text)),
+                Effect::Mark(paths) => {
+                    let browser = self.browser_mut();
+                    browser.marked = browser
+                        .entries
+                        .iter()
+                        .filter(|entry| paths.contains(&entry.path))
+                        .map(|entry| entry.path.clone())
+                        .collect();
+                }
+                Effect::Segment { name, text } => {
+                    match text {
+                        Some(text) => self.segments.insert(name, text),
+                        None => self.segments.remove(&name),
+                    };
+                }
+                Effect::Prompt { id, title, default } => {
+                    self.picker = None;
+                    self.prompt = Some(Prompt::Plugin {
+                        id,
+                        title,
+                        input: default,
+                    });
+                    tasks.push(operation::focus(PROMPT_ID));
+                }
+                Effect::Pick { id, title, items } => {
+                    let items = items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, item)| picker::Item {
+                            label: item.label,
+                            detail: item.detail,
+                            target: Target::Plugin { id, index },
+                        })
+                        .collect();
+                    let mut picker = Picker::new(picker::Kind::Plugin, items, &mut self.fuzzy);
+                    picker.title = Some(title).filter(|title| !title.is_empty());
+                    self.prompt = None;
+                    self.picker = Some(picker);
+                    tasks.push(operation::focus(picker::INPUT_ID));
+                }
+                Effect::Run(name) => match Action::from_name(&name) {
+                    Some(action) => tasks.push(self.run(action)),
+                    None => {
+                        said = Some(Status::error(format!("dhd.run: no action called {name:?}")));
+                    }
+                },
+            }
+        }
+        // What the command said is shown last, so that arriving in a folder
+        // it asked for does not wipe the message.
+        match said {
+            Some(status) => {
+                self.status = status.clone();
+                Task::batch(tasks).chain(Task::done(Message::Said(status)))
+            }
+            None => Task::batch(tasks),
+        }
+    }
+
+    /// Loads the plugins again after one was added, removed or saved.
+    fn reload_plugins(&mut self) {
+        self.plugins = load_plugins(self.plugin_dir.as_deref());
+        // What the plugins as they were put in the window goes with them,
+        // and the ones there now are told where they are.
+        self.places = places_for(&self.config.sidebar, &self.plugins);
+        self.segments.clear();
+        self.event_cwd = None;
+        self.event_hovered = None;
+        self.hover_being_told = false;
+        // A question from the plugins as they were has no one to answer to.
+        if matches!(self.prompt, Some(Prompt::Plugin { .. })) {
+            self.prompt = None;
+        }
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.kind == picker::Kind::Plugin)
+        {
+            self.picker = None;
+        }
+        let (keymap, warnings) = build_keymap(&self.config.keymap, &self.plugins);
+        self.keymap = keymap;
+        self.previews.clear();
+        self.status = match self.plugins.errors().first().or(warnings.first()) {
+            Some(problem) => Status::error(problem.clone()),
+            None => Status::info("Plugins reloaded"),
+        };
+    }
+
+    /// A click on a row: gives its pane the keyboard and moves the cursor
+    /// there. Returns false when the click does not apply.
+    fn press_row(&mut self, browser: BrowserId, index: usize) -> bool {
+        if self.prompt.is_some() {
+            return false;
+        }
+        let tab = &mut self.tabs[self.active];
+        let Some(pane) = tab.panes.iter().position(|pane| pane.id == browser) else {
+            return false;
+        };
+        if index >= tab.panes[pane].entries.len() {
+            return false;
+        }
+        tab.focus = pane;
+        tab.panes[pane].cursor = index;
+        self.pending.clear();
+        true
+    }
+
+    // --- Keys -------------------------------------------------------------
+
+    fn on_key(&mut self, key: &Key, modifiers: Modifiers, captured: bool) -> Task<Message> {
+        let Some(chord) = chord_from(key, modifiers) else {
+            return Task::none();
+        };
+
+        if self.picker.is_some() {
+            return self.on_picker_key(chord);
+        }
+        if self.prompt.is_some() {
+            return self.on_prompt_key(chord);
+        }
+        // A focused widget (the prompt's text input) already used this key.
+        if captured {
+            return Task::none();
+        }
+
+        self.pending.push(chord);
+        match self.keymap.lookup(&self.pending) {
+            Lookup::Action(action) => {
+                self.pending.clear();
+                self.run(action)
+            }
+            Lookup::Command(name) => {
+                let name = name.to_string();
+                self.pending.clear();
+                self.run_command(name)
+            }
+            Lookup::Prefix => {
+                if self.pending.len() > 1 && self.hints_due {
+                    // Already showing: keep up with the keys.
+                    return Task::none();
+                }
+                self.hint_round += 1;
+                self.hints_due = false;
+                let (round, wait) = (self.hint_round, self.config.general.key_hint_delay);
+                if !self.config.general.key_hints {
+                    Task::none()
+                } else if wait == 0 || cfg!(test) {
+                    self.hints_due = true;
+                    Task::none()
+                } else {
+                    Task::perform(
+                        tokio::time::sleep(std::time::Duration::from_millis(wait)),
+                        move |()| Message::HintsDue(round),
+                    )
+                }
+            }
+            Lookup::Unbound => {
+                self.pending.clear();
+                Task::none()
+            }
+        }
+    }
+
+    // --- Open with --------------------------------------------------------
+
+    /// Lists the applications that can open the marked entries, or the one
+    /// under the cursor; or, for `folder`, the folder being shown itself, to
+    /// open it in an editor, say. They are looked up off the main thread:
+    /// the desktop's lists are files to read.
+    fn open_with(&mut self, folder: bool) -> Task<Message> {
+        let browser = self.browser();
+        let (files, first, is_dir) = if folder {
+            (vec![browser.cwd.clone()], browser.cwd.clone(), true)
+        } else {
+            let mut files: Vec<PathBuf> = browser
+                .entries
+                .iter()
+                .filter(|entry| browser.marked.contains(&entry.path))
+                .map(|entry| entry.path.clone())
+                .collect();
+            let Some(current) = browser.current().cloned() else {
+                return Task::none();
+            };
+            // The kind of the first decides which applications are offered.
+            let (first, is_dir) = match files.first() {
+                Some(first) => (first.clone(), first.is_dir()),
+                None => {
+                    files.push(current.path.clone());
+                    (current.path, current.is_dir)
+                }
+            };
+            (files, first, is_dir)
+        };
+        self.open_with = files;
+        let mut picker = Picker::loading(picker::Kind::Apps);
+        if folder {
+            picker.title = Some(format!(
+                "Open the folder {} with which application?",
+                bookmark_name(&first)
+            ));
+        }
+        self.picker = Some(picker);
+        let sources = self.apps.clone();
+        let lookup = Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let kind = dhd_core::apps::mime_type(&first, is_dir, &sources);
+                    let mut apps = dhd_core::apps::for_file(&first, is_dir, &sources);
+                    // This folder is open in DHD already.
+                    if folder {
+                        apps.retain(|app| app.id != "dhd.desktop");
+                    }
+                    (kind, apps)
+                })
+                .await
+                .unwrap_or_default()
+            },
+            |(kind, apps)| Message::Apps(kind, apps),
+        );
+        Task::batch([operation::focus(picker::INPUT_ID), lookup])
+    }
+
+    /// Notes an application as the last one used for the kind of file in
+    /// hand, and keeps the note for the next run: a line a kind.
+    fn remember_app(&mut self, id: String) {
+        let kind = std::mem::take(&mut self.open_with_kind);
+        if kind.is_empty() {
+            return;
+        }
+        let used = self.recent_apps.entry(kind).or_default();
+        used.retain(|known| *known != id);
+        used.insert(0, id);
+        used.truncate(RECENT_APPS);
+
+        let Some(file) = &self.recent_apps_file else {
+            return;
+        };
+        let mut lines: Vec<String> = self
+            .recent_apps
+            .iter()
+            .map(|(kind, used)| format!("{kind}\t{}\n", used.join("\t")))
+            .collect();
+        lines.sort();
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Not worth a complaint: the application did start.
+        let _ = std::fs::write(file, lines.concat());
+    }
+
+    // --- Bookmarks --------------------------------------------------------
+
+    /// Bookmarks the folder being shown, or takes its bookmark away, and
+    /// keeps the list for the next run.
+    fn toggle_bookmark(&mut self) {
+        let cwd = self.browser().cwd.clone();
+        let name = bookmark_name(&cwd);
+        if let Some(position) = self.bookmarks.iter().position(|mark| mark.path == cwd) {
+            self.bookmarks.remove(position);
+            self.status = Status::info(format!("Removed the bookmark for {name}"));
+        } else if self.places.iter().any(|place| place.path == cwd) {
+            self.status = Status::info(format!("{name} is in the sidebar already"));
+            return;
+        } else {
+            self.status = Status::info(format!("Bookmarked {name}"));
+            self.bookmarks.push(Place { name, path: cwd });
+        }
+        let Some(file) = &self.bookmarks_file else {
+            return;
+        };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let text: String = self
+            .bookmarks
+            .iter()
+            .map(|mark| format!("{}\n", mark.path.display()))
+            .collect();
+        if let Err(error) = std::fs::write(file, text) {
+            self.status = Status::error(format!("Could not save the bookmarks: {error}"));
+        }
+    }
+
+    // --- Sorting ----------------------------------------------------------
+
+    /// Sorts by a column. Names start from A; sizes and dates start from the
+    /// largest and the newest, which is what one usually sorts by them to
+    /// find. Asking for the column already sorted by turns it round.
+    fn sort_by(&mut self, sort: dhd_config::Sort) -> Task<Message> {
+        let (now, reversed) = self.sort_for(&self.browser().cwd);
+        if now == sort {
+            self.set_sort(sort, !reversed)
+        } else {
+            self.set_sort(sort, sort != dhd_config::Sort::Name)
+        }
+    }
+
+    /// How a folder's list is sorted: by what, and whether turned round.
+    /// Its own order where it has been given one, else the one for all.
+    pub(crate) fn sort_for(&self, folder: &Path) -> (dhd_config::Sort, bool) {
+        let everywhere = (self.sort, self.sort_reverse);
+        match self.config.general.sort_scope {
+            SortScope::Folder => self.folder_sorts.get(folder).copied().unwrap_or(everywhere),
+            SortScope::Everywhere => everywhere,
+        }
+    }
+
+    /// Sorts the folder in front, or every folder, as the config has it.
+    fn set_sort(&mut self, sort: dhd_config::Sort, reverse: bool) -> Task<Message> {
+        match self.config.general.sort_scope {
+            SortScope::Folder => {
+                let cwd = self.browser().cwd.clone();
+                // Back to the usual order, a folder needs no remembering.
+                if (sort, reverse) == (self.sort, self.sort_reverse) {
+                    self.folder_sorts.remove(&cwd);
+                } else {
+                    self.folder_sorts.insert(cwd, (sort, reverse));
+                }
+                self.save_sorts();
+            }
+            SortScope::Everywhere => {
+                self.sort = sort;
+                self.sort_reverse = reverse;
+            }
+        }
+        self.sorted()
+    }
+
+    /// Keeps the folders' own orders for the next run: a line a folder.
+    fn save_sorts(&mut self) {
+        let Some(file) = &self.sorts_file else {
+            return;
+        };
+        let mut lines: Vec<String> = self
+            .folder_sorts
+            .iter()
+            .map(|(folder, (sort, reverse))| {
+                let by = match sort {
+                    dhd_config::Sort::Name => "name",
+                    dhd_config::Sort::Size => "size",
+                    dhd_config::Sort::Modified => "modified",
+                };
+                format!("{by}\t{}\t{}\n", u8::from(*reverse), folder.display())
+            })
+            .collect();
+        lines.sort();
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(error) = std::fs::write(file, lines.concat()) {
+            self.status = Status::error(format!("Could not save the sort order: {error}"));
+        }
+    }
+
+    /// Says how the lists are sorted now and lists them again.
+    fn sorted(&mut self) -> Task<Message> {
+        use dhd_config::Sort;
+
+        let how = match self.sort_for(&self.browser().cwd) {
+            (Sort::Name, false) => "Sorted by name",
+            (Sort::Name, true) => "Sorted by name, Z first",
+            (Sort::Size, true) => "Sorted by size, largest first",
+            (Sort::Size, false) => "Sorted by size, smallest first",
+            (Sort::Modified, true) => "Sorted by date, newest first",
+            (Sort::Modified, false) => "Sorted by date, oldest first",
+        };
+        self.status = Status::info(match self.config.general.sort_scope {
+            SortScope::Folder => format!("{how}, in this folder"),
+            SortScope::Everywhere => how.to_string(),
+        });
+        self.previews.clear();
+        self.refresh_all()
+    }
+
+    /// What can follow the keys pressed so far, once the wait is over: the
+    /// keys and what they do.
+    pub(crate) fn key_hints(&self) -> Vec<(String, String)> {
+        if self.pending.is_empty() || !self.hints_due || !self.config.general.key_hints {
+            return Vec::new();
+        }
+        self.keymap
+            .continuations(&self.pending)
+            .into_iter()
+            .filter_map(|(keys, bound)| {
+                let title = match bound {
+                    Lookup::Action(action) => action.title().to_string(),
+                    Lookup::Command(name) => self
+                        .plugins
+                        .commands()
+                        .iter()
+                        .find(|command| command.name == name)
+                        .map_or_else(|| name.to_string(), |command| command.title.clone()),
+                    Lookup::Prefix | Lookup::Unbound => return None,
+                };
+                Some((keys, title))
+            })
+            .collect()
+    }
+
+    fn on_prompt_key(&mut self, chord: Chord) -> Task<Message> {
+        use dhd_config::KeyName;
+
+        let plain = !chord.ctrl && !chord.alt;
+        match (&self.prompt, chord.key) {
+            (_, KeyName::Escape) => {
+                self.status = Status::default();
+                match self.prompt.take() {
+                    Some(Prompt::Search { origin, .. }) => self.set_cursor(origin),
+                    _ => Task::none(),
+                }
+            }
+            (Some(Prompt::GoTo { .. } | Prompt::ExtractTo { .. }), KeyName::Tab) => {
+                let cwd = self.browser().cwd.clone();
+                let Some(Prompt::GoTo { input } | Prompt::ExtractTo { input, .. }) =
+                    &mut self.prompt
+                else {
+                    return Task::none();
+                };
+                let completion = goto::complete(input, &cwd, dirs::home_dir().as_deref());
+                *input = completion.text;
+                self.status = match completion.candidates.as_slice() {
+                    [] => Status::error("No folder there starts like that"),
+                    [_] => Status::default(),
+                    several => Status::info(several.join("  ")),
+                };
+                operation::move_cursor_to_end(PROMPT_ID)
+            }
+            (Some(Prompt::BulkRename(_)), KeyName::Tab) => {
+                let Some(Prompt::BulkRename(bulk)) = &mut self.prompt else {
+                    return Task::none();
+                };
+                bulk.in_replace = !bulk.in_replace;
+                operation::focus(if bulk.in_replace {
+                    BULK_REPLACE_ID
+                } else {
+                    BULK_FIND_ID
+                })
+            }
+            (
+                Some(Prompt::ConfirmDelete { .. } | Prompt::ConfirmOverwrite { .. }),
+                KeyName::Char('n' | 'N'),
+            ) if plain => {
+                self.prompt = None;
+                self.status = Status::default();
+                Task::none()
+            }
+            (
+                Some(Prompt::ConfirmDelete { .. } | Prompt::ConfirmOverwrite { .. }),
+                KeyName::Char('y' | 'Y') | KeyName::Enter,
+            ) if plain => self.submit_prompt(),
+            // Text prompts get their keys through the focused text input.
+            _ => Task::none(),
+        }
+    }
+
+    /// Keys that steer the picker. Everything else is typing, which the
+    /// picker's text input handles.
+    fn on_picker_key(&mut self, chord: Chord) -> Task<Message> {
+        use dhd_config::KeyName;
+
+        let step: isize = match (chord.key, chord.ctrl, chord.shift) {
+            (KeyName::Escape, _, _) => {
+                self.close_picker();
+                return Task::none();
+            }
+            (KeyName::Down, false, _) | (KeyName::Char('n'), true, _) => 1,
+            (KeyName::Tab, false, false) => 1,
+            (KeyName::Up, false, _) | (KeyName::Char('p'), true, _) => -1,
+            (KeyName::Tab, false, true) => -1,
+            _ => return Task::none(),
+        };
+        if let Some(picker) = &mut self.picker {
+            picker.step(step);
+        }
+        self.try_on_theme();
+        Task::none()
+    }
+
+    /// Closes the picker without choosing. A theme tried on is taken off.
+    fn close_picker(&mut self) {
+        self.picker = None;
+        if let Some(before) = self.theme_before.take() {
+            self.chosen_theme = before;
+            let theme = self.config.theme.clone();
+            self.restyle(&theme);
+            self.previews.clear();
+        }
+    }
+
+    // --- Themes -----------------------------------------------------------
+
+    /// Lists the themes, with the one in use selected. Moving through the
+    /// list tries each on; enter keeps it and escape goes back.
+    fn open_themes(&mut self) -> Task<Message> {
+        use dhd_config::themes;
+
+        let mut items = vec![picker::Item {
+            label: themes::AUTO.to_string(),
+            detail: "follow the desktop's colours".to_string(),
+            target: Target::Theme(themes::AUTO.to_string()),
+        }];
+        items.extend(
+            themes::list(self.config_dir.as_deref())
+                .into_iter()
+                .map(|theme| picker::Item {
+                    detail: if theme.builtin {
+                        "built in".to_string()
+                    } else {
+                        format!("themes/{}.css", theme.name)
+                    },
+                    target: Target::Theme(theme.name.clone()),
+                    label: theme.name,
+                }),
+        );
+        let mut picker = Picker::new(picker::Kind::Themes, items, &mut self.fuzzy);
+        picker.select_label(&self.theme_name);
+        self.picker = Some(picker);
+        self.theme_before = Some(self.chosen_theme.clone());
+        operation::focus(picker::INPUT_ID)
+    }
+
+    /// Wears the theme the theme picker is on, to show what it looks like.
+    fn try_on_theme(&mut self) {
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        if picker.kind != picker::Kind::Themes {
+            return;
+        }
+        let Some(Target::Theme(name)) = picker.item_at(picker.selected).map(|item| &item.target)
+        else {
+            return;
+        };
+        if self.theme_name == *name {
+            return;
+        }
+        self.chosen_theme = Some(name.clone());
+        let theme = self.config.theme.clone();
+        self.restyle(&theme);
+        self.previews.clear();
+    }
+
+    /// Keeps a theme: wears it and remembers it for the next run.
+    fn choose_theme(&mut self, name: String) {
+        self.theme_before = None;
+        self.chosen_theme = Some(name.clone());
+        let theme = self.config.theme.clone();
+        let complaint = self.restyle(&theme);
+        self.previews.clear();
+        if let Some(file) = &self.theme_file {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(error) = std::fs::write(file, format!("{name}\n")) {
+                self.status = Status::error(format!("Could not remember the theme: {error}"));
+                return;
+            }
+        }
+        self.status = match complaint {
+            Some(complaint) => Status::error(complaint),
+            // The config file's own choice comes back with the next run.
+            None if self.config.theme.written.iter().any(|key| key == "name") => {
+                Status::info(format!(
+                    "Theme: {name}, until DHD is closed. The config file names {:?}; \
+                     take that line out to keep this one",
+                    self.config.theme.name
+                ))
+            }
+            None => Status::info(format!("Theme: {name}")),
+        };
+    }
+
+    // --- Pickers ----------------------------------------------------------
+
+    /// The matcher that suits a kind of picker: paths get one that knows
+    /// about `/`.
+    fn matcher(&mut self, kind: picker::Kind) -> &mut Fuzzy {
+        match kind {
+            picker::Kind::Commands
+            | picker::Kind::Devices
+            | picker::Kind::Themes
+            | picker::Kind::Apps
+            | picker::Kind::Plugin => &mut self.fuzzy,
+            picker::Kind::Files | picker::Kind::Jump => &mut self.fuzzy_paths,
+        }
+    }
+
+    fn open_commands(&mut self) -> Task<Message> {
+        let mut items: Vec<picker::Item> = Action::ALL
+            .iter()
+            .filter(|action| **action != Action::CommandPalette)
+            .map(|action| picker::Item {
+                label: action.title().to_string(),
+                detail: self.keymap.keys_for(*action).join("  "),
+                target: Target::Run(*action),
+            })
+            .collect();
+        items.extend(self.plugins.commands().iter().map(|command| picker::Item {
+            label: command.title.clone(),
+            detail: self.keymap.keys_for_command(&command.name).join("  "),
+            target: Target::Command(command.name.clone()),
+        }));
+        self.picker = Some(Picker::new(picker::Kind::Commands, items, &mut self.fuzzy));
+        operation::focus(picker::INPUT_ID)
+    }
+
+    /// Opens the file finder and starts collecting the tree under the
+    /// current directory in the background.
+    fn open_files(&mut self) -> Task<Message> {
+        self.picker = Some(Picker::loading(picker::Kind::Files));
+        let root = self.browser().cwd.clone();
+        let show_hidden = self.show_hidden;
+        let walk = Task::perform(
+            async move {
+                let walked = {
+                    let root = root.clone();
+                    tokio::task::spawn_blocking(move || {
+                        walk::walk(&root, show_hidden, picker::WALK_LIMIT)
+                    })
+                    .await
+                    .unwrap_or_default()
+                };
+                (root, Arc::new(walked))
+            },
+            |(root, walked)| Message::Walked(root, walked),
+        );
+        Task::batch([operation::focus(picker::INPUT_ID), walk])
+    }
+
+    fn on_walked(&mut self, root: PathBuf, walked: &Walk) {
+        // The picker may have been closed, or reopened elsewhere, since.
+        if root != self.browser().cwd {
+            return;
+        }
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        if picker.kind != picker::Kind::Files || !picker.loading {
+            return;
+        }
+        let items = walked
+            .entries
+            .iter()
+            .map(|found| {
+                let mut label = found.path.to_string_lossy().into_owned();
+                if found.is_dir {
+                    label.push('/');
+                }
+                picker::Item {
+                    label,
+                    detail: String::new(),
+                    target: Target::Reveal(root.join(&found.path)),
+                }
+            })
+            .collect();
+        picker.set_items(items, walked.truncated, &mut self.fuzzy_paths);
+    }
+
+    /// Opens the folder jumper: every folder visited before, most frecent
+    /// first, other than the current one.
+    fn open_jump(&mut self) -> Task<Message> {
+        let home = dirs::home_dir();
+        let cwd = &self.browser().cwd;
+        let items = self
+            .frecency
+            .ranked(now())
+            .into_iter()
+            .filter(|path| path != cwd)
+            .map(|path| picker::Item {
+                label: format::tilde(path, home.as_deref()),
+                detail: String::new(),
+                target: Target::GoTo(path.to_path_buf()),
+            })
+            .collect();
+        self.picker = Some(Picker::new(
+            picker::Kind::Jump,
+            items,
+            &mut self.fuzzy_paths,
+        ));
+        operation::focus(picker::INPUT_ID)
+    }
+
+    /// Closes the picker and acts on the given row of matches.
+    fn choose_from_picker(&mut self, position: usize) -> Task<Message> {
+        let Some(picker) = self.picker.take() else {
+            return Task::none();
+        };
+        match picker.item_at(position).map(|item| item.target.clone()) {
+            Some(Target::Run(action)) => self.run(action),
+            Some(Target::Command(name)) => self.run_command(name),
+            Some(Target::Volume(device)) => self.open_volume(&device),
+            Some(Target::Reveal(path)) => match path.parent() {
+                Some(parent) => self.list(parent.to_path_buf(), Focus::Path(path), History::Push),
+                None => Task::none(),
+            },
+            Some(Target::GoTo(path)) => self.list(path, Focus::Top, History::Push),
+            Some(Target::Theme(name)) => {
+                self.choose_theme(name);
+                Task::none()
+            }
+            Some(Target::Plugin { id, index }) => {
+                self.answer_plugin(id, dhd_plugin::Answer::Choice(index))
+            }
+            Some(Target::App { exec, name, id }) => {
+                let files = std::mem::take(&mut self.open_with);
+                let commands = dhd_core::apps::commands(&exec, &files);
+                let failed = commands.iter().find_map(|command| launch(command).err());
+                let mut told = Task::none();
+                if failed.is_none() {
+                    self.remember_app(id);
+                    if let Some(first) = files.first() {
+                        told = self.tell(
+                            "open",
+                            Told::Happened,
+                            vec![
+                                ("opened", dhd_plugin::Detail::Path(first.clone())),
+                                ("with", dhd_plugin::Detail::Text(name.clone())),
+                            ],
+                        );
+                    }
+                }
+                self.status = match (failed, files.as_slice()) {
+                    (Some(error), _) => Status::error(format!("Could not start {name}: {error}")),
+                    (None, [file]) => {
+                        Status::info(format!("Opened {} with {name}", bookmark_name(file)))
+                    }
+                    (None, files) => {
+                        Status::info(format!("Opened {} items with {name}", files.len()))
+                    }
+                };
+                told
+            }
+            None => {
+                // Nothing matched: as good as closing it.
+                self.picker = Some(picker);
+                self.close_picker();
+                Task::none()
+            }
+        }
+    }
+
+    // --- Frecency ---------------------------------------------------------
+
+    /// Counts a visit to a directory and saves the store in the background.
+    fn record_visit(&mut self, dir: &Path) -> Task<Message> {
+        self.frecency.visit(dir, now());
+        self.save_frecency()
+    }
+
+    fn save_frecency(&self) -> Task<Message> {
+        let Some(file) = self.frecency_file.clone() else {
+            return Task::none();
+        };
+        let contents = self.frecency.serialize();
+        Task::future(async move {
+            // Losing a visit count is harmless, so a failed write is ignored.
+            let _ =
+                tokio::task::spawn_blocking(move || frecency::write_atomically(&file, &contents))
+                    .await;
+        })
+        .discard()
+    }
+
+    // --- Actions ----------------------------------------------------------
+
+    fn run(&mut self, action: Action) -> Task<Message> {
+        match action {
+            Action::CursorDown => self.move_cursor(1),
+            Action::CursorUp => self.move_cursor(-1),
+            Action::CursorTop => self.set_cursor(0),
+            Action::CursorBottom => {
+                let last = self.browser().entries.len().saturating_sub(1);
+                self.set_cursor(last)
+            }
+            Action::PageDown => self.move_cursor(self.page_rows()),
+            Action::PageUp => self.move_cursor(-self.page_rows()),
+
+            Action::Open => {
+                let Some(entry) = self.browser().current().cloned() else {
+                    return Task::none();
+                };
+                if entry.is_dir {
+                    return self.list(entry.path, Focus::Top, History::Push);
+                }
+                // Another program is waiting for a file: it gets this one
+                // instead of the file being opened.
+                match self.pick.as_ref().map(|pick| pick.kind) {
+                    Some(pick::Kind::Save) => return self.ask_save_name(Some(entry.name)),
+                    Some(_) => return self.choose_here(),
+                    None => {}
+                }
+                match open_externally(&entry.path) {
+                    Ok(()) => {
+                        self.status = Status::info(format!("Opened {}", entry.name));
+                        let opened = dhd_plugin::Detail::Path(entry.path);
+                        self.tell("open", Told::Happened, vec![("opened", opened)])
+                    }
+                    Err(error) => {
+                        self.status =
+                            Status::error(format!("Could not open {}: {error}", entry.name));
+                        Task::none()
+                    }
+                }
+            }
+            Action::ParentDir => {
+                let cwd = self.browser().cwd.clone();
+                match cwd.parent() {
+                    Some(parent) => self.list(
+                        parent.to_path_buf(),
+                        Focus::Path(cwd.clone()),
+                        History::Push,
+                    ),
+                    None => Task::none(),
+                }
+            }
+            Action::Devices => self.open_devices(),
+            Action::OpenWith => self.open_with(false),
+            Action::OpenFolderWith => self.open_with(true),
+            Action::Bookmark => {
+                self.toggle_bookmark();
+                Task::none()
+            }
+            Action::Themes => self.open_themes(),
+            Action::Eject => {
+                let drive = self.volume_here().map(|volume| volume.device.clone());
+                let network = self.remote_here().map(|remote| remote.path.clone());
+                match (drive, network) {
+                    // A network location inside a drive's folder is the
+                    // nearer of the two.
+                    (_, Some(path)) => self.disconnect_remote(&path),
+                    (Some(device), None) => self.eject_volume(&device),
+                    (None, None) => {
+                        self.status =
+                            Status::error("This folder is not on a drive or server to eject");
+                        Task::none()
+                    }
+                }
+            }
+            Action::Choose => self.choose_here(),
+            Action::NextFilter => self.next_filter(),
+            Action::GoTo => {
+                // Starts from where one is: typing replaces it, an arrow
+                // key keeps it to add to.
+                let mut input = self.browser().cwd.display().to_string();
+                if !input.ends_with('/') {
+                    input.push('/');
+                }
+                self.status = Status::default();
+                self.prompt = Some(Prompt::GoTo { input });
+                operation::focus(PROMPT_ID).chain(operation::select_all(PROMPT_ID))
+            }
+            Action::Connect => {
+                self.prompt = Some(Prompt::Connect {
+                    input: String::new(),
+                });
+                operation::focus(PROMPT_ID)
+            }
+            Action::GoHome => match dirs::home_dir() {
+                Some(home) => self.list(home, Focus::Top, History::Push),
+                None => Task::none(),
+            },
+            Action::Back => {
+                let cwd = self.browser().cwd.clone();
+                match self.browser().back.last().cloned() {
+                    Some(path) => self.list(path, Focus::Path(cwd), History::Back),
+                    None => Task::none(),
+                }
+            }
+            Action::Forward => {
+                let cwd = self.browser().cwd.clone();
+                match self.browser().forward.last().cloned() {
+                    Some(path) => self.list(path, Focus::Path(cwd), History::Forward),
+                    None => Task::none(),
+                }
+            }
+
+            Action::ToggleMark => {
+                let browser = self.browser_mut();
+                if let Some(path) = browser.current().map(|entry| entry.path.clone())
+                    && !browser.marked.remove(&path)
+                {
+                    browser.marked.insert(path);
+                }
+                self.move_cursor(1)
+            }
+            Action::MarkAll => {
+                let browser = self.browser_mut();
+                if browser.marked.len() == browser.entries.len() {
+                    browser.marked.clear();
+                } else {
+                    browser.marked = browser.entries.iter().map(|e| e.path.clone()).collect();
+                }
+                Task::none()
+            }
+
+            Action::Yank | Action::Cut => {
+                let paths = self.browser().targets();
+                if paths.is_empty() {
+                    return Task::none();
+                }
+                let cut = action == Action::Cut;
+                self.status = Status::info(format!(
+                    "{} {}; paste with the paste key",
+                    if cut { "Cut" } else { "Yanked" },
+                    count(paths.len(), "item"),
+                ));
+                self.yanked = Some(Yank { paths, cut });
+                self.browser_mut().marked.clear();
+                Task::none()
+            }
+            Action::Paste => {
+                let dest = self.browser().cwd.clone();
+                match self.yanked.clone() {
+                    Some(Yank { paths, cut: true }) => self.spawn(Op::Move {
+                        sources: paths,
+                        dest,
+                    }),
+                    Some(Yank { paths, cut: false }) => self.spawn(Op::Copy {
+                        sources: paths,
+                        dest,
+                    }),
+                    None => {
+                        self.status = Status::info("Nothing yanked");
+                        Task::none()
+                    }
+                }
+            }
+            Action::Undo => match self.undo_stack.pop() {
+                Some((what, step)) => self.spawn(Op::Undo { what, step }),
+                None => {
+                    self.status = Status::info("Nothing to undo");
+                    Task::none()
+                }
+            },
+            Action::Trash => {
+                let paths = self.browser().targets();
+                if paths.is_empty() {
+                    return Task::none();
+                }
+                self.browser_mut().marked.clear();
+                self.spawn(Op::Trash(paths))
+            }
+            Action::Delete => {
+                let paths = self.browser().targets();
+                if !paths.is_empty() {
+                    self.prompt = Some(Prompt::ConfirmDelete { paths });
+                }
+                Task::none()
+            }
+            // With several entries marked, rename them together.
+            Action::Rename if self.browser().marked.len() > 1 => {
+                let paths = self.browser().targets();
+                self.prompt = Some(Prompt::BulkRename(BulkRename::new(paths)));
+                operation::focus(BULK_FIND_ID)
+            }
+            Action::Rename => {
+                let Some(entry) = self.browser().current().cloned() else {
+                    return Task::none();
+                };
+                // Preselect the stem so typing replaces the name but keeps
+                // the extension.
+                let stem_chars = match entry.name.rfind('.') {
+                    Some(dot) if dot > 0 && !entry.is_dir => entry.name[..dot].chars().count(),
+                    _ => entry.name.chars().count(),
+                };
+                self.prompt = Some(Prompt::Rename {
+                    path: entry.path,
+                    input: entry.name,
+                });
+                operation::focus(PROMPT_ID).chain(operation::select_range(PROMPT_ID, 0, stem_chars))
+            }
+            Action::NewDir => {
+                self.prompt = Some(Prompt::NewDir {
+                    input: String::new(),
+                });
+                operation::focus(PROMPT_ID)
+            }
+            Action::NewFile => {
+                self.prompt = Some(Prompt::NewFile {
+                    input: String::new(),
+                });
+                operation::focus(PROMPT_ID)
+            }
+            Action::SortName => self.sort_by(dhd_config::Sort::Name),
+            Action::SortSize => self.sort_by(dhd_config::Sort::Size),
+            Action::SortModified => self.sort_by(dhd_config::Sort::Modified),
+            Action::SortReverse => {
+                let (sort, reversed) = self.sort_for(&self.browser().cwd);
+                self.set_sort(sort, !reversed)
+            }
+            Action::ExtractTo => {
+                let archives = self.archives_here();
+                let Some(first) = archives.first() else {
+                    self.status = Status::error("Nothing here is an archive");
+                    return Task::none();
+                };
+                // Offered: the other pane's folder when there is one, as
+                // file managers with two panes do; else this folder. One
+                // archive gets a folder named after it there.
+                let tab = &self.tabs[self.active];
+                let base = match tab.panes.get(1 - tab.focus.min(1)) {
+                    Some(other) if tab.is_split() => other.cwd.clone(),
+                    _ => tab.browser().cwd.clone(),
+                };
+                let mut input = base.display().to_string();
+                if !input.ends_with('/') {
+                    input.push('/');
+                }
+                if archives.len() == 1 {
+                    let name = first.file_name().unwrap_or_default().to_string_lossy();
+                    input.push_str(archive::stem(&name).unwrap_or_default());
+                    input.push('/');
+                }
+                self.status = Status::default();
+                self.prompt = Some(Prompt::ExtractTo { archives, input });
+                operation::focus(PROMPT_ID).chain(operation::move_cursor_to_end(PROMPT_ID))
+            }
+            Action::Extract => {
+                let archives = self.archives_here();
+                if archives.is_empty() {
+                    self.status = Status::error("Nothing here is an archive");
+                    return Task::none();
+                }
+                self.browser_mut().marked.clear();
+                self.spawn(Op::Extract(archives))
+            }
+            Action::Compress => {
+                let browser = self.browser();
+                let sources = browser.targets();
+                let Some(first) = sources.first() else {
+                    return Task::none();
+                };
+                // One thing gives the archive its name; several take the
+                // folder's.
+                let named_after = if sources.len() == 1 {
+                    first
+                } else {
+                    &browser.cwd
+                };
+                let name = named_after
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let base = match name.rfind('.') {
+                    Some(dot) if dot > 0 && sources.len() == 1 && !first.is_dir() => &name[..dot],
+                    _ => &name[..],
+                };
+                let base = if base.is_empty() { "archive" } else { base };
+                let base_chars = base.chars().count();
+                let input = format!("{base}.{}", self.config.general.archive_format);
+                self.prompt = Some(Prompt::Compress { sources, input });
+                // Typing replaces the name and keeps the ending.
+                operation::focus(PROMPT_ID).chain(operation::select_range(PROMPT_ID, 0, base_chars))
+            }
+
+            Action::ToggleHidden => {
+                self.show_hidden = !self.show_hidden;
+                self.status = Status::info(if self.show_hidden {
+                    "Showing hidden files"
+                } else {
+                    "Hiding hidden files"
+                });
+                // Folder previews list different names now.
+                self.previews.clear();
+                self.refresh_all()
+            }
+            Action::Refresh => self.refresh(),
+
+            Action::Search => {
+                self.prompt = Some(Prompt::Search {
+                    input: String::new(),
+                    origin: self.browser().cursor,
+                });
+                operation::focus(PROMPT_ID)
+            }
+            Action::SearchNext => self.step_search(true),
+            Action::SearchPrev => self.step_search(false),
+
+            Action::NewTab => self.new_tab(),
+            Action::CloseTab => self.close_tab(self.active),
+            Action::NextTab => self.step_tab(1),
+            Action::PrevTab => self.step_tab(-1),
+            Action::ToggleSplit => {
+                if self.tab().is_split() {
+                    self.unsplit(self.active);
+                } else {
+                    self.split(self.active);
+                }
+                self.layout_changed()
+            }
+            Action::SwitchPane => {
+                let tab = &mut self.tabs[self.active];
+                if tab.is_split() {
+                    tab.focus = 1 - tab.focus;
+                } else {
+                    self.status = Status::info("Only one pane; split the view first");
+                }
+                Task::none()
+            }
+
+            Action::FindFile => self.open_files(),
+            Action::Jump => self.open_jump(),
+            Action::CommandPalette => self.open_commands(),
+
+            Action::Cancel => {
+                if self.search.is_some() {
+                    self.search = None;
+                } else if !self.browser().marked.is_empty() {
+                    self.browser_mut().marked.clear();
+                } else if self.yanked.is_some() || self.pick.is_none() {
+                    self.yanked = None;
+                } else {
+                    // Nothing left to back out of but the choosing itself.
+                    return self.quit();
+                }
+                self.status = Status::default();
+                Task::none()
+            }
+            Action::Stop => {
+                self.status = match self.jobs.last() {
+                    Some(job) => {
+                        job.control.cancel();
+                        Status::default()
+                    }
+                    None => Status::info("Nothing is running"),
+                };
+                Task::none()
+            }
+            Action::Quit => self.quit(),
+        }
+    }
+
+    fn submit_prompt(&mut self) -> Task<Message> {
+        match self.prompt.take() {
+            Some(Prompt::Rename { path, input }) => self.spawn(Op::Rename { path, name: input }),
+            Some(Prompt::BulkRename(bulk)) => {
+                let (changing, problems) = bulk.counts();
+                // Anything wrong keeps the prompt open so it can be put right.
+                let complaint = match &bulk.plan {
+                    Err(error) => Some(format!("Find: {error}")),
+                    Ok(_) if problems > 0 => Some(format!(
+                        "{} cannot be renamed like this",
+                        count(problems, "item")
+                    )),
+                    Ok(_) => None,
+                };
+                if let Some(complaint) = complaint {
+                    self.status = Status::error(complaint);
+                    self.prompt = Some(Prompt::BulkRename(bulk));
+                    return Task::none();
+                }
+                if changing == 0 {
+                    self.status = Status::info("Nothing to rename");
+                    return Task::none();
+                }
+                self.browser_mut().marked.clear();
+                self.spawn(Op::BulkRename(bulk.plan.unwrap_or_default()))
+            }
+            Some(Prompt::NewDir { input }) => self.spawn(Op::NewDir {
+                parent: self.browser().cwd.clone(),
+                name: input,
+            }),
+            Some(Prompt::NewFile { input }) => self.spawn(Op::NewFile {
+                parent: self.browser().cwd.clone(),
+                name: input,
+            }),
+            Some(Prompt::Plugin { id, input, .. }) => {
+                self.answer_plugin(id, dhd_plugin::Answer::Text(input))
+            }
+            Some(Prompt::SaveAs { input }) => self.save_as(input),
+            Some(Prompt::ConfirmOverwrite { path }) => self.choose(vec![path]),
+            Some(Prompt::ExtractTo { archives, input }) => {
+                let cwd = self.browser().cwd.clone();
+                let folder = goto::resolve(&input, &cwd, dirs::home_dir().as_deref());
+                let complaint = if input.trim().is_empty() {
+                    Some("Type the folder to extract to".to_string())
+                } else if folder.exists() && !folder.is_dir() {
+                    Some(format!("{} is not a folder", folder.display()))
+                } else {
+                    None
+                };
+                if let Some(complaint) = complaint {
+                    // Left open so the folder can be put right.
+                    self.status = Status::error(complaint);
+                    self.prompt = Some(Prompt::ExtractTo { archives, input });
+                    return Task::none();
+                }
+                self.browser_mut().marked.clear();
+                self.spawn(Op::ExtractTo { archives, folder })
+            }
+            Some(Prompt::GoTo { input }) => {
+                let cwd = self.browser().cwd.clone();
+                let path = goto::resolve(&input, &cwd, dirs::home_dir().as_deref());
+                if path.is_dir() {
+                    self.list(path, Focus::Top, History::Push)
+                } else if let (true, Some(parent)) = (path.exists(), path.parent()) {
+                    // A file: go to where it is and stand on it.
+                    self.list(parent.to_path_buf(), Focus::Path(path), History::Push)
+                } else {
+                    // Left open so the path can be put right.
+                    self.status = Status::error(format!("{} is not there", path.display()));
+                    self.prompt = Some(Prompt::GoTo { input });
+                    Task::none()
+                }
+            }
+            Some(Prompt::Connect { input }) => match remote::check(&input) {
+                Ok(address) => self.connect(address),
+                Err(error) => {
+                    // Left open so the address can be put right.
+                    self.status = Status::error(error);
+                    self.prompt = Some(Prompt::Connect { input });
+                    Task::none()
+                }
+            },
+            Some(Prompt::Compress { sources, input }) => {
+                let archive = self.browser().cwd.join(input);
+                self.browser_mut().marked.clear();
+                self.spawn(Op::Compress { sources, archive })
+            }
+            Some(Prompt::ConfirmDelete { paths }) => {
+                self.browser_mut().marked.clear();
+                self.spawn(Op::Delete(paths))
+            }
+            Some(Prompt::Search { input, origin }) => {
+                if input.is_empty() {
+                    // Nothing typed: same as cancelling.
+                    return self.set_cursor(origin);
+                }
+                let matches = self.browser().match_count(&input);
+                self.status = if matches == 0 {
+                    Status::error(format!("No match for {input:?}"))
+                } else {
+                    Status::info(format!(
+                        "{matches} {} for {input:?}",
+                        if matches == 1 { "match" } else { "matches" }
+                    ))
+                };
+                self.search = Some(input);
+                Task::none()
+            }
+            None => Task::none(),
+        }
+    }
+
+    // --- Picking for another program -------------------------------------
+
+    /// Ends the picking with these paths as the answer.
+    fn choose(&mut self, paths: Vec<PathBuf>) -> Task<Message> {
+        let Some(pick) = &self.pick else {
+            return Task::none();
+        };
+        if self.jobs.is_empty() {
+            *pick.outcome.lock().unwrap() = Some(paths);
+        }
+        // Says what is still running instead of leaving, if anything is.
+        self.quit()
+    }
+
+    /// Chooses what is marked; without marks, the file under the cursor or,
+    /// when folders are wanted, the folder being shown.
+    fn choose_here(&mut self) -> Task<Message> {
+        let Some(kind) = self.pick.as_ref().map(|pick| pick.kind) else {
+            self.status = Status::error("No other program is waiting for a choice");
+            return Task::none();
+        };
+        if kind == pick::Kind::Save {
+            return self.ask_save_name(None);
+        }
+        let folders = kind.folders();
+        let (one, many) = if folders {
+            ("folder", "folders")
+        } else {
+            ("file", "files")
+        };
+
+        let browser = self.browser();
+        let marked: Vec<&Entry> = browser
+            .entries
+            .iter()
+            .filter(|entry| browser.marked.contains(&entry.path))
+            .collect();
+        let paths: Vec<PathBuf> = if marked.iter().any(|entry| entry.is_dir != folders) {
+            self.status = Status::error(format!("Only {many} can be chosen: unmark the rest"));
+            return Task::none();
+        } else if !marked.is_empty() {
+            marked.iter().map(|entry| entry.path.clone()).collect()
+        } else if folders {
+            vec![browser.cwd.clone()]
+        } else {
+            match browser.current() {
+                Some(entry) if !entry.is_dir => vec![entry.path.clone()],
+                _ => {
+                    self.status = Status::error("Choose a file, or open a folder to look inside");
+                    return Task::none();
+                }
+            }
+        };
+        if paths.len() > 1 && !kind.multiple() {
+            self.status = Status::error(format!("Only one {one} can be chosen"));
+            return Task::none();
+        }
+        self.choose(paths)
+    }
+
+    /// Asks for the name to save under, offering `name` or the one from
+    /// before.
+    fn ask_save_name(&mut self, name: Option<String>) -> Task<Message> {
+        let Some(pick) = &mut self.pick else {
+            return Task::none();
+        };
+        if let Some(name) = name {
+            pick.name = name;
+        }
+        let input = pick.name.clone();
+        // Preselect the stem so typing keeps the extension.
+        let stem_chars = match input.rfind('.') {
+            Some(dot) if dot > 0 => input[..dot].chars().count(),
+            _ => input.chars().count(),
+        };
+        self.prompt = Some(Prompt::SaveAs { input });
+        operation::focus(PROMPT_ID).chain(operation::select_range(PROMPT_ID, 0, stem_chars))
+    }
+
+    fn save_as(&mut self, input: String) -> Task<Message> {
+        let name = input.trim().to_string();
+        let path = self.browser().cwd.join(&name);
+        let complaint = if name.is_empty() {
+            Some("Type a name to save under".to_string())
+        } else if name.contains('/') || name == "." || name == ".." {
+            Some("A name cannot contain /: go to the folder first".to_string())
+        } else if path.is_dir() {
+            Some(format!("{name} is a folder"))
+        } else {
+            None
+        };
+        if let Some(complaint) = complaint {
+            // Left open so the name can be put right.
+            self.status = Status::error(complaint);
+            self.prompt = Some(Prompt::SaveAs { input });
+            return Task::none();
+        }
+        if let Some(pick) = &mut self.pick {
+            pick.name = name;
+        }
+        if path.symlink_metadata().is_ok() {
+            self.prompt = Some(Prompt::ConfirmOverwrite { path });
+            return Task::none();
+        }
+        self.choose(vec![path])
+    }
+
+    fn next_filter(&mut self) -> Task<Message> {
+        let Some(pick) = &mut self.pick else {
+            self.status = Status::error("No other program is waiting for a choice");
+            return Task::none();
+        };
+        if pick.filters.len() < 2 {
+            self.status = Status::info("There is no other file type to show");
+            return Task::none();
+        }
+        pick.filter = (pick.filter + 1) % pick.filters.len();
+        self.status = Status::info(format!("Showing {}", pick.filters[pick.filter].name));
+        self.previews.clear();
+        self.refresh_all()
+    }
+
+    /// The archives among the marked entries, or the one under the cursor.
+    fn archives_here(&self) -> Vec<PathBuf> {
+        self.browser()
+            .targets()
+            .into_iter()
+            .filter(|path| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                archive::stem(&name).is_some() && !path.is_dir()
+            })
+            .collect()
+    }
+
+    // --- The window's own frame ----------------------------------------
+
+    /// DHD's header stands in for the desktop's title bar.
+    pub(crate) fn own_frame(&self) -> bool {
+        !self.config.window.decorations
+    }
+
+    /// A line is drawn around the window: it has no title bar to set it
+    /// apart, and no compositor doing so.
+    pub(crate) fn framed(&self) -> bool {
+        self.own_frame() && !self.maximized && self.desktop != Desktop::Tiling
+    }
+
+    /// How round the window's corners are right now.
+    pub(crate) fn window_radius(&self) -> f32 {
+        if self.rounded && self.framed() {
+            self.config.window.corner_radius
+        } else {
+            0.0
+        }
+    }
+
+    /// Which buttons the header shows: (minimise and maximise, close).
+    pub(crate) fn window_buttons(&self) -> (bool, bool) {
+        use dhd_config::Buttons;
+
+        match self.config.window.buttons {
+            Buttons::None => (false, false),
+            Buttons::Close => (false, true),
+            Buttons::All => (true, true),
+            Buttons::Auto if !self.own_frame() => (false, false),
+            Buttons::Auto => match self.desktop {
+                Desktop::Tiling => (false, false),
+                Desktop::Gnome => (false, true),
+                Desktop::Other => (true, true),
+            },
+        }
+    }
+
+    /// The keys that accept, for the bar shown while picking.
+    pub(crate) fn pick_hint(&self) -> String {
+        self.keymap.keys_for(Action::Choose).join(" or ")
+    }
+
+    /// Closes the window, unless files are still being worked on: leaving
+    /// then would abandon the operation half-way.
+    fn quit(&mut self) -> Task<Message> {
+        if self.jobs.is_empty() {
+            self.save_session();
+            return iced::exit();
+        }
+        let stop = self.keymap.keys_for(Action::Stop).join(" or ");
+        self.status = Status::error(if stop.is_empty() {
+            "Still working: wait for it to finish".to_string()
+        } else {
+            format!("Still working: wait, or stop it with {stop}")
+        });
+        Task::none()
+    }
+
+    /// Writes down the tabs and their panes for the next run, when the
+    /// config asks for them back. A line a tab: `*` on the one in front, the
+    /// pane with the keyboard, then each pane's folder, parted by tabs.
+    fn save_session(&self) {
+        let Some(file) = &self.session_file else {
+            return;
+        };
+        if !self.config.general.restore_tabs || self.pick.is_some() {
+            return;
+        }
+        let mut text = String::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if index == self.active {
+                text.push('*');
+            }
+            text.push_str(&tab.focus.to_string());
+            for browser in &tab.panes {
+                text.push('\t');
+                text.push_str(&browser.cwd.to_string_lossy());
+            }
+            text.push('\n');
+        }
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Not worth holding the window open to complain about.
+        let _ = std::fs::write(file, text);
+    }
+
+    /// What the newest running operation is up to, for the status bar.
+    pub(crate) fn job_status(&self) -> Option<String> {
+        let job = self.jobs.last()?;
+        if job.control.is_cancelled() {
+            return Some("Stopping…".to_string());
+        }
+        let mut text = job.verb.to_string();
+        if job.total > 1 {
+            let current = (job.control.items_done() + 1).min(job.total);
+            text.push_str(&format!(" {current} of {}", job.total));
+        }
+        let bytes = job.control.bytes_done();
+        if bytes > 0 {
+            text.push_str(&format!(" ({})", format::size(bytes)));
+        }
+        text.push('…');
+        if self.jobs.len() > 1 {
+            text.push_str(&format!(" +{} more", self.jobs.len() - 1));
+        }
+        if let Some(key) = self.keymap.keys_for(Action::Stop).first() {
+            text.push_str(&format!("  ·  {key} to stop"));
+        }
+        Some(text)
+    }
+
+    fn spawn(&mut self, op: Op) -> Task<Message> {
+        self.last_job_id += 1;
+        let id = self.last_job_id;
+        let control = Arc::new(Control::new());
+        self.jobs.push(Job {
+            id,
+            verb: op.verb(),
+            total: op.total(),
+            control: control.clone(),
+        });
+        self.status = Status::default();
+        let bin = self.bin.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || OpDone {
+                    job: id,
+                    ..op.run(&control, bin.as_ref())
+                })
+                .await
+                .unwrap_or_else(|error| OpDone {
+                    job: id,
+                    message: format!("Operation failed: {error}"),
+                    is_error: true,
+                    focus: None,
+                    consumed_cut: false,
+                    undo: None,
+                })
+            },
+            Message::OpDone,
+        )
+    }
+
+    // --- Search -----------------------------------------------------------
+
+    /// The query whose matches are highlighted: what is being typed in the
+    /// search prompt, or else the last confirmed search.
+    pub(crate) fn active_query(&self) -> Option<&str> {
+        match &self.prompt {
+            Some(Prompt::Search { input, .. }) if !input.is_empty() => Some(input),
+            Some(Prompt::Search { .. }) => None,
+            _ => self.search.as_deref(),
+        }
+    }
+
+    /// Moves to the next or previous match of the last search.
+    fn step_search(&mut self, forward: bool) -> Task<Message> {
+        let Some(query) = self.search.clone() else {
+            self.status = Status::info("No search yet");
+            return Task::none();
+        };
+        let browser = self.browser();
+        let Some(target) = browser.find_match(&query, browser.cursor, forward, false) else {
+            self.status = Status::error(format!("No match for {query:?}"));
+            return Task::none();
+        };
+
+        let position = browser.entries[..=target]
+            .iter()
+            .filter(|entry| search::find(&entry.name, &query).is_some())
+            .count();
+        self.status = Status::info(format!(
+            "Match {position} of {} for {query:?}",
+            browser.match_count(&query)
+        ));
+        self.set_cursor(target)
+    }
+
+    // --- Listing ----------------------------------------------------------
+
+    fn list_options(&self, folder: &Path) -> ListOptions {
+        let (sort, reverse) = self.sort_for(folder);
+        ListOptions {
+            show_hidden: self.show_hidden,
+            sort: match sort {
+                dhd_config::Sort::Name => SortKey::Name,
+                dhd_config::Sort::Size => SortKey::Size,
+                dhd_config::Sort::Modified => SortKey::Modified,
+            },
+            reverse,
+            dirs_first: self.config.general.dirs_first,
+        }
+    }
+
+    /// Lists a directory in the file list that has the keyboard.
+    fn list(&mut self, path: PathBuf, focus: Focus, history: History) -> Task<Message> {
+        self.list_in(self.browser().id, path, focus, history)
+    }
+
+    fn list_in(
+        &mut self,
+        id: BrowserId,
+        path: PathBuf,
+        focus: Focus,
+        history: History,
+    ) -> Task<Message> {
+        let options = self.list_options(&path);
+        let Some(browser) = self.browser_by_id(id) else {
+            return Task::none();
+        };
+        browser.generation += 1;
+        let listing = Listing {
+            browser: id,
+            generation: browser.generation,
+            path: path.clone(),
+            focus,
+            history,
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || dhd_core::list_dir(&path, &options))
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result.map_err(|error| error.to_string()))
+            },
+            move |result| Message::Listed(listing.clone(), result),
+        )
+    }
+
+    /// Relists the current directory, keeping the cursor where it is.
+    fn refresh(&mut self) -> Task<Message> {
+        self.refresh_in(self.browser().id)
+    }
+
+    fn refresh_in(&mut self, id: BrowserId) -> Task<Message> {
+        let Some(browser) = self.browser_by_id(id) else {
+            return Task::none();
+        };
+        let (cwd, focus) = (browser.cwd.clone(), browser.keep_focus());
+        self.list_in(id, cwd, focus, History::Unchanged)
+    }
+
+    /// Relists every file list, including those in background tabs.
+    fn refresh_all(&mut self) -> Task<Message> {
+        let ids: Vec<BrowserId> = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes.iter().map(|browser| browser.id))
+            .collect();
+        Task::batch(ids.into_iter().map(|id| self.refresh_in(id)))
+    }
+
+    fn on_listed(&mut self, listing: Listing, result: Result<Vec<Entry>, String>) -> Task<Message> {
+        let focused = self.browser().id == listing.browser;
+        let pick = self.pick.clone();
+        // The list may have been closed since the request was sent.
+        let Some(browser) = self.browser_by_id(listing.browser) else {
+            return Task::none();
+        };
+        // A newer request has been made since this one was sent.
+        if listing.generation != browser.generation {
+            return Task::none();
+        }
+        let entries = match result {
+            Ok(mut entries) => {
+                // When picking, only what can be chosen or entered is shown.
+                if let Some(pick) = &pick {
+                    entries.retain(|entry| pick.shows(&entry.name, entry.is_dir));
+                }
+                entries
+            }
+            Err(error) => {
+                self.status = Status::error(error);
+                // Stop offering a folder that can no longer be opened.
+                self.frecency.remove(&listing.path);
+                return self.save_frecency();
+            }
+        };
+
+        let moved = listing.path != browser.cwd;
+        let arrived = browser.apply(&listing, entries);
+        if moved && focused {
+            self.pending.clear();
+            if !self.status.is_error {
+                self.status = Status::default();
+            }
+        }
+
+        let mut tasks = vec![self.reveal_cursor(listing.browser)];
+        if arrived {
+            tasks.push(self.record_visit(&listing.path));
+        }
+        tasks.push(self.peek_parent(listing.browser));
+        // Asked afresh with every listing, so it keeps up with what is
+        // copied in and deleted.
+        let folder = listing.path.clone();
+        tasks.push(Task::perform(
+            async move {
+                let asked = folder.clone();
+                let free = tokio::task::spawn_blocking(move || dhd_core::space::free(&asked))
+                    .await
+                    .ok()
+                    .flatten();
+                (folder, free)
+            },
+            |(folder, free)| Message::FreeSpace(folder, free),
+        ));
+        Task::batch(tasks)
+    }
+
+    /// In the Miller layout, fetches the names in a file list's parent folder
+    /// for the column beside it.
+    fn peek_parent(&mut self, id: BrowserId) -> Task<Message> {
+        if self.config.layout.mode != Mode::Miller {
+            return Task::none();
+        }
+        let parent_of = self
+            .browser_by_id(id)
+            .and_then(|browser| browser.cwd.parent().map(Path::to_path_buf));
+        let options = self.list_options(parent_of.as_deref().unwrap_or(Path::new("/")));
+        let Some(browser) = self.browser_by_id(id) else {
+            return Task::none();
+        };
+        let Some(parent) = browser.cwd.parent().map(Path::to_path_buf) else {
+            browser.parent = None;
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                let names = {
+                    let parent = parent.clone();
+                    tokio::task::spawn_blocking(move || dhd_core::list_names(&parent, &options))
+                        .await
+                };
+                (parent, names.ok().and_then(Result::ok).unwrap_or_default())
+            },
+            move |(path, names)| Message::Peeked {
+                browser: id,
+                path,
+                names,
+            },
+        )
+    }
+
+    /// Picks up config edits and changes made by other programs to the
+    /// directories on screen. Background tabs are checked when they come to
+    /// the front.
+    fn watch(&mut self) -> Task<Message> {
+        // Drives plugged in or taken out, and anything mounted or unmounted.
+        let stamp = dhd_core::devices::fingerprint();
+        // Mounts made by the desktop's own network layer do not show in the
+        // kernel's tables, so those are looked at again every few seconds.
+        self.watch_ticks = self.watch_ticks.wrapping_add(1);
+        let system = if stamp != self.device_stamp {
+            self.device_stamp = stamp;
+            Task::batch([self.load_devices(), self.load_remotes()])
+        } else if self.watch_ticks.is_multiple_of(8) {
+            self.load_remotes()
+        } else {
+            Task::none()
+        };
+        Task::batch([system, self.watch_files()])
+    }
+
+    fn watch_files(&mut self) -> Task<Message> {
+        if let Some(dir) = &self.plugin_dir {
+            let stamp = dhd_plugin::stamp(dir);
+            if stamp != self.plugin_stamp {
+                self.plugin_stamp = stamp;
+                self.reload_plugins();
+            }
+        }
+        if let Some(path) = self.config_path.clone() {
+            let stamp = modified(&path);
+            if stamp != self.config_stamp {
+                self.config_stamp = stamp;
+                return self.reload_config(&path);
+            }
+        }
+        // The desktop's colours changed: a new wallpaper, most likely.
+        if self
+            .palette_stamp
+            .iter()
+            .any(|(path, stamp)| modified(path) != *stamp)
+        {
+            let theme = self.config.theme.clone();
+            if let Some(complaint) = self.restyle(&theme) {
+                self.status = Status::error(complaint);
+            }
+            self.previews.clear();
+            return self.sync_preview();
+        }
+        // Lists are brought up to date when an operation ends, not while it
+        // is half-way.
+        if !self.jobs.is_empty() {
+            return Task::none();
+        }
+
+        let panes: Vec<(BrowserId, PathBuf, Option<SystemTime>)> = self
+            .tab()
+            .panes
+            .iter()
+            .map(|browser| (browser.id, browser.cwd.clone(), browser.cwd_stamp))
+            .collect();
+        Task::batch(panes.into_iter().map(|(id, cwd, stamp)| {
+            if !cwd.is_dir() {
+                // The directory was removed or unmounted: fall back to the
+                // nearest ancestor that still exists.
+                let ancestor = cwd
+                    .ancestors()
+                    .find(|path| path.is_dir())
+                    .unwrap_or(Path::new("/"))
+                    .to_path_buf();
+                self.status = Status::error(format!("{} is gone", cwd.display()));
+                self.list_in(id, ancestor, Focus::Top, History::Unchanged)
+            } else if modified(&cwd) != stamp {
+                self.refresh_in(id)
+            } else {
+                Task::none()
+            }
+        }))
+    }
+
+    /// Works the look out again from the theme and the desktop's colours.
+    /// Returns what is wrong with either, if anything.
+    fn restyle(&mut self, theme: &dhd_config::Theme) -> Option<String> {
+        let (style, stamp, complaint, name) = styled(
+            theme,
+            self.chosen_theme.as_deref(),
+            self.config_dir.as_deref(),
+            self.gtk_css.as_deref(),
+        );
+        self.theme = style.iced_theme();
+        self.style = style;
+        self.palette_stamp = stamp;
+        self.theme_name = name;
+        complaint
+    }
+
+    fn reload_config(&mut self, path: &Path) -> Task<Message> {
+        let config = match Config::load(path) {
+            Ok(config) => config,
+            Err(error) => {
+                // Keep running on the last good config.
+                self.status = Status::error(error.to_string());
+                return Task::none();
+            }
+        };
+
+        let (keymap, warnings) = build_keymap(&config.keymap, &self.plugins);
+        self.status = match warnings.first() {
+            Some(warning) => Status::error(warning.clone()),
+            None => Status::info("Config reloaded"),
+        };
+        self.keymap = keymap;
+        // Naming another theme in the config file ends a pick made here.
+        if config.theme.name != self.config.theme.name {
+            self.chosen_theme = None;
+        }
+        let complaint = self.restyle(&config.theme);
+        if let (false, Some(complaint)) = (self.status.is_error, complaint) {
+            self.status = Status::error(complaint);
+        }
+        if config.theme.icons != self.config.theme.icons {
+            let (icons, complaint) =
+                desktop_icons(&config.theme.icons, &self.icon_sources, &self.apps);
+            self.desktop_icons = icons;
+            match (&self.desktop_icons, complaint) {
+                (_, Some(complaint)) if !self.status.is_error => {
+                    self.status = Status::error(complaint);
+                }
+                // Says which theme "desktop" turned out to be.
+                (Some(icons), None) if !self.status.is_error => {
+                    self.status = Status::info(format!("Icons from the {} theme", icons.name));
+                }
+                _ => {}
+            }
+        }
+        if config.general.show_hidden != self.config.general.show_hidden {
+            self.show_hidden = config.general.show_hidden;
+        }
+        if config.sidebar != self.config.sidebar {
+            self.places = places_for(&config.sidebar, &self.plugins);
+        }
+        // A sort order chosen while running holds until the config's changes.
+        if (
+            config.general.sort,
+            config.general.sort_reverse,
+            config.general.sort_scope,
+        ) != (
+            self.config.general.sort,
+            self.config.general.sort_reverse,
+            self.config.general.sort_scope,
+        ) {
+            self.sort = config.general.sort;
+            self.sort_reverse = config.general.sort_reverse;
+        }
+
+        // Switching to or from the dual layout splits or unsplits the tabs
+        // that are open.
+        let mode_changed = config.layout.mode != self.config.layout.mode;
+        self.config = config;
+        self.previews.clear();
+        if mode_changed {
+            for tab in 0..self.tabs.len() {
+                match (self.config.layout.mode, self.tabs[tab].is_split()) {
+                    (Mode::Dual, false) => self.split(tab),
+                    (Mode::Single | Mode::Miller, true) => self.unsplit(tab),
+                    _ => {}
+                }
+            }
+        }
+
+        // Sorting and hidden-file settings may have changed, and row sizes
+        // with them.
+        Task::batch([self.layout_changed(), self.refresh_all()])
+    }
+
+    // --- Cursor and scrolling ---------------------------------------------
+
+    /// The height of the file lists as worked out from the window: its
+    /// height minus the bars, the column header and the separators.
+    fn estimated_viewport(&self) -> f32 {
+        let style = &self.style;
+        let mut chrome = style.header_height() + style.bar_height() + style.row_height + 2.0;
+        if self.framed() {
+            chrome += 2.0;
+        }
+        if self.pick.is_some() {
+            chrome += style.bar_height() + 1.0;
+        }
+        if self.tabs.len() > 1 {
+            chrome += style.bar_height() + 1.0;
+        }
+        if self.tab().is_split() {
+            chrome += style.row_height;
+        }
+        (self.window_height - chrome).max(style.row_height)
+    }
+
+    /// The height of a file list: as measured by its scrollable, or else
+    /// estimated.
+    pub(crate) fn viewport_height(&self, browser: &Browser) -> f32 {
+        browser
+            .viewport_height
+            .unwrap_or_else(|| self.estimated_viewport())
+    }
+
+    fn page_rows(&self) -> isize {
+        let height = self.viewport_height(self.browser());
+        ((height / self.style.row_height) as isize - 1).max(1)
+    }
+
+    fn move_cursor(&mut self, delta: isize) -> Task<Message> {
+        let browser = self.browser();
+        let last = browser.entries.len().saturating_sub(1) as isize;
+        self.set_cursor((browser.cursor as isize + delta).clamp(0, last) as usize)
+    }
+
+    fn set_cursor(&mut self, index: usize) -> Task<Message> {
+        let browser = self.browser_mut();
+        browser.cursor = index.min(browser.entries.len().saturating_sub(1));
+        let id = browser.id;
+        self.reveal_cursor(id)
+    }
+
+    /// Scrolls a file list just far enough to show its cursor row.
+    fn reveal_cursor(&mut self, id: BrowserId) -> Task<Message> {
+        let row_height = self.style.row_height;
+        let estimate = self.estimated_viewport();
+        let Some(browser) = self.browser_by_id(id) else {
+            return Task::none();
+        };
+        let height = browser.viewport_height.unwrap_or(estimate);
+        match browser.reveal(row_height, height) {
+            Some(y) => operation::scroll_to(browser.scroll_id(), AbsoluteOffset { x: 0.0, y }),
+            None => Task::none(),
+        }
+    }
+
+    pub(crate) fn pending_keys(&self) -> String {
+        display_sequence(&self.pending)
+    }
+}
+
+/// The parts of the drive handling that reach outside the program.
+#[cfg(not(test))]
+mod system {
+    use std::path::{Path, PathBuf};
+
+    use dhd_core::devices::{self, Volume};
+    use dhd_core::remote::{self, Remote};
+
+    pub fn connect(address: &str) -> Result<PathBuf, String> {
+        remote::connect(address)
+    }
+
+    pub fn disconnect(remote: &Remote) -> Result<(), String> {
+        remote::disconnect(remote)
+    }
+
+    pub fn volumes() -> Result<Vec<Volume>, String> {
+        devices::list()
+    }
+
+    pub fn mount(device: &Path) -> Result<PathBuf, String> {
+        devices::mount(device)
+    }
+
+    /// Unmounts; a removable drive is powered off as well, which is what
+    /// the result says.
+    pub fn eject(volume: &Volume) -> Result<bool, String> {
+        if volume.removable {
+            devices::eject(volume)
+        } else {
+            devices::unmount(&volume.device).map(|()| false)
+        }
+    }
+
+    /// Where a pane goes when the drive it shows is ejected.
+    pub fn refuge(_mount_point: &Path) -> PathBuf {
+        dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+    }
+}
+
+/// Tests never touch real drives: mounting and ejecting only happen to the
+/// pretend devices a test sets up.
+#[cfg(test)]
+mod system {
+    use std::path::{Path, PathBuf};
+
+    use dhd_core::devices::Volume;
+    use dhd_core::remote::{self, Remote, Via};
+
+    use super::tests::{CONNECTABLE, EJECTED, MOUNTABLE};
+
+    pub fn connect(address: &str) -> Result<PathBuf, String> {
+        CONNECTABLE
+            .lock()
+            .unwrap()
+            .get(address)
+            .cloned()
+            .ok_or_else(|| format!("Could not connect to {address}"))
+    }
+
+    pub fn disconnect(remote: &Remote) -> Result<(), String> {
+        if remote.via == Via::Gvfs {
+            EJECTED.lock().unwrap().push(remote.path.clone());
+            return Ok(());
+        }
+        // The refusals run no program.
+        remote::disconnect(remote)
+    }
+
+    pub fn mount(device: &Path) -> Result<PathBuf, String> {
+        MOUNTABLE
+            .lock()
+            .unwrap()
+            .get(device)
+            .cloned()
+            .ok_or_else(|| format!("mounting {}: Not authorized", device.display()))
+    }
+
+    pub fn eject(volume: &Volume) -> Result<bool, String> {
+        EJECTED.lock().unwrap().push(volume.device.clone());
+        Ok(volume.removable)
+    }
+
+    pub fn refuge(mount_point: &Path) -> PathBuf {
+        mount_point.parent().unwrap_or(Path::new("/")).to_path_buf()
+    }
+}
+
+/// Puts text on the clipboard, through the window's own connection to the
+/// compositor: no helper program is needed.
+#[cfg(not(test))]
+fn copy_to_clipboard(text: String) -> Task<Message> {
+    iced::clipboard::write(text)
+}
+
+/// Tests leave the real clipboard alone and note what would have gone there.
+#[cfg(test)]
+fn copy_to_clipboard(text: String) -> Task<Message> {
+    tests::COPIED.with_borrow_mut(|copied| copied.push(text));
+    Task::none()
+}
+
+/// Reads what [`App::save_sorts`] wrote.
+fn read_sorts(file: &Path) -> std::collections::HashMap<PathBuf, (dhd_config::Sort, bool)> {
+    let mut sorts = std::collections::HashMap::new();
+    for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
+        let mut fields = line.splitn(3, '\t');
+        let (Some(by), Some(reverse), Some(folder)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let sort = match by {
+            "name" => dhd_config::Sort::Name,
+            "size" => dhd_config::Sort::Size,
+            "modified" => dhd_config::Sort::Modified,
+            _ => continue,
+        };
+        sorts.insert(PathBuf::from(folder), (sort, reverse == "1"));
+    }
+    sorts
+}
+
+/// The tabs a run closed with.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Session {
+    /// For each tab, the pane that had the keyboard and the panes' folders.
+    tabs: Vec<(usize, Vec<PathBuf>)>,
+    /// The tab that was in front.
+    active: usize,
+}
+
+/// Reads what [`App::save_session`] wrote. Folders that have gone since are
+/// left out, and a tab with none left is too.
+fn read_session(file: &Path) -> Session {
+    let mut session = Session::default();
+    for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
+        let (in_front, line) = match line.strip_prefix('*') {
+            Some(rest) => (true, rest),
+            None => (false, line),
+        };
+        let mut fields = line.split('\t');
+        let focus: usize = fields
+            .next()
+            .and_then(|focus| focus.parse().ok())
+            .unwrap_or(0);
+        let folders: Vec<PathBuf> = fields
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_absolute() && folder.is_dir())
+            // A tab is one pane or two.
+            .take(2)
+            .collect();
+        if folders.is_empty() {
+            continue;
+        }
+        if in_front {
+            session.active = session.tabs.len();
+        }
+        session.tabs.push((focus, folders));
+    }
+    session
+}
+
+/// The places the sidebar starts with: the config's or the usual ones, then
+/// any that plugins add.
+fn places_for(sidebar: &dhd_config::Sidebar, plugins: &dhd_plugin::Host) -> Vec<Place> {
+    let mut places = config_places(sidebar);
+    for added in plugins.places() {
+        if !places.iter().any(|place| place.path == added.path) {
+            places.push(Place {
+                name: added.name.clone(),
+                path: added.path.clone(),
+            });
+        }
+    }
+    places
+}
+
+fn config_places(sidebar: &dhd_config::Sidebar) -> Vec<Place> {
+    let Some(places) = &sidebar.places else {
+        return dhd_core::default_places();
+    };
+    let home = dirs::home_dir();
+    places
+        .iter()
+        .map(|place| {
+            let path = dhd_core::goto::resolve(
+                &place.path,
+                home.as_deref().unwrap_or(Path::new("/")),
+                home.as_deref(),
+            );
+            Place {
+                name: place.name.clone().unwrap_or_else(|| bookmark_name(&path)),
+                path,
+            }
+        })
+        .collect()
+}
+
+/// What a bookmarked folder is listed as: its own name.
+pub(crate) fn bookmark_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// The bookmarks kept from earlier runs: a path a line.
+fn read_bookmarks(file: &Path) -> Vec<Place> {
+    let mut bookmarks: Vec<Place> = Vec::new();
+    for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
+        let path = PathBuf::from(line);
+        if path.is_absolute() && !bookmarks.iter().any(|mark| mark.path == path) {
+            bookmarks.push(Place {
+                name: bookmark_name(&path),
+                path,
+            });
+        }
+    }
+    bookmarks
+}
+
+/// The files the followed colours came from, each with when it last
+/// changed, so a change to them is noticed.
+type Stamp = Vec<(PathBuf, Option<SystemTime>)>;
+
+/// The look for a theme, with the colours the desktop gives filled in; the
+/// files those came from, stamped, so a change to them is noticed; and what
+/// is wrong with the colours or the theme, if anything.
+fn styled(
+    theme: &dhd_config::Theme,
+    chosen: Option<&str>,
+    config_dir: Option<&Path>,
+    gtk_css: Option<&Path>,
+) -> (Style, Stamp, Option<String>, String) {
+    use dhd_config::themes;
+
+    let found = themes::resolve(
+        theme,
+        chosen,
+        themes::Sources {
+            config_dir,
+            gtk_css,
+        },
+    );
+    let style = Style::new(&found.theme);
+    let stamp = found
+        .files
+        .into_iter()
+        .map(|file| {
+            let changed = modified(&file);
+            (file, changed)
+        })
+        .collect();
+    let complaint = found.complaint.or_else(|| style.syntax_warning.clone());
+    (style, stamp, complaint, found.name)
+}
+
+/// Does something to the window. Tests have no window, and a task that
+/// waits for one would never end, so there it does nothing.
+#[cfg(not(test))]
+fn with_window<T: Send + 'static>(act: impl Fn(window::Id) -> Task<T> + Send + 'static) -> Task<T> {
+    window::latest().and_then(act)
+}
+
+#[cfg(test)]
+fn with_window<T>(_act: impl Fn(window::Id) -> Task<T>) -> Task<T> {
+    Task::none()
+}
+
+/// Loads the plugins in a folder. Their commands may not take the name of a
+/// built-in action, since both are bound by name in the config file.
+fn load_plugins(dir: Option<&Path>) -> Host {
+    let reserved: Vec<&str> = Action::ALL
+        .iter()
+        .map(|action| action.name())
+        .chain(["none"])
+        .collect();
+    match dir {
+        Some(dir) => Host::start(dir, &reserved),
+        None => Host::default(),
+    }
+}
+
+fn build_keymap(config: &KeymapConfig, plugins: &Host) -> (Keymap, Vec<String>) {
+    let commands: Vec<PluginCommand> = plugins
+        .commands()
+        .iter()
+        .map(|command| PluginCommand {
+            name: &command.name,
+            key: command.key.as_deref(),
+        })
+        .collect();
+    Keymap::build_with(config, &commands)
+}
+
+fn on_event(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key,
+            modifiers,
+            ..
+        }) => Some(Message::Key {
+            key: modified_key,
+            modifiers,
+            captured: status == event::Status::Captured,
+        }),
+        Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
+        _ => None,
+    }
+}
+
+/// The desktop's icons, if the config's `[theme] icons` asks for any, and
+/// what to say when the theme it asks for is not there.
+fn desktop_icons(
+    setting: &str,
+    icons: &dhd_core::icontheme::Sources,
+    apps: &dhd_core::apps::Sources,
+) -> (Option<crate::icons::Desktop>, Option<String>) {
+    if setting == "dhd" || setting.is_empty() {
+        return (None, None);
+    }
+    match crate::icons::Desktop::load(setting, icons, apps) {
+        Ok(found) => (Some(found), None),
+        Err(complaint) => (None, Some(complaint)),
+    }
+}
+
+/// How many applications are remembered for each kind of file.
+const RECENT_APPS: usize = 3;
+
+/// Reads what [`App::remember_app`] wrote.
+fn read_recent_apps(file: &Path) -> std::collections::HashMap<String, Vec<String>> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t').map(str::to_string);
+            let kind = fields.next().filter(|kind| !kind.is_empty())?;
+            Some((kind, fields.take(RECENT_APPS).collect()))
+        })
+        .collect()
+}
+
+/// How many operations back undo reaches.
+const UNDO_DEPTH: usize = 20;
+
+/// Where trashed things go: the desktop's trash.
+#[cfg(not(test))]
+fn the_bin(_state_dir: Option<&Path>) -> Arc<dyn Bin> {
+    Arc::new(dhd_core::undo::DesktopBin)
+}
+
+/// Tests must never touch the desktop's trash, so there it is a folder
+/// beside the state folder.
+#[cfg(test)]
+fn the_bin(state_dir: Option<&Path>) -> Arc<dyn Bin> {
+    let folder = state_dir
+        .and_then(Path::parent)
+        .map_or_else(std::env::temp_dir, Path::to_path_buf);
+    Arc::new(dhd_core::undo::FolderBin::new(folder.join("bin")))
+}
+
+/// Starts a program and leaves it running on its own.
+#[cfg(not(test))]
+fn launch(command: &[std::ffi::OsString]) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    let Some((program, arguments)) = command.split_first() else {
+        return Ok(());
+    };
+    let mut child = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Waited for, so that it is not left a zombie when it ends.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Tests must never start real applications, so there the command is only
+/// written down.
+#[cfg(test)]
+fn launch(command: &[std::ffi::OsString]) -> std::io::Result<()> {
+    tests::LAUNCHED.with_borrow_mut(|launched| {
+        launched.push(
+            command
+                .iter()
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect(),
+        )
+    });
+    Ok(())
+}
+
+/// Opens a file with the desktop's default application for it.
+#[cfg(not(test))]
+fn open_externally(path: &Path) -> std::io::Result<()> {
+    open::that_detached(path)
+}
+
+/// Tests must never start real applications, so there the request is only
+/// written down.
+#[cfg(test)]
+fn open_externally(path: &Path) -> std::io::Result<()> {
+    tests::OPENED.with_borrow_mut(|opened| opened.push(path.to_path_buf()));
+    Ok(())
+}
+
+/// Seconds since the Unix epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+#[cfg(test)]
+mod tests;

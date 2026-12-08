@@ -1,0 +1,3826 @@
+//! Drives the real update loop without a window: key presses go in as
+//! messages, and the tasks that `update` returns are run to completion.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use iced::futures::StreamExt;
+use iced::keyboard::key::Named;
+use iced_runtime::Action as RuntimeAction;
+use iced_runtime::task::into_stream;
+
+use super::*;
+use crate::previewer::Content;
+
+/// Pretend devices that can be mounted, and where. Kept apart by each test
+/// using device paths inside its own temporary folder.
+pub(super) static MOUNTABLE: std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Pretend server addresses and the folders that show them.
+pub(super) static CONNECTABLE: std::sync::Mutex<std::collections::BTreeMap<String, PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Devices and network folders the app asked to eject.
+pub(super) static EJECTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+thread_local! {
+    /// Text the app put on the clipboard.
+    pub(super) static COPIED: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Files the app asked to open with their default application. Each test
+    /// runs `update` on its own thread, so each sees only its own.
+    /// The commands "Open with" would have started.
+    pub(super) static LAUNCHED: std::cell::RefCell<Vec<Vec<String>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    pub(super) static OPENED: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct Harness {
+    /// Where this run keeps its visit history.
+    state: PathBuf,
+    app: App,
+    runtime: tokio::runtime::Runtime,
+    exited: bool,
+    root: PathBuf,
+    config: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Harness {
+    /// A directory tree to browse:
+    ///
+    /// ```text
+    /// root/
+    ///   alpha/        (contains inner.txt)
+    ///   beta/         (empty)
+    ///   .hidden
+    ///   one.txt
+    ///   two.txt
+    ///   three.tar.gz
+    /// ```
+    fn new() -> Self {
+        Self::with_config("")
+    }
+
+    fn with_config(config_text: &str) -> Self {
+        Self::with_tabs(config_text, &[""])
+    }
+
+    /// Starts with one tab for each of the given folders, named relative to
+    /// the root.
+    fn with_tabs(config_text: &str, folders: &[&str]) -> Self {
+        Self::start(config_text, folders, None)
+    }
+
+    /// Started to choose something for another program.
+    fn picking(pick: crate::pick::Pick) -> Self {
+        Self::start("", &[""], Some(pick))
+    }
+
+    fn chosen(&self) -> Option<Vec<PathBuf>> {
+        self.app.pick.as_ref().and_then(|pick| pick.chosen())
+    }
+
+    fn start(config_text: &str, folders: &[&str], pick: Option<crate::pick::Pick>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap().join("root");
+        fs::create_dir_all(root.join("alpha")).unwrap();
+        fs::create_dir_all(root.join("beta")).unwrap();
+        fs::write(root.join("alpha/inner.txt"), "inner").unwrap();
+        fs::write(root.join(".hidden"), "").unwrap();
+        fs::write(root.join("one.txt"), "1").unwrap();
+        fs::write(root.join("two.txt"), "2").unwrap();
+        fs::write(root.join("three.tar.gz"), "3").unwrap();
+
+        let config = dir.path().join("config.toml");
+        if !config_text.is_empty() {
+            fs::write(&config, config_text).unwrap();
+        }
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        // A file among the folders stands for its folder, as on the command
+        // line.
+        let named: Vec<PathBuf> = folders
+            .iter()
+            .map(|folder| match *folder {
+                "" => root.clone(),
+                folder => root.join(folder),
+            })
+            .collect();
+        let (app, task) = App::new(Args {
+            start_dirs: named
+                .iter()
+                .map(|path| match path.is_file() {
+                    true => path.parent().unwrap().to_path_buf(),
+                    false => path.clone(),
+                })
+                .collect(),
+            reveal: named
+                .iter()
+                .map(|path| path.is_file().then(|| path.clone()))
+                .collect(),
+            config_path: Some(config.clone()),
+            state_dir: Some(dir.path().join("state")),
+            // Never the real desktop's colours: a file tests can write.
+            gtk_css: Some(dir.path().join("gtk-4.0/gtk.css")),
+            // Never the real desktop's applications: folders tests can fill.
+            apps: dhd_core::apps::Sources {
+                data_dirs: vec![dir.path().join("share")],
+                mimeapps: vec![dir.path().join("mimeapps.list")],
+            },
+            // Nor its icons.
+            icons: dhd_core::icontheme::Sources {
+                icon_dirs: vec![dir.path().join("icons")],
+                settings: vec![dir.path().join("kdeglobals")],
+            },
+            desktop: super::Desktop::Other,
+            rounded: true,
+            restore: false,
+            pick,
+            print0: false,
+        });
+        let mut harness = Self {
+            state: dir.path().join("state"),
+            app,
+            runtime,
+            exited: false,
+            root,
+            config,
+            _dir: dir,
+        };
+        harness.pump(task);
+        harness
+    }
+
+    /// Runs a task, feeding every message it produces back into `update`,
+    /// until nothing is left to do.
+    fn pump(&mut self, task: Task<Message>) {
+        let mut queue = vec![task];
+        while let Some(task) = queue.pop() {
+            let Some(stream) = into_stream(task) else {
+                continue;
+            };
+            let actions: Vec<_> = self.runtime.block_on(stream.collect());
+            for action in actions {
+                match action {
+                    RuntimeAction::Output(message) => queue.push(self.app.update(message)),
+                    RuntimeAction::Exit => self.exited = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, message: Message) {
+        let task = self.app.update(message);
+        self.pump(task);
+    }
+
+    /// Starts again over the same folders, config and state, as when run
+    /// with no folder named.
+    fn reopen(&mut self) {
+        let dir = self.config.parent().unwrap().to_path_buf();
+        let (app, task) = App::new(Args {
+            start_dirs: vec![self.root.clone()],
+            reveal: vec![None],
+            config_path: Some(self.config.clone()),
+            state_dir: Some(self.state.clone()),
+            gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
+            apps: dhd_core::apps::Sources {
+                data_dirs: vec![dir.join("share")],
+                mimeapps: vec![dir.join("mimeapps.list")],
+            },
+            icons: dhd_core::icontheme::Sources {
+                icon_dirs: vec![dir.join("icons")],
+                settings: vec![dir.join("kdeglobals")],
+            },
+            desktop: super::Desktop::Other,
+            rounded: true,
+            restore: true,
+            pick: None,
+            print0: false,
+        });
+        self.app = app;
+        self.exited = false;
+        self.pump(task);
+    }
+
+    /// Presses keys written in config notation: `"j"`, `"g g"`, `"ctrl+d"`.
+    fn keys(&mut self, sequence: &str) {
+        for token in sequence.split_whitespace() {
+            self.send(key_message(token, false));
+        }
+    }
+
+    fn names(&self) -> Vec<&str> {
+        self.app
+            .browser()
+            .entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect()
+    }
+
+    fn under_cursor(&self) -> &str {
+        &self.app.browser().current().unwrap().name
+    }
+
+    fn cursor_to(&mut self, name: &str) {
+        let browser = self.app.browser_mut();
+        browser.cursor = browser
+            .entries
+            .iter()
+            .position(|e| e.name == name)
+            .unwrap_or_else(|| panic!("{name} is not listed"));
+        // Any update lets the preview catch up with the cursor.
+        self.send(Message::Progress);
+    }
+
+    /// The folder each tab's focused pane shows, by name.
+    fn tab_titles(&self) -> Vec<String> {
+        self.app
+            .tabs
+            .iter()
+            .map(|tab| tab.browser().title())
+            .collect()
+    }
+
+    /// The folder each pane of the tab on screen shows, by name.
+    fn pane_titles(&self) -> Vec<String> {
+        self.app.tab().panes.iter().map(Browser::title).collect()
+    }
+
+    /// Pretends an operation over `total` paths is running, and returns its
+    /// control so a test can move it along.
+    fn fake_job(&mut self, verb: &'static str, total: usize) -> Arc<Control> {
+        let control = Arc::new(Control::new());
+        self.app.last_job_id += 1;
+        self.app.jobs.push(Job {
+            id: self.app.last_job_id,
+            verb,
+            total,
+            control: control.clone(),
+        });
+        control
+    }
+
+    /// What the preview pane shows for the entry under the cursor.
+    fn preview(&self) -> Option<&Content> {
+        self.app.previews.content_for(self.app.browser().current()?)
+    }
+
+    /// The preview, which must be text.
+    fn preview_text(&self) -> &str {
+        match self.preview() {
+            Some(Content::Text(text)) => text,
+            other => panic!("expected a text preview, got {other:?}"),
+        }
+    }
+
+    /// Saves a plugin beside the config file and lets the watcher find it.
+    fn write_plugin(&mut self, name: &str, source: &str) {
+        let dir = self.config.parent().unwrap().join("plugins");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(name), source).unwrap();
+        self.app.plugin_stamp.clear();
+        self.send(Message::Watch);
+    }
+
+    fn write_config(&mut self, text: &str) {
+        fs::write(&self.config, text).unwrap();
+        // Make sure the watcher sees a different timestamp.
+        self.app.config_stamp = None;
+        self.send(Message::Watch);
+    }
+}
+
+/// Builds the key event iced would deliver for a chord in config notation.
+fn key_message(token: &str, captured: bool) -> Message {
+    let mut modifiers = Modifiers::empty();
+    let mut rest = token;
+    for (prefix, flag) in [
+        ("ctrl+", Modifiers::CTRL),
+        ("alt+", Modifiers::ALT),
+        ("shift+", Modifiers::SHIFT),
+    ] {
+        if let Some(stripped) = rest.strip_prefix(prefix) {
+            modifiers |= flag;
+            rest = stripped;
+        }
+    }
+
+    let named = match rest.to_ascii_lowercase().as_str() {
+        "enter" => Some(Named::Enter),
+        "esc" => Some(Named::Escape),
+        "backspace" => Some(Named::Backspace),
+        "delete" => Some(Named::Delete),
+        "space" => Some(Named::Space),
+        "up" => Some(Named::ArrowUp),
+        "down" => Some(Named::ArrowDown),
+        "left" => Some(Named::ArrowLeft),
+        "right" => Some(Named::ArrowRight),
+        "f2" => Some(Named::F2),
+        "f3" => Some(Named::F3),
+        "f5" => Some(Named::F5),
+        "f6" => Some(Named::F6),
+        "tab" => Some(Named::Tab),
+        _ => None,
+    };
+    let key = match named {
+        Some(named) => Key::Named(named),
+        None => {
+            assert_eq!(rest.chars().count(), 1, "unknown test key {token:?}");
+            if rest.chars().all(char::is_uppercase) {
+                modifiers |= Modifiers::SHIFT;
+            }
+            Key::Character(rest.into())
+        }
+    };
+    Message::Key {
+        key,
+        modifiers,
+        captured,
+    }
+}
+
+fn exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+#[test]
+fn starts_with_a_sorted_listing() {
+    let h = Harness::new();
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert_eq!(
+        h.names(),
+        ["alpha", "beta", "one.txt", "three.tar.gz", "two.txt"]
+    );
+    assert_eq!(h.app.browser().cursor, 0);
+    assert!(!h.app.status.is_error, "{}", h.app.status.text);
+}
+
+#[test]
+fn vim_keys_move_the_cursor() {
+    let mut h = Harness::new();
+    h.keys("j j");
+    assert_eq!(h.under_cursor(), "one.txt");
+    h.keys("k");
+    assert_eq!(h.under_cursor(), "beta");
+    h.keys("G");
+    assert_eq!(h.under_cursor(), "two.txt");
+    h.keys("j");
+    assert_eq!(h.under_cursor(), "two.txt", "cursor stops at the end");
+
+    h.keys("g");
+    assert_eq!(h.app.pending_keys(), "g", "first key of a sequence waits");
+    assert_eq!(h.under_cursor(), "two.txt");
+    h.keys("g");
+    assert_eq!(h.under_cursor(), "alpha");
+    assert!(h.app.pending.is_empty());
+
+    h.keys("g z j");
+    assert_eq!(h.under_cursor(), "beta", "a dead sequence is dropped");
+}
+
+#[test]
+fn enters_directories_and_keeps_history() {
+    let mut h = Harness::new();
+    h.keys("j l");
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+    assert!(h.app.browser().entries.is_empty());
+
+    h.keys("h");
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert_eq!(h.under_cursor(), "beta", "cursor returns to where we were");
+
+    h.keys("H");
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+    h.keys("H");
+    assert_eq!(h.app.browser().cwd, h.root);
+    h.keys("L");
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+
+    h.send(Message::GoTo(h.root.join("alpha")));
+    assert_eq!(h.names(), ["inner.txt"]);
+}
+
+#[test]
+fn unreadable_directory_keeps_you_where_you_are() {
+    let mut h = Harness::new();
+    h.send(Message::GoTo(h.root.join("does-not-exist")));
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert!(h.app.status.is_error);
+    assert_eq!(h.names().len(), 5);
+}
+
+#[test]
+fn yank_and_paste_copies_marked_entries() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys("space space");
+    assert_eq!(h.app.browser().marked.len(), 2);
+    assert_eq!(h.under_cursor(), "two.txt", "marking moves down");
+
+    h.keys("y");
+    assert!(h.app.browser().marked.is_empty());
+    h.cursor_to("beta");
+    h.keys("l p");
+
+    assert_eq!(h.names(), ["one.txt", "three.tar.gz"]);
+    assert!(exists(&h.root.join("one.txt")), "copy keeps the source");
+    assert!(h.app.yanked.is_some(), "a copy can be pasted again");
+    assert!(!h.app.status.is_error, "{}", h.app.status.text);
+
+    h.keys("p");
+    assert_eq!(
+        h.names(),
+        ["one (1).txt", "one.txt", "three.tar (1).gz", "three.tar.gz"],
+        "pasting twice never overwrites"
+    );
+}
+
+#[test]
+fn cut_and_paste_moves() {
+    let mut h = Harness::new();
+    h.cursor_to("two.txt");
+    h.keys("x");
+    h.cursor_to("alpha");
+    h.keys("l p");
+
+    assert_eq!(h.names(), ["inner.txt", "two.txt"]);
+    assert_eq!(h.under_cursor(), "two.txt");
+    assert!(!exists(&h.root.join("two.txt")));
+    assert!(h.app.yanked.is_none(), "a finished cut is used up");
+}
+
+#[test]
+fn delete_asks_first() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+
+    h.keys("D");
+    assert!(matches!(h.app.prompt, Some(Prompt::ConfirmDelete { .. })));
+    h.keys("j q");
+    assert!(!h.exited, "keys do not reach the keymap during a prompt");
+    assert_eq!(h.under_cursor(), "one.txt");
+    h.keys("n");
+    assert!(h.app.prompt.is_none());
+    assert!(exists(&h.root.join("one.txt")));
+
+    h.keys("D esc");
+    assert!(exists(&h.root.join("one.txt")));
+
+    h.keys("D y");
+    assert!(!exists(&h.root.join("one.txt")));
+    assert_eq!(h.names(), ["alpha", "beta", "three.tar.gz", "two.txt"]);
+    assert_eq!(
+        h.under_cursor(),
+        "three.tar.gz",
+        "cursor stays on the same row"
+    );
+}
+
+#[test]
+fn delete_removes_every_marked_entry() {
+    let mut h = Harness::new();
+    h.keys("ctrl+a D enter");
+    assert!(h.names().is_empty());
+    assert!(!exists(&h.root.join("alpha")));
+    assert!(
+        exists(&h.root.join(".hidden")),
+        "unlisted files are untouched"
+    );
+}
+
+#[test]
+fn rename_through_the_prompt() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys("r");
+    assert!(
+        matches!(&h.app.prompt, Some(Prompt::Rename { input, .. }) if input == "one.txt"),
+        "the prompt starts with the current name"
+    );
+
+    // Typing goes to the focused text input, which reports each key as
+    // captured; none of it may act on the file list.
+    h.send(key_message("q", true));
+    h.send(Message::PromptInput("uno.txt".into()));
+    h.send(Message::PromptSubmit);
+
+    assert!(!h.exited);
+    assert!(h.app.prompt.is_none());
+    assert!(exists(&h.root.join("uno.txt")));
+    assert!(!exists(&h.root.join("one.txt")));
+    assert_eq!(h.under_cursor(), "uno.txt");
+}
+
+#[test]
+fn rename_onto_an_existing_name_is_refused() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys("r");
+    h.send(Message::PromptInput("two.txt".into()));
+    h.send(Message::PromptSubmit);
+
+    assert!(h.app.status.is_error);
+    assert_eq!(fs::read_to_string(h.root.join("one.txt")).unwrap(), "1");
+    assert_eq!(fs::read_to_string(h.root.join("two.txt")).unwrap(), "2");
+}
+
+#[test]
+fn new_folder_through_the_prompt() {
+    let mut h = Harness::new();
+    h.keys("a");
+    assert!(matches!(h.app.prompt, Some(Prompt::NewDir { .. })));
+    h.send(Message::PromptInput("gamma".into()));
+    h.send(Message::PromptSubmit);
+
+    assert!(h.root.join("gamma").is_dir());
+    assert_eq!(h.under_cursor(), "gamma");
+
+    h.keys("a esc");
+    assert!(h.app.prompt.is_none());
+}
+
+#[test]
+fn toggles_hidden_files() {
+    let mut h = Harness::new();
+    h.cursor_to("two.txt");
+    h.keys(".");
+    assert!(h.names().contains(&".hidden"));
+    assert_eq!(h.under_cursor(), "two.txt", "cursor follows the entry");
+    h.keys(".");
+    assert!(!h.names().contains(&".hidden"));
+}
+
+#[test]
+fn escape_clears_marks_then_the_yank() {
+    let mut h = Harness::new();
+    h.keys("y space");
+    assert_eq!(h.app.browser().marked.len(), 1);
+    h.keys("esc");
+    assert!(h.app.browser().marked.is_empty());
+    assert!(h.app.yanked.is_some());
+    h.keys("esc");
+    assert!(h.app.yanked.is_none());
+}
+
+#[test]
+fn quit_key_exits() {
+    let mut h = Harness::new();
+    h.keys("q");
+    assert!(h.exited);
+}
+
+#[test]
+fn mouse_selects_and_opens() {
+    let mut h = Harness::new();
+    h.send(Message::RowPressed {
+        browser: 1,
+        index: 3,
+    });
+    assert_eq!(h.under_cursor(), "three.tar.gz");
+    h.send(Message::RowOpened {
+        browser: 1,
+        index: 0,
+    });
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    h.send(Message::RowPressed {
+        browser: 1,
+        index: 99,
+    });
+    assert_eq!(h.app.browser().cursor, 0, "a stale row index is ignored");
+}
+
+#[test]
+fn config_sets_keymap_theme_and_layout() {
+    let h = Harness::with_config(
+        r##"
+        [general]
+        show_hidden = true
+
+        [theme]
+        accent = "#ff8800"
+        row_height = 40
+
+        [layout]
+        panes = ["files"]
+
+        [keymap]
+        preset = "conventional"
+        "##,
+    );
+    assert!(h.names().contains(&".hidden"));
+    assert_eq!(h.app.style.accent, iced::Color::from_rgb8(0xff, 0x88, 0x00));
+    assert_eq!(h.app.style.row_height, 40.0);
+    assert_eq!(h.app.config.layout.panes, [dhd_config::Pane::Files]);
+}
+
+#[test]
+fn config_changes_apply_live() {
+    let mut h = Harness::new();
+    h.keys("j");
+    assert_eq!(h.under_cursor(), "beta");
+
+    h.write_config(
+        r##"
+        [theme]
+        background = "#000000"
+
+        [keymap]
+        preset = "conventional"
+
+        [keymap.bind]
+        "ctrl+j" = "cursor_down"
+        "##,
+    );
+    assert_eq!(h.app.status.text, "Config reloaded");
+    assert_eq!(h.app.style.background, iced::Color::BLACK);
+
+    h.keys("j");
+    assert_eq!(h.under_cursor(), "beta", "vim keys are gone");
+    h.keys("down ctrl+j");
+    assert_eq!(h.under_cursor(), "three.tar.gz");
+    h.keys("f2");
+    assert!(matches!(h.app.prompt, Some(Prompt::Rename { .. })));
+    h.keys("esc ctrl+c");
+    assert!(h.app.yanked.is_some());
+}
+
+#[test]
+fn broken_config_keeps_the_last_good_one() {
+    let mut h = Harness::new();
+    h.write_config("[theme]\naccent = \"not a colour\"");
+    assert!(h.app.status.is_error);
+    assert_eq!(h.app.style.accent, Style::new(&Default::default()).accent);
+
+    h.keys("j");
+    assert_eq!(h.under_cursor(), "beta", "the keymap still works");
+
+    h.write_config("[keymap.bind]\n\"z\" = \"no_such_action\"");
+    assert!(h.app.status.is_error, "a bad binding is reported");
+    assert!(h.app.status.text.contains("no_such_action"));
+}
+
+#[test]
+fn notices_changes_made_outside_the_app() {
+    let mut h = Harness::new();
+    h.cursor_to("two.txt");
+    fs::write(h.root.join("aaa-new.txt"), "").unwrap();
+    h.app.browser_mut().cwd_stamp = None;
+    h.send(Message::Watch);
+
+    assert!(h.names().contains(&"aaa-new.txt"));
+    assert_eq!(h.under_cursor(), "two.txt");
+}
+
+#[test]
+fn falls_back_when_the_current_directory_vanishes() {
+    let mut h = Harness::new();
+    h.keys("l");
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    fs::remove_dir_all(h.root.join("alpha")).unwrap();
+    h.send(Message::Watch);
+
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert!(h.app.status.is_error);
+}
+
+#[test]
+fn scrolls_to_keep_the_cursor_visible() {
+    let mut h = Harness::new();
+    for n in 0..200 {
+        fs::write(h.root.join(format!("file{n:03}")), "").unwrap();
+    }
+    h.keys("ctrl+r");
+    assert_eq!(h.app.browser().entries.len(), 205);
+
+    let row = h.app.style.row_height;
+    h.send(Message::Scrolled {
+        browser: 1,
+        y: 0.0,
+        height: 10.0 * row,
+    });
+    h.keys("G");
+    assert_eq!(
+        h.app.browser().scroll_y,
+        195.0 * row,
+        "last row sits at the bottom edge"
+    );
+    h.keys("g g");
+    assert_eq!(h.app.browser().scroll_y, 0.0);
+    h.keys("ctrl+d");
+    assert_eq!(
+        h.app.browser().cursor,
+        9,
+        "a page is one row short of the viewport"
+    );
+    assert_eq!(h.app.browser().scroll_y, 0.0);
+    h.keys("j");
+    assert_eq!(h.app.browser().scroll_y, row);
+}
+
+/// Types into the open prompt the way the text input reports it.
+fn type_into_prompt(h: &mut Harness, text: &str) {
+    let mut typed = String::new();
+    for c in text.chars() {
+        typed.push(c);
+        h.send(Message::PromptInput(typed.clone()));
+    }
+}
+
+#[test]
+fn search_jumps_as_you_type() {
+    let mut h = Harness::new();
+    h.keys("/");
+    assert!(matches!(h.app.prompt, Some(Prompt::Search { .. })));
+
+    type_into_prompt(&mut h, "t");
+    assert_eq!(h.under_cursor(), "beta", "first name containing t");
+    assert_eq!(h.app.active_query(), Some("t"));
+    type_into_prompt(&mut h, "tw");
+    assert_eq!(h.under_cursor(), "two.txt");
+
+    type_into_prompt(&mut h, "twx");
+    assert_eq!(
+        h.under_cursor(),
+        "alpha",
+        "no match waits where the search began"
+    );
+
+    h.send(Message::PromptInput("tw".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.under_cursor(), "two.txt");
+    assert_eq!(h.app.search.as_deref(), Some("tw"));
+    assert_eq!(h.app.status.text, "1 match for \"tw\"");
+    assert!(!h.app.status.is_error);
+}
+
+#[test]
+fn search_escape_returns_to_where_you_were() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys("/");
+    type_into_prompt(&mut h, "alp");
+    assert_eq!(h.under_cursor(), "alpha", "search wraps around");
+
+    h.keys("esc");
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.under_cursor(), "one.txt");
+    assert!(h.app.search.is_none());
+    assert!(h.app.active_query().is_none());
+}
+
+#[test]
+fn search_next_and_previous_wrap() {
+    let mut h = Harness::new();
+    h.keys("n");
+    assert_eq!(h.app.status.text, "No search yet");
+
+    h.keys("/");
+    type_into_prompt(&mut h, "txt");
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.under_cursor(), "one.txt");
+    assert_eq!(h.app.status.text, "2 matches for \"txt\"");
+
+    h.keys("n");
+    assert_eq!(h.under_cursor(), "two.txt");
+    assert_eq!(h.app.status.text, "Match 2 of 2 for \"txt\"");
+    h.keys("n");
+    assert_eq!(h.under_cursor(), "one.txt", "next wraps to the first match");
+    h.keys("N");
+    assert_eq!(
+        h.under_cursor(),
+        "two.txt",
+        "previous wraps to the last match"
+    );
+    h.keys("N");
+    assert_eq!(h.under_cursor(), "one.txt");
+
+    h.keys("esc");
+    assert!(h.app.search.is_none(), "escape drops the highlight first");
+    h.keys("n");
+    assert_eq!(h.under_cursor(), "one.txt");
+}
+
+#[test]
+fn search_is_smart_case_and_reports_no_match() {
+    let mut h = Harness::new();
+    fs::write(h.root.join("README.md"), "").unwrap();
+    h.keys("ctrl+r /");
+    type_into_prompt(&mut h, "readme");
+    assert_eq!(h.under_cursor(), "README.md");
+    h.keys("esc /");
+    type_into_prompt(&mut h, "Readme");
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.under_cursor(), "alpha");
+    assert!(h.app.status.is_error);
+    assert_eq!(h.app.status.text, "No match for \"Readme\"");
+}
+
+#[test]
+fn empty_search_keeps_the_previous_one() {
+    let mut h = Harness::new();
+    h.keys("/");
+    type_into_prompt(&mut h, "two");
+    h.send(Message::PromptSubmit);
+    h.keys("g g /");
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.under_cursor(), "alpha");
+    assert_eq!(h.app.search.as_deref(), Some("two"));
+}
+
+#[test]
+fn conventional_search_keys() {
+    let mut h = Harness::with_config("[keymap]\npreset = \"conventional\"");
+    h.keys("ctrl+f");
+    type_into_prompt(&mut h, "txt");
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.under_cursor(), "one.txt");
+    h.keys("f3");
+    assert_eq!(h.under_cursor(), "two.txt");
+    h.keys("shift+f3");
+    assert_eq!(h.under_cursor(), "one.txt");
+}
+
+impl Harness {
+    fn palette(&self) -> &Picker {
+        self.app.picker.as_ref().expect("the picker is open")
+    }
+
+    /// Labels of the picker's matches, best first.
+    fn palette_titles(&self) -> Vec<&str> {
+        let picker = self.palette();
+        picker
+            .matches
+            .iter()
+            .map(|found| picker.items[found.index].label.as_str())
+            .collect()
+    }
+
+    fn palette_selected(&self) -> &str {
+        self.palette_titles()[self.palette().selected]
+    }
+}
+
+#[test]
+fn palette_lists_every_action_with_its_keys() {
+    let mut h = Harness::new();
+    h.keys(":");
+
+    let palette = h.palette();
+    assert_eq!(palette.items.len(), Action::ALL.len() - 1);
+    assert_eq!(palette.matches.len(), palette.items.len());
+    assert!(!h.palette_titles().contains(&"Command palette"));
+
+    let keys = |action| {
+        let item = palette
+            .items
+            .iter()
+            .find(|item| item.target == Target::Run(action))
+            .unwrap();
+        item.detail.as_str()
+    };
+    assert_eq!(keys(Action::Quit), "q");
+    assert_eq!(keys(Action::CursorDown), "j  down");
+    assert_eq!(keys(Action::CursorTop), "g g  home");
+}
+
+#[test]
+fn palette_filters_and_runs_the_top_match() {
+    let mut h = Harness::new();
+    h.keys(":");
+    h.send(Message::PickerInput("hidden".into()));
+    assert_eq!(h.palette_titles(), ["Show or hide hidden files"]);
+
+    h.send(Message::PickerSubmit);
+    assert!(h.app.picker.is_none());
+    assert!(h.names().contains(&".hidden"));
+}
+
+#[test]
+fn palette_can_open_a_prompt() {
+    let mut h = Harness::new();
+    h.keys(":");
+    h.send(Message::PickerInput("new fold".into()));
+    assert_eq!(h.palette_selected(), "New folder");
+    h.send(Message::PickerSubmit);
+
+    assert!(matches!(h.app.prompt, Some(Prompt::NewDir { .. })));
+    h.send(Message::PromptInput("from-palette".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.root.join("from-palette").is_dir());
+}
+
+#[test]
+fn palette_arrow_keys_move_and_wrap() {
+    let mut h = Harness::new();
+    h.keys(":");
+    let titles: Vec<String> = h.palette_titles().iter().map(|t| t.to_string()).collect();
+    let last = titles.len() - 1;
+
+    h.keys("down");
+    assert_eq!(h.palette_selected(), titles[1]);
+    h.keys("ctrl+n");
+    assert_eq!(h.palette_selected(), titles[2]);
+    h.keys("ctrl+p up");
+    assert_eq!(h.palette_selected(), titles[0]);
+
+    h.keys("up");
+    assert_eq!(h.palette_selected(), titles[last], "up from the top wraps");
+    assert_eq!(
+        h.palette().first,
+        last + 1 - picker::ROWS,
+        "the list scrolls to show the selection"
+    );
+    h.keys("down");
+    assert_eq!(h.palette_selected(), titles[0]);
+    assert_eq!(h.palette().first, 0);
+
+    for _ in 0..picker::ROWS {
+        h.keys("down");
+    }
+    assert_eq!(h.palette().selected, picker::ROWS);
+    assert_eq!(h.palette().first, 1);
+}
+
+#[test]
+fn palette_typing_never_reaches_the_file_list() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys(":");
+    // "q", "D" and "j" are bound in the keymap; here they are just letters.
+    h.keys("q D j");
+    assert!(!h.exited);
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.under_cursor(), "one.txt");
+
+    h.keys("esc");
+    assert!(h.app.picker.is_none());
+    h.keys("j");
+    assert_eq!(
+        h.under_cursor(),
+        "three.tar.gz",
+        "keys work again once closed"
+    );
+}
+
+#[test]
+fn palette_runs_a_clicked_row_and_ignores_no_match() {
+    let mut h = Harness::new();
+    h.keys(":");
+    h.send(Message::PickerInput("zzzz".into()));
+    assert!(h.palette_titles().is_empty());
+    h.keys("down");
+    h.send(Message::PickerSubmit);
+    assert!(h.app.picker.is_none(), "enter with no match just closes");
+
+    h.keys(":");
+    h.send(Message::PickerInput("go".into()));
+    let position = h
+        .palette_titles()
+        .iter()
+        .position(|title| *title == "Go to last item")
+        .unwrap();
+    h.send(Message::PickerChoose(position));
+    assert_eq!(h.under_cursor(), "two.txt");
+
+    h.keys(":");
+    h.send(Message::PickerClose);
+    assert!(h.app.picker.is_none());
+}
+
+#[test]
+fn palette_opens_from_the_conventional_keymap() {
+    let mut h = Harness::with_config("[keymap]\npreset = \"conventional\"");
+    h.keys("ctrl+P");
+    h.send(Message::PickerInput("quit".into()));
+    assert_eq!(h.palette_selected(), "Quit");
+    assert_eq!(h.palette().items.last().unwrap().detail, "ctrl+q");
+    h.send(Message::PickerSubmit);
+    assert!(h.exited);
+}
+
+#[test]
+fn file_finder_reveals_a_file_deep_in_the_tree() {
+    let mut h = Harness::new();
+    h.keys("f");
+    assert_eq!(h.palette().kind, picker::Kind::Files);
+    assert!(!h.palette().loading, "the tree has been collected");
+    assert_eq!(
+        h.palette_titles(),
+        [
+            "alpha/",
+            "beta/",
+            "one.txt",
+            "three.tar.gz",
+            "two.txt",
+            "alpha/inner.txt"
+        ],
+        "nearest levels first, hidden files left out"
+    );
+
+    h.send(Message::PickerInput("inn".into()));
+    assert_eq!(h.palette_titles(), ["alpha/inner.txt"]);
+    h.send(Message::PickerSubmit);
+
+    assert!(h.app.picker.is_none());
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    assert_eq!(h.under_cursor(), "inner.txt");
+    h.keys("H");
+    assert_eq!(
+        h.app.browser().cwd,
+        h.root,
+        "revealing is a normal step in the history"
+    );
+}
+
+#[test]
+fn file_finder_reveals_folders_and_follows_the_hidden_setting() {
+    let mut h = Harness::new();
+    h.keys("f");
+    h.send(Message::PickerInput("beta".into()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(
+        h.app.browser().cwd,
+        h.root,
+        "a folder in this directory is selected, not entered"
+    );
+    assert_eq!(h.under_cursor(), "beta");
+
+    h.keys(". f");
+    assert!(h.palette_titles().contains(&".hidden"));
+}
+
+#[test]
+fn late_or_stale_walk_results_are_ignored() {
+    let mut h = Harness::new();
+    let walked = Arc::new(walk::walk(&h.root, false, 100));
+
+    h.send(Message::Walked(h.root.clone(), walked.clone()));
+    assert!(h.app.picker.is_none(), "no picker is open");
+
+    h.keys(":");
+    h.send(Message::Walked(h.root.clone(), walked.clone()));
+    assert_eq!(h.palette().kind, picker::Kind::Commands);
+    assert_eq!(h.palette().items.len(), Action::ALL.len() - 1);
+
+    h.keys("esc f");
+    let before = h.palette().items.len();
+    h.send(Message::Walked(h.root.join("alpha"), walked));
+    assert_eq!(
+        h.palette().items.len(),
+        before,
+        "results for another folder"
+    );
+}
+
+#[test]
+fn jump_lists_visited_folders_and_goes_there() {
+    let mut h = Harness::new();
+    h.keys("z");
+    assert_eq!(h.palette().kind, picker::Kind::Jump);
+    assert!(
+        h.palette_titles().is_empty(),
+        "only the current folder so far"
+    );
+    assert_eq!(h.palette().empty_text(), "No folders visited yet");
+    h.keys("esc");
+
+    h.keys("l h j l h");
+    assert_eq!(h.app.browser().cwd, h.root);
+    h.keys("z");
+    let mut titles: Vec<String> = h.palette_titles().iter().map(|t| t.to_string()).collect();
+    titles.sort();
+    assert_eq!(
+        titles,
+        [
+            h.root.join("alpha").display().to_string(),
+            h.root.join("beta").display().to_string()
+        ],
+        "visited folders other than the current one"
+    );
+
+    h.send(Message::PickerInput("alp".into()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+}
+
+#[test]
+fn visits_are_saved_and_frequent_folders_rank_first() {
+    let mut h = Harness::new();
+    h.keys("l h l h j l h");
+
+    let saved = Frecency::load(&h.state.join("frecency.tsv"));
+    assert_eq!(saved, h.app.frecency);
+    let ranked = saved.ranked(now());
+    // root: 4 visits, alpha: 2, beta: 1.
+    assert_eq!(
+        ranked,
+        [
+            h.root.as_path(),
+            &h.root.join("alpha"),
+            &h.root.join("beta")
+        ]
+    );
+}
+
+#[test]
+fn a_vanished_folder_drops_out_of_the_jump_list() {
+    let mut h = Harness::new();
+    h.keys("l h");
+    fs::remove_dir_all(h.root.join("alpha")).unwrap();
+
+    h.keys("z");
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert!(h.app.status.is_error);
+
+    h.keys("z");
+    assert!(h.palette_titles().is_empty());
+    let saved = Frecency::load(&h.state.join("frecency.tsv"));
+    assert_eq!(saved.ranked(now()), [h.root.as_path()]);
+}
+
+#[test]
+fn palette_offers_the_finders() {
+    let mut h = Harness::new();
+    h.keys(":");
+    h.send(Message::PickerInput("find".into()));
+    assert_eq!(h.palette_selected(), "Find file");
+    assert_eq!(h.palette().item_at(0).unwrap().detail, "f");
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.palette().kind, picker::Kind::Files);
+}
+
+#[test]
+fn tabs_open_switch_and_close() {
+    let mut h = Harness::new();
+    h.keys("j t");
+    assert_eq!(h.app.tabs.len(), 2);
+    assert_eq!(h.app.active, 1);
+    assert_eq!(
+        h.app.browser().cwd,
+        h.root,
+        "a new tab starts where you are"
+    );
+    assert_eq!(h.under_cursor(), "beta", "with the cursor where it was");
+
+    h.keys("k l");
+    assert_eq!(h.tab_titles(), ["root", "alpha"]);
+    h.keys("g t");
+    assert_eq!(h.app.active, 0);
+    assert_eq!(h.app.browser().cwd, h.root, "each tab keeps its own folder");
+    assert_eq!(h.under_cursor(), "beta", "and its own cursor");
+    h.keys("g T");
+    assert_eq!(h.app.active, 1, "previous wraps around");
+    h.keys("]");
+    assert_eq!(h.app.active, 0);
+
+    h.send(Message::TabPressed(1));
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    h.send(Message::TabPressed(7));
+    assert_eq!(h.app.active, 1, "no such tab");
+
+    h.keys("ctrl+w");
+    assert_eq!(h.tab_titles(), ["root"]);
+    assert_eq!(h.app.active, 0);
+    assert!(!h.exited);
+    h.keys("ctrl+w");
+    assert!(h.exited, "closing the last tab closes the window");
+}
+
+#[test]
+fn closing_an_earlier_tab_keeps_the_current_one() {
+    let mut h = Harness::new();
+    h.keys("t l t h j l");
+    assert_eq!(h.tab_titles(), ["root", "alpha", "beta"]);
+    assert_eq!(h.app.active, 2);
+
+    h.send(Message::TabClosed(0));
+    assert_eq!(h.tab_titles(), ["alpha", "beta"]);
+    assert_eq!(h.app.active, 1);
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+}
+
+#[test]
+fn a_new_tab_is_not_counted_as_a_visit() {
+    let mut h = Harness::new();
+    h.keys("t t w");
+    let saved = h.app.frecency.serialize();
+    assert!(saved.starts_with("1\t"), "one visit to the root: {saved}");
+}
+
+#[test]
+fn split_panes_browse_independently() {
+    let mut h = Harness::new();
+    h.keys("tab");
+    assert!(
+        h.app.status.text.contains("split"),
+        "nothing to switch to yet"
+    );
+
+    h.keys("w");
+    assert_eq!(h.pane_titles(), ["root", "root"]);
+    assert_eq!(h.app.tab().focus, 0, "the keyboard stays where it was");
+
+    h.keys("tab l");
+    assert_eq!(h.pane_titles(), ["root", "alpha"]);
+    h.keys("tab j");
+    assert_eq!(h.app.tab().focus, 0);
+    assert_eq!(h.under_cursor(), "beta");
+
+    // Clicking a row gives its pane the keyboard.
+    let right = h.app.tab().panes[1].id;
+    h.send(Message::RowPressed {
+        browser: right,
+        index: 0,
+    });
+    assert_eq!(h.app.tab().focus, 1);
+    assert_eq!(h.under_cursor(), "inner.txt");
+
+    // Unsplitting keeps the pane with the keyboard.
+    h.keys("w");
+    assert_eq!(h.pane_titles(), ["alpha"]);
+    assert_eq!(h.app.tab().focus, 0);
+}
+
+#[test]
+fn yank_in_one_pane_and_paste_in_the_other() {
+    let mut h = Harness::new();
+    h.keys("w tab l tab");
+    h.cursor_to("one.txt");
+    h.keys("y tab p");
+
+    assert!(exists(&h.root.join("alpha/one.txt")));
+    assert_eq!(h.names(), ["inner.txt", "one.txt"]);
+    assert_eq!(h.under_cursor(), "one.txt");
+
+    // A cut moves the file, and the pane it left is brought up to date too.
+    h.keys("x tab");
+    assert_eq!(h.app.tab().focus, 0);
+    h.cursor_to("beta");
+    h.keys("l p h");
+    assert!(exists(&h.root.join("beta/one.txt")));
+    h.keys("tab");
+    assert_eq!(
+        h.names(),
+        ["inner.txt"],
+        "the other pane saw the file leave"
+    );
+}
+
+#[test]
+fn both_panes_follow_changes_on_disk() {
+    let mut h = Harness::new();
+    h.keys("w tab l");
+    fs::write(h.root.join("alpha/new.txt"), "").unwrap();
+    fs::write(h.root.join("zzz.txt"), "").unwrap();
+    for browser in &mut h.app.tabs[0].panes {
+        browser.cwd_stamp = None;
+    }
+    h.send(Message::Watch);
+
+    assert_eq!(h.names(), ["inner.txt", "new.txt"]);
+    h.keys("tab");
+    assert!(h.names().contains(&"zzz.txt"));
+}
+
+#[test]
+fn dual_layout_starts_split_and_follows_the_config() {
+    let mut h = Harness::with_config("[layout]\nmode = \"dual\"");
+    assert_eq!(h.pane_titles(), ["root", "root"]);
+    assert_eq!(h.names().len(), 5, "both panes are listed");
+    h.keys("tab");
+    assert_eq!(h.names().len(), 5);
+    assert!(
+        h.app.frecency.serialize().starts_with("1\t"),
+        "starting split is one visit"
+    );
+
+    h.keys("t");
+    assert_eq!(h.pane_titles().len(), 2, "new tabs start split too");
+
+    h.write_config("[layout]\nmode = \"single\"");
+    assert!(h.app.tabs.iter().all(|tab| !tab.is_split()));
+    h.write_config("[layout]\nmode = \"dual\"");
+    assert!(h.app.tabs.iter().all(|tab| tab.is_split()));
+}
+
+#[test]
+fn miller_layout_loads_the_parent_folder() {
+    let mut h = Harness::with_config("[layout]\nmode = \"miller\"");
+    let parent = h
+        .app
+        .browser()
+        .parent
+        .as_ref()
+        .expect("the parent is loaded");
+    assert_eq!(parent.path, h.root.parent().unwrap());
+    assert!(
+        parent
+            .names
+            .iter()
+            .any(|name| name.name == "root" && name.is_dir)
+    );
+
+    h.keys("l");
+    let parent = h.app.browser().parent.as_ref().unwrap();
+    assert_eq!(parent.path, h.root);
+    let names: Vec<&str> = parent.names.iter().map(|name| name.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["alpha", "beta", "one.txt", "three.tar.gz", "two.txt"]
+    );
+
+    // A late answer for a folder that has been left is dropped.
+    h.send(Message::Peeked {
+        browser: 1,
+        path: PathBuf::from("/elsewhere"),
+        names: Vec::new(),
+    });
+    assert_eq!(h.app.browser().parent.as_ref().unwrap().path, h.root);
+}
+
+#[test]
+fn single_layout_does_not_load_the_parent() {
+    let h = Harness::new();
+    assert!(h.app.browser().parent.is_none());
+}
+
+#[test]
+fn a_listing_for_a_closed_tab_is_dropped() {
+    let mut h = Harness::new();
+    h.keys("t");
+    let closed = h.app.browser().id;
+    h.keys("ctrl+w");
+    h.send(Message::Listed(
+        Listing {
+            browser: closed,
+            generation: 1,
+            path: h.root.join("alpha"),
+            focus: Focus::Top,
+            history: History::Push,
+        },
+        Ok(Vec::new()),
+    ));
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert_eq!(h.names().len(), 5);
+}
+
+#[test]
+fn the_window_draws_in_every_layout() {
+    for mode in ["single", "dual", "miller"] {
+        let mut h = Harness::with_config(&format!("[layout]\nmode = \"{mode}\""));
+        let _ = h.app.view();
+        h.keys("t l w");
+        let _ = h.app.view();
+        h.keys(":");
+        let _ = h.app.view();
+    }
+}
+
+#[test]
+fn each_folder_on_the_command_line_gets_a_tab() {
+    let mut h = Harness::with_tabs("", &["", "alpha", "beta"]);
+    assert_eq!(h.tab_titles(), ["root", "alpha", "beta"]);
+    assert_eq!(h.app.active, 0);
+    assert_eq!(h.names().len(), 5);
+    h.keys("g t");
+    assert_eq!(
+        h.names(),
+        ["inner.txt"],
+        "background tabs are listed as well"
+    );
+}
+
+/// Renders the window as it stands into `target/screenshots/<name>-….png`.
+fn shoot(h: &Harness, name: &str) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+    fs::create_dir_all(&directory).unwrap();
+    // An existing image would be compared against instead of replaced.
+    for entry in fs::read_dir(&directory).unwrap().flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file.starts_with(&format!("{name}-")) {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(INITIAL_WINDOW.0, INITIAL_WINDOW.1),
+        h.app.view(),
+    );
+    let snapshot = ui.snapshot(&h.app.theme()).unwrap();
+    assert!(snapshot.matches_image(directory.join(name)).unwrap());
+}
+
+/// Renders the window without opening one, for looking at layouts. Run with
+///
+/// ```text
+/// ICED_TEST_BACKEND=tiny-skia cargo test -p dhd -- --ignored renders_screenshots
+/// ```
+///
+/// and find the images in `target/screenshots`.
+#[test]
+#[ignore = "writes images for a person to look at"]
+fn renders_screenshots() {
+    let mut h = Harness::with_tabs("", &["", "alpha", "beta"]);
+    fs::write(
+        h.root.join("two.rs"),
+        "fn main() {\n    let chevrons = 7;\n    println!(\"{chevrons} locked\");\n}\n",
+    )
+    .unwrap();
+    image::RgbaImage::from_fn(320, 200, |x, y| {
+        image::Rgba([(x * 255 / 320) as u8, (y * 255 / 200) as u8, 160, 255])
+    })
+    .save(h.root.join("gate.png"))
+    .unwrap();
+    h.keys("ctrl+r");
+    shoot(&h, "preview-folder");
+    h.cursor_to("two.rs");
+    shoot(&h, "preview-code");
+    h.cursor_to("gate.png");
+    shoot(&h, "preview-picture");
+    h.cursor_to("three.tar.gz");
+    shoot(&h, "preview-nothing");
+    h.keys("g g j space j");
+    shoot(&h, "tabs");
+    h.keys("w tab g g l");
+    shoot(&h, "split");
+    h.keys("f");
+    h.send(Message::PickerInput("txt".into()));
+    shoot(&h, "find-file");
+    h.keys("esc z");
+    shoot(&h, "jump");
+
+    let mut h = Harness::with_config("[layout]\nmode = \"miller\"");
+    h.keys("l");
+    shoot(&h, "miller");
+}
+
+#[test]
+fn opening_a_file_hands_it_to_the_default_application() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys("l");
+    assert_eq!(h.app.status.text, "Opened one.txt");
+    assert_eq!(h.app.browser().cwd, h.root, "a file is not entered");
+    OPENED.with_borrow(|opened| assert_eq!(*opened, [h.root.join("one.txt")]));
+}
+
+#[test]
+fn narrow_lists_drop_columns_before_names() {
+    use crate::view::Columns;
+    let all = Columns {
+        size: true,
+        date: true,
+    };
+
+    let mut h = Harness::new();
+    assert_eq!(h.app.columns(), all, "the default window has room");
+    h.keys("w");
+    assert_eq!(
+        h.app.columns(),
+        Columns {
+            size: true,
+            date: false
+        },
+        "two lists beside the sidebar and preview: the date goes first"
+    );
+
+    h.send(Message::Resized(iced::Size::new(900.0, 700.0)));
+    assert_eq!(
+        h.app.columns(),
+        Columns {
+            size: false,
+            date: false
+        },
+        "then the size"
+    );
+    h.send(Message::Resized(iced::Size::new(1500.0, 800.0)));
+    assert_eq!(h.app.columns(), all);
+
+    let h = Harness::with_config("[layout]\npanes = [\"files\"]\nmode = \"dual\"");
+    assert_eq!(h.app.columns(), all, "without side panes two lists fit");
+}
+
+#[test]
+fn a_finished_operation_leaves_no_job_behind() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys("y p");
+    assert!(h.app.jobs.is_empty());
+    assert_eq!(h.app.job_status(), None);
+    assert_eq!(h.app.status.text, "Copied 1 item");
+}
+
+#[test]
+fn running_operations_show_progress() {
+    let mut h = Harness::new();
+    h.fake_job("Copying", 5);
+    assert_eq!(
+        h.app.job_status().as_deref(),
+        Some("Copying 1 of 5…  ·  ctrl+c to stop")
+    );
+
+    let control = h.fake_job("Moving", 1);
+    assert_eq!(
+        h.app.job_status().as_deref(),
+        Some("Moving… +1 more  ·  ctrl+c to stop"),
+        "the newest operation is the one shown"
+    );
+    let _ = h.app.view();
+
+    h.write_config("[keymap.bind]\n\"ctrl+c\" = \"none\"");
+    assert_eq!(h.app.job_status().as_deref(), Some("Moving… +1 more"));
+    drop(control);
+}
+
+#[test]
+fn stop_cancels_the_newest_operation() {
+    let mut h = Harness::new();
+    h.keys("ctrl+c");
+    assert_eq!(h.app.status.text, "Nothing is running");
+
+    let first = h.fake_job("Copying", 3);
+    let second = h.fake_job("Deleting", 2);
+    h.keys("ctrl+c");
+    assert!(second.is_cancelled());
+    assert!(!first.is_cancelled());
+    assert_eq!(h.app.job_status().as_deref(), Some("Stopping…"));
+}
+
+#[test]
+fn quitting_waits_for_running_operations() {
+    let mut h = Harness::new();
+    h.fake_job("Copying", 3);
+
+    h.keys("q");
+    assert!(!h.exited);
+    assert_eq!(
+        h.app.status.text,
+        "Still working: wait, or stop it with ctrl+c"
+    );
+    h.send(Message::CloseRequested);
+    assert!(!h.exited, "the window's close button is held back too");
+    h.keys("ctrl+w");
+    assert!(!h.exited, "and so is closing the last tab");
+
+    h.app.jobs.clear();
+    h.send(Message::CloseRequested);
+    assert!(h.exited);
+}
+
+#[test]
+fn a_stopped_copy_reports_what_it_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a.txt");
+    fs::write(&source, "a").unwrap();
+    let control = Control::new();
+    control.cancel();
+    let bin = dhd_core::undo::FolderBin::new(dir.path().join("bin"));
+
+    let done = Op::Copy {
+        sources: vec![source],
+        dest: dir.path().to_path_buf(),
+    }
+    .run(&control, &bin);
+    assert_eq!(done.message, "Stopped before anything was done");
+    assert!(!done.is_error);
+
+    let done = Op::Move {
+        sources: vec![dir.path().join("a.txt")],
+        dest: dir.path().join("elsewhere"),
+    }
+    .run(&control, &bin);
+    assert!(
+        !done.consumed_cut,
+        "a stopped move keeps the cut for another try"
+    );
+}
+
+#[test]
+fn the_preview_follows_the_cursor() {
+    let mut h = Harness::new();
+    let Some(Content::Directory { names, total }) = h.preview() else {
+        panic!("expected a folder preview, got {:?}", h.preview());
+    };
+    assert_eq!((names.len(), *total), (1, 1));
+    assert_eq!(names[0].name, "inner.txt");
+
+    h.keys("j");
+    assert!(
+        matches!(h.preview(), Some(Content::Directory { total: 0, .. })),
+        "beta is empty"
+    );
+    h.keys("j");
+    assert_eq!(h.preview_text(), "1");
+    h.keys("G");
+    assert_eq!(h.preview_text(), "2");
+    let _ = h.app.view();
+}
+
+#[test]
+fn the_preview_is_renewed_when_the_file_changes() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    assert_eq!(h.preview_text(), "1");
+
+    fs::write(h.root.join("one.txt"), "line one\nline two\n").unwrap();
+    h.keys("ctrl+r");
+    assert_eq!(h.under_cursor(), "one.txt");
+    assert_eq!(h.preview_text(), "line one\nline two");
+}
+
+#[test]
+fn folder_previews_follow_the_hidden_setting() {
+    let mut h = Harness::new();
+    fs::write(h.root.join("alpha/.secret"), "").unwrap();
+    h.keys("ctrl+r");
+    assert!(matches!(
+        h.preview(),
+        Some(Content::Directory { total: 1, .. })
+    ));
+
+    h.keys(".");
+    h.cursor_to("alpha");
+    assert!(matches!(
+        h.preview(),
+        Some(Content::Directory { total: 2, .. })
+    ));
+}
+
+#[test]
+fn unreadable_kinds_say_why_in_the_preview() {
+    let mut h = Harness::new();
+    fs::write(h.root.join("blob"), [0u8, 1, 2, 3]).unwrap();
+    h.keys("ctrl+r");
+    h.cursor_to("blob");
+    assert!(matches!(h.preview(), Some(Content::Nothing(reason)) if reason == "Binary file"));
+    let _ = h.app.view();
+}
+
+#[test]
+fn no_previews_are_loaded_without_a_preview_pane() {
+    let mut h = Harness::with_config("[layout]\npanes = [\"sidebar\", \"files\"]");
+    h.keys("j j");
+    assert!(h.preview().is_none());
+
+    h.write_config("");
+    assert!(h.preview().is_some(), "bringing the pane back loads one");
+}
+
+#[test]
+fn code_previews_are_coloured_in_the_configured_theme() {
+    let mut h = Harness::new();
+    fs::write(h.root.join("main.rs"), "fn main() {}\n").unwrap();
+    h.keys("ctrl+r");
+    h.cursor_to("main.rs");
+
+    let colour_of_fn = |h: &Harness| match h.preview() {
+        Some(Content::Code { lines, truncated }) => {
+            assert!(!truncated);
+            assert_eq!(lines[0][0].text, "fn");
+            lines[0][0].color
+        }
+        other => panic!("expected coloured code, got {other:?}"),
+    };
+    assert_eq!(
+        h.app.style.syntax, "OneHalfDark",
+        "the default theme is dark"
+    );
+    let dark = colour_of_fn(&h);
+    let _ = h.app.view();
+
+    h.write_config("[theme]\nsurface = \"#f4f0e6\"");
+    assert_eq!(
+        h.app.style.syntax, "OneHalfLight",
+        "auto follows the surface"
+    );
+    assert_ne!(
+        colour_of_fn(&h),
+        dark,
+        "the preview is redone in the new theme"
+    );
+
+    h.write_config("[theme]\nsyntax = \"nord\"");
+    assert_eq!(h.app.style.syntax, "Nord");
+    assert!(!h.app.status.is_error);
+
+    h.write_config("[theme]\nsyntax = \"no-such-theme\"");
+    assert!(h.app.status.is_error);
+    assert!(
+        h.app
+            .status
+            .text
+            .contains("no theme called \"no-such-theme\"")
+    );
+    assert!(
+        h.app.status.text.contains("gruvbox-dark"),
+        "the choices are listed"
+    );
+    assert_eq!(
+        h.app.style.syntax, "OneHalfDark",
+        "and a fitting theme is used"
+    );
+}
+
+#[test]
+fn plain_text_previews_stay_plain() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    assert!(matches!(h.preview(), Some(Content::Text(_))));
+}
+
+#[test]
+fn plugin_commands_run_from_keys_and_the_palette() {
+    let mut h = Harness::new();
+    assert!(h.app.plugins.commands().is_empty());
+    h.write_plugin(
+        "tour.lua",
+        r#"
+        dhd.command {
+            name = "into-alpha", title = "Tour: into alpha", key = "B",
+            run = function(ctx)
+                dhd.cd("alpha")
+                dhd.notify(ctx.hovered:match("[^/]+$") .. " hovered, " .. #ctx.selected .. " selected")
+            end,
+        }
+        dhd.command { name = "find-two", key = "j", run = function() dhd.reveal("two.txt") end }
+        dhd.command { name = "broken", run = function() error("no good") end }
+        dhd.command { name = "mixed", run = function(ctx)
+            dhd.open(ctx.hovered)
+            dhd.clipboard(ctx.hovered)
+            dhd.run("toggle_hidden")
+            dhd.run("nope")
+        end }
+        "#,
+    );
+    assert_eq!(h.app.status.text, "Plugins reloaded");
+
+    // Its own key, since nothing else uses `B`.
+    h.cursor_to("one.txt");
+    h.keys("space j space B");
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    assert_eq!(h.app.status.text, "two.txt hovered, 2 selected");
+    h.keys("h");
+
+    // `j` was taken, so that command is reached from the palette instead.
+    h.cursor_to("alpha");
+    h.keys("j");
+    assert_eq!(h.under_cursor(), "beta", "j still moves down");
+    h.keys(":");
+    for c in "find-two".chars() {
+        let input = format!("{}{c}", h.palette().input);
+        h.send(Message::PickerInput(input));
+    }
+    assert_eq!(h.palette_selected(), "find-two");
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.under_cursor(), "two.txt");
+
+    // The palette shows the key beside the title.
+    h.keys(":");
+    let tour = h
+        .palette()
+        .items
+        .iter()
+        .find(|item| item.label == "Tour: into alpha")
+        .expect("plugin commands are listed");
+    assert_eq!(tour.detail, "B");
+    h.keys("esc");
+
+    // A key from the config file.
+    h.write_config("[keymap.bind]\n\"g b\" = \"broken\"\n\"g m\" = \"mixed\"");
+    h.keys("g b");
+    assert!(h.app.status.is_error);
+    assert_eq!(h.app.status.text, "broken: tour/tour.lua:10: no good");
+
+    h.cursor_to("one.txt");
+    let hidden = h.app.show_hidden;
+    h.keys("g m");
+    OPENED.with(|opened| {
+        assert_eq!(opened.borrow().last(), Some(&h.root.join("one.txt")));
+    });
+    COPIED.with_borrow(|copied| {
+        assert_eq!(*copied, [h.root.join("one.txt").display().to_string()]);
+    });
+    assert_ne!(h.app.show_hidden, hidden, "built-in actions can be run");
+    assert_eq!(h.app.status.text, "dhd.run: no action called \"nope\"");
+}
+
+#[test]
+fn a_broken_plugin_is_reported_and_fixed_by_saving_it_again() {
+    let mut h = Harness::new();
+    h.write_plugin("oops.lua", "dhd.command { name = 'x' }");
+    assert!(h.app.status.is_error);
+    assert_eq!(
+        h.app.status.text,
+        "plugin oops: dhd.command: run is missing"
+    );
+
+    h.write_plugin(
+        "oops.lua",
+        "dhd.command { name = 'x', run = function() end }",
+    );
+    assert_eq!(h.app.status.text, "Plugins reloaded");
+    assert_eq!(h.app.plugins.commands().len(), 1);
+}
+
+#[test]
+fn a_plugin_can_preview_a_kind_of_file() {
+    let mut h = Harness::new();
+    fs::write(h.root.join("gate.addr"), "7 chevrons").unwrap();
+    fs::write(h.root.join("code.addr"), "{}").unwrap();
+    fs::write(h.root.join("skip.addr"), "left alone").unwrap();
+    fs::write(h.root.join("bad.addr"), "").unwrap();
+    fs::write(h.root.join("pic.addr"), "").unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 120, 200, 255]))
+        .save(h.root.join("gate.png"))
+        .unwrap();
+    h.write_plugin(
+        "addr.lua",
+        r#"
+        dhd.previewer {
+            name = "address",
+            extensions = { "addr" },
+            preview = function(file)
+                if file.name == "skip.addr" then return nil end
+                if file.name == "bad.addr" then error("cannot dial") end
+                if file.name == "pic.addr" then return { image = "gate.png" } end
+                if file.name == "code.addr" then return { text = '{"locked": true}', syntax = "json" } end
+                local f = assert(io.open(file.path))
+                local body = f:read("a")
+                f:close()
+                return "Address: " .. body .. "\n" .. file.size .. " bytes"
+            end,
+        }
+        "#,
+    );
+    h.keys("ctrl+r");
+
+    h.cursor_to("gate.addr");
+    assert_eq!(h.preview_text(), "Address: 7 chevrons\n10 bytes");
+
+    h.cursor_to("code.addr");
+    let Some(Content::Code { lines, .. }) = h.preview() else {
+        panic!("expected coloured text, got {:?}", h.preview());
+    };
+    let text: String = lines[0].iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(text, r#"{"locked": true}"#);
+
+    h.cursor_to("skip.addr");
+    assert_eq!(
+        h.preview_text(),
+        "left alone",
+        "declined: the built-in preview"
+    );
+
+    h.cursor_to("bad.addr");
+    assert!(
+        matches!(h.preview(), Some(Content::Nothing(why)) if why == "address: addr/addr.lua:7: cannot dial"),
+        "{:?}",
+        h.preview()
+    );
+
+    h.cursor_to("pic.addr");
+    assert!(
+        matches!(h.preview(), Some(Content::Picture { .. })),
+        "{:?}",
+        h.preview()
+    );
+
+    // Other files are untouched.
+    h.cursor_to("one.txt");
+    assert_eq!(h.preview_text(), "1");
+}
+
+#[test]
+fn several_marked_entries_are_renamed_together() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("two.txt");
+    h.keys("space r");
+
+    let bulk = |h: &Harness| match &h.app.prompt {
+        Some(Prompt::BulkRename(bulk)) => bulk.clone(),
+        other => panic!("expected the bulk rename, got {other:?}"),
+    };
+    assert_eq!(
+        bulk(&h).paths,
+        [h.root.join("one.txt"), h.root.join("two.txt")]
+    );
+    assert_eq!(bulk(&h).counts(), (0, 0), "nothing typed, nothing changes");
+    let _ = h.app.view();
+
+    // A pattern that cannot be used is explained and nothing happens.
+    h.send(Message::BulkFind("(".into()));
+    assert!(bulk(&h).plan.is_err());
+    let _ = h.app.view();
+    h.send(Message::PromptSubmit);
+    assert!(h.app.status.is_error && h.app.status.text.starts_with("Find: "));
+    assert!(
+        h.app.prompt.is_some(),
+        "the prompt stays open to be put right"
+    );
+
+    // Names that would clash are refused too.
+    h.send(Message::BulkFind(String::new()));
+    h.keys("tab");
+    assert!(bulk(&h).in_replace);
+    h.send(Message::BulkReplace("same".into()));
+    assert_eq!(bulk(&h).counts(), (0, 2));
+    let _ = h.app.view();
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.status.text, "2 items cannot be renamed like this");
+    assert_eq!(
+        h.names(),
+        ["alpha", "beta", "one.txt", "three.tar.gz", "two.txt"]
+    );
+
+    h.send(Message::BulkReplace("note-{n}".into()));
+    assert_eq!(bulk(&h).counts(), (2, 0));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.app.status.text, "Renamed 2 items");
+    assert_eq!(
+        h.names(),
+        ["alpha", "beta", "note-1.txt", "note-2.txt", "three.tar.gz"]
+    );
+    assert!(h.app.browser().marked.is_empty());
+    assert_eq!(h.under_cursor(), "note-1.txt");
+
+    // A pattern, this time, and escape to back out.
+    h.keys("space space r");
+    h.send(Message::BulkFind("note-".into()));
+    h.send(Message::BulkReplace("n".into()));
+    assert_eq!(bulk(&h).counts(), (2, 0));
+    h.keys("esc");
+    assert!(h.app.prompt.is_none());
+    assert!(h.names().contains(&"note-1.txt"));
+    assert_eq!(h.app.browser().marked.len(), 2, "the marks are kept");
+
+    // Typing with the overlay open never reaches the file list.
+    h.keys("r");
+    h.keys("j d q");
+    assert!(matches!(h.app.prompt, Some(Prompt::BulkRename(_))));
+    assert_eq!(h.names().len(), 5);
+}
+
+#[test]
+fn one_marked_entry_is_renamed_the_ordinary_way() {
+    let mut h = Harness::new();
+    h.cursor_to("one.txt");
+    h.keys("space r");
+    assert!(matches!(h.app.prompt, Some(Prompt::Rename { .. })));
+}
+
+#[test]
+#[ignore = "writes images for a person to look at"]
+fn renders_screenshots_of_bulk_rename() {
+    let mut h = Harness::new();
+    for name in [
+        "IMG_0412.jpeg",
+        "IMG_0413.jpeg",
+        "IMG_0420.jpeg",
+        "trip-02.jpeg",
+    ] {
+        fs::write(h.root.join(name), "").unwrap();
+    }
+    h.keys("ctrl+r");
+    h.cursor_to("IMG_0412.jpeg");
+    h.keys("space space space space r");
+    h.send(Message::BulkReplace("trip-{n:02}".into()));
+    shoot(&h, "bulk-rename");
+}
+
+#[test]
+fn archives_are_made_and_unpacked() {
+    let mut h = Harness::new();
+    fs::remove_file(h.root.join("three.tar.gz")).unwrap();
+    h.keys("ctrl+r");
+
+    // One entry gives the archive its name, without the extension.
+    h.cursor_to("one.txt");
+    h.keys("E");
+    let Some(Prompt::Compress { sources, input }) = &h.app.prompt else {
+        panic!("expected the compress prompt, got {:?}", h.app.prompt);
+    };
+    assert_eq!(sources, &[h.root.join("one.txt")]);
+    assert_eq!(input, "one.zip");
+    let _ = h.app.view();
+    h.keys("esc");
+
+    // Several take the folder's name; the ending can be changed.
+    h.cursor_to("alpha");
+    h.keys("space");
+    h.cursor_to("two.txt");
+    h.keys("space E");
+    let Some(Prompt::Compress { input, .. }) = &h.app.prompt else {
+        panic!("expected the compress prompt, got {:?}", h.app.prompt);
+    };
+    assert_eq!(input, "root.zip");
+    h.send(Message::PromptInput("pack.tar.zst".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.status.text, "Created pack.tar.zst");
+    assert_eq!(h.under_cursor(), "pack.tar.zst");
+    assert!(h.app.browser().marked.is_empty());
+
+    // Unpacking makes a folder named after the archive.
+    h.keys("e");
+    assert_eq!(h.app.status.text, "Extracted 1 item");
+    assert_eq!(h.under_cursor(), "pack");
+    assert_eq!(
+        fs::read_to_string(h.root.join("pack/alpha/inner.txt")).ok(),
+        fs::read_to_string(h.root.join("alpha/inner.txt")).ok()
+    );
+    assert!(h.root.join("pack/two.txt").is_file());
+
+    // The same name again is refused, and so is a name that is no archive.
+    h.cursor_to("one.txt");
+    h.keys("E");
+    h.send(Message::PromptInput("pack.tar.zst".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.status.is_error, "{}", h.app.status.text);
+    h.keys("E");
+    h.send(Message::PromptInput("one.txt.bak".into()));
+    h.send(Message::PromptSubmit);
+    assert!(
+        h.app
+            .status
+            .text
+            .starts_with("End the archive's name with one of:")
+    );
+
+    h.cursor_to("one.txt");
+    h.keys("e");
+    assert_eq!(h.app.status.text, "Nothing here is an archive");
+
+    // The ending offered comes from the config.
+    h.write_config("[general]\narchive_format = \"tar.xz\"");
+    h.cursor_to("beta");
+    h.keys("E");
+    assert!(
+        matches!(&h.app.prompt, Some(Prompt::Compress { input, .. }) if input == "beta.tar.xz")
+    );
+    h.keys("esc");
+    h.write_config("[general]\narchive_format = \"rar\"");
+    assert!(
+        h.app
+            .status
+            .text
+            .contains("general.archive_format must be one of: zip")
+    );
+}
+
+#[test]
+fn every_archive_format_in_the_config_can_be_written() {
+    for format in dhd_config::ARCHIVE_FORMATS {
+        let ending = format!(".{format}");
+        assert!(
+            dhd_core::archive::WRITABLE.contains(&ending.as_str()),
+            "{format}"
+        );
+    }
+    assert_eq!(
+        dhd_config::ARCHIVE_FORMATS.len(),
+        dhd_core::archive::WRITABLE.len()
+    );
+}
+
+/// A stick mounted on `alpha`, a camera card that is not mounted but can be
+/// (on `beta`), and an internal drive that refuses.
+fn pretend_drives(h: &mut Harness) -> [dhd_core::devices::Volume; 3] {
+    use dhd_core::devices::Volume;
+    let volume = |name: &str, mount_point: Option<PathBuf>, removable| Volume {
+        device: h.root.join("dev").join(name),
+        drive: h.root.join("dev").join(name),
+        name: name.to_string(),
+        mount_point,
+        removable,
+        size: 62_000_000_000,
+        filesystem: "exfat".to_string(),
+    };
+    let drives = [
+        volume("STICK", Some(h.root.join("alpha")), true),
+        volume("CAMERA", None, true),
+        volume("Windows", None, false),
+    ];
+    MOUNTABLE
+        .lock()
+        .unwrap()
+        .insert(drives[1].device.clone(), h.root.join("beta"));
+    h.send(Message::Devices(Ok(drives.to_vec())));
+    drives
+}
+
+#[test]
+fn drives_are_opened_mounted_and_ejected() {
+    let mut h = Harness::new();
+    assert!(h.app.devices.is_empty(), "tests never list the real drives");
+    let [stick, camera, windows] = pretend_drives(&mut h);
+    let _ = h.app.view();
+
+    // A mounted drive is simply gone to.
+    h.send(Message::VolumePressed(stick.device.clone()));
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    let _ = h.app.view();
+
+    // One that is not mounted is mounted first.
+    h.send(Message::VolumePressed(camera.device.clone()));
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+    assert_eq!(h.app.status.text, "Mounted CAMERA");
+
+    h.send(Message::VolumePressed(windows.device.clone()));
+    assert!(h.app.status.is_error);
+    assert!(
+        h.app.status.text.ends_with("Not authorized"),
+        "{}",
+        h.app.status.text
+    );
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"), "nothing moved");
+
+    // From the keyboard: the picker lists them with their details.
+    pretend_drives(&mut h);
+    h.keys("g d");
+    // After the places, which are this machine's.
+    let places = h.app.places.len();
+    assert_eq!(h.palette_titles()[places..], ["STICK", "CAMERA", "Windows"]);
+    let detail = &h.palette().items[places].detail;
+    assert!(detail.starts_with("57.7 GiB  ·  exfat  ·  "), "{detail}");
+    assert!(
+        h.palette().items[places + 1]
+            .detail
+            .ends_with("not mounted")
+    );
+    h.send(Message::PickerInput("STICK".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+
+    // Ejecting sends every pane on the drive somewhere that will still exist.
+    h.keys("t l");
+    h.keys("g e");
+    assert!(EJECTED.lock().unwrap().contains(&stick.device));
+    assert_eq!(h.app.status.text, "STICK can be unplugged");
+    for tab in &h.app.tabs {
+        assert_eq!(tab.browser().cwd, h.root, "{:?}", tab.browser().cwd);
+    }
+
+    // Nothing to eject here.
+    h.keys("g e");
+    assert_eq!(
+        h.app.status.text,
+        "This folder is not on a drive or server to eject"
+    );
+
+    h.send(Message::Devices(Err("lsblk is not installed".into())));
+    assert_eq!(
+        h.app.status.text,
+        "Could not list the drives: lsblk is not installed"
+    );
+    assert!(h.app.devices.is_empty());
+}
+
+#[test]
+#[ignore = "writes images for a person to look at"]
+fn renders_screenshots_of_drives() {
+    let mut h = Harness::new();
+    pretend_drives(&mut h);
+    h.send(Message::GoTo(h.root.join("alpha")));
+    shoot(&h, "drives");
+}
+
+#[test]
+fn servers_are_connected_to_and_left() {
+    use dhd_core::remote::{Remote, Via};
+
+    let mut h = Harness::new();
+    assert!(h.app.remotes.is_empty(), "tests never list the real mounts");
+    // An address no other test uses.
+    let address = format!(
+        "sftp://me@host-{}/srv",
+        h.root.display().to_string().len() + std::process::id() as usize
+    );
+    CONNECTABLE
+        .lock()
+        .unwrap()
+        .insert(address.clone(), h.root.join("alpha"));
+
+    // A wrong address keeps the prompt open and runs nothing.
+    h.keys("g c");
+    assert!(matches!(h.app.prompt, Some(Prompt::Connect { .. })));
+    let _ = h.app.view();
+    h.send(Message::PromptInput("example".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.status.text.starts_with("Not an address"));
+    assert!(h.app.prompt.is_some());
+
+    // One that cannot be reached says so.
+    h.send(Message::PromptInput("smb://nowhere/share".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.prompt.is_none());
+    assert_eq!(
+        h.app.status.text,
+        "Could not connect to smb://nowhere/share"
+    );
+    assert_eq!(h.app.browser().cwd, h.root);
+
+    h.keys("g c");
+    h.send(Message::PromptInput(format!("  {address} ")));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    assert_eq!(h.app.status.text, format!("Connected to {address}"));
+
+    // Mounted locations are listed with the drives, and in the sidebar.
+    let remote = |name: &str, folder: &str, via| Remote {
+        name: name.to_string(),
+        path: h.root.join(folder),
+        via,
+    };
+    let remotes = vec![
+        remote("me@build (sftp)", "alpha", Via::Gvfs),
+        remote("//nas/films", "beta", Via::System),
+    ];
+    h.send(Message::Remotes(remotes.clone()));
+    let _ = h.app.view();
+    h.keys("g d");
+    let places = h.app.places.len();
+    assert_eq!(
+        h.palette_titles()[places..],
+        ["me@build (sftp)", "//nas/films"]
+    );
+    h.send(Message::PickerInput("nas".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+
+    // What the system mounted is not DHD's to take down.
+    h.keys("g e");
+    assert!(h.app.status.is_error);
+    assert!(
+        h.app.status.text.contains("mounted by the system"),
+        "{}",
+        h.app.status.text
+    );
+
+    h.send(Message::GoTo(h.root.join("alpha")));
+    h.keys("g e");
+    assert!(EJECTED.lock().unwrap().contains(&h.root.join("alpha")));
+    assert_eq!(h.app.status.text, "Disconnected from me@build (sftp)");
+    assert_eq!(h.app.browser().cwd, h.root, "the pane left first");
+}
+
+#[test]
+fn a_file_is_chosen_for_another_program_instead_of_opened() {
+    use crate::pick::{Kind, Pick};
+
+    let mut h = Harness::picking(Pick::new(Kind::File));
+    assert!(h.app.title().starts_with("Open file — "));
+    let _ = h.app.view();
+
+    // Folders are still entered.
+    h.cursor_to("alpha");
+    h.keys("enter");
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    assert!(!h.exited);
+    h.keys("h");
+
+    // Accepting on a folder chooses nothing.
+    h.cursor_to("beta");
+    h.keys("ctrl+enter");
+    assert!(h.app.status.is_error && !h.exited);
+
+    // One file is wanted, so two marked ones are refused.
+    h.cursor_to("one.txt");
+    h.keys("space space ctrl+enter");
+    assert_eq!(h.app.status.text, "Only one file can be chosen");
+    assert!(!h.exited);
+    h.keys("esc");
+
+    h.cursor_to("two.txt");
+    h.keys("enter");
+    assert!(h.exited);
+    assert_eq!(h.chosen(), Some(vec![h.root.join("two.txt")]));
+    OPENED.with_borrow(|opened| assert!(opened.is_empty(), "nothing was opened"));
+}
+
+#[test]
+fn several_files_are_chosen_by_marking_them() {
+    use crate::pick::{Filter, Kind, Pick};
+
+    let mut pick = Pick::new(Kind::Files);
+    pick.filters = vec![
+        Filter::parse("Text:*.txt").unwrap(),
+        Filter::parse("Everything:*").unwrap(),
+    ];
+    let mut h = Harness::picking(pick);
+    assert_eq!(h.names(), ["alpha", "beta", "one.txt", "two.txt"]);
+    let _ = h.app.view();
+
+    // The other file type brings the rest into view, wherever one goes.
+    h.keys("alt+f");
+    assert_eq!(h.app.status.text, "Showing Everything");
+    assert_eq!(
+        h.names(),
+        ["alpha", "beta", "one.txt", "three.tar.gz", "two.txt"]
+    );
+    h.send(Message::Run(Action::NextFilter));
+    assert_eq!(h.names(), ["alpha", "beta", "one.txt", "two.txt"]);
+    h.keys("l");
+    assert_eq!(h.names(), ["inner.txt"]);
+    h.keys("h");
+
+    // A marked folder cannot be handed over as a file.
+    h.cursor_to("beta");
+    h.keys("space space ctrl+enter");
+    assert_eq!(
+        h.app.status.text,
+        "Only files can be chosen: unmark the rest"
+    );
+    h.keys("esc");
+    assert!(!h.exited, "the first escape only clears the marks");
+
+    h.cursor_to("one.txt");
+    h.keys("space space");
+    h.send(Message::Run(Action::Choose));
+    assert!(h.exited);
+    assert_eq!(
+        h.chosen(),
+        Some(vec![h.root.join("one.txt"), h.root.join("two.txt")])
+    );
+}
+
+#[test]
+fn folders_are_chosen_by_standing_in_them_or_marking_them() {
+    use crate::pick::{Kind, Pick};
+
+    let mut h = Harness::picking(Pick::new(Kind::Folder));
+    assert_eq!(h.names(), ["alpha", "beta"], "files are not shown");
+    h.keys("l");
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    assert!(h.names().is_empty());
+    h.keys("ctrl+enter");
+    assert!(h.exited);
+    assert_eq!(h.chosen(), Some(vec![h.root.join("alpha")]));
+
+    let mut h = Harness::picking(Pick::new(Kind::Folders));
+    h.keys("ctrl+a ctrl+enter");
+    assert_eq!(
+        h.chosen(),
+        Some(vec![h.root.join("alpha"), h.root.join("beta")])
+    );
+
+    let mut h = Harness::picking(Pick::new(Kind::Folder));
+    h.cursor_to("beta");
+    h.keys("space ctrl+enter");
+    assert_eq!(h.chosen(), Some(vec![h.root.join("beta")]));
+}
+
+#[test]
+fn a_name_to_save_under_is_asked_for() {
+    use crate::pick::{Kind, Pick};
+
+    let mut pick = Pick::new(Kind::Save);
+    pick.name = "draft.txt".into();
+    let mut h = Harness::picking(pick);
+    assert_eq!(h.names().len(), 5, "everything is shown");
+    let _ = h.app.view();
+
+    h.keys("ctrl+enter");
+    let Some(Prompt::SaveAs { input }) = &h.app.prompt else {
+        panic!("no name prompt");
+    };
+    assert_eq!(input, "draft.txt");
+    let _ = h.app.view();
+
+    // Names that cannot be saved under keep the prompt open.
+    for (name, complaint) in [
+        ("  ", "Type a name to save under"),
+        (
+            "alpha/x.txt",
+            "A name cannot contain /: go to the folder first",
+        ),
+        ("alpha", "alpha is a folder"),
+    ] {
+        h.send(Message::PromptInput(name.into()));
+        h.send(Message::PromptSubmit);
+        assert_eq!(h.app.status.text, complaint);
+        assert!(matches!(h.app.prompt, Some(Prompt::SaveAs { .. })) && !h.exited);
+    }
+
+    // A name that is taken is asked about first.
+    h.send(Message::PromptInput("one.txt".into()));
+    h.send(Message::PromptSubmit);
+    assert!(matches!(
+        h.app.prompt,
+        Some(Prompt::ConfirmOverwrite { .. })
+    ));
+    let _ = h.app.view();
+    h.keys("n");
+    assert!(h.app.prompt.is_none() && !h.exited);
+
+    // Opening a file offers its name.
+    h.cursor_to("two.txt");
+    h.keys("enter");
+    let Some(Prompt::SaveAs { input }) = &h.app.prompt else {
+        panic!("no name prompt");
+    };
+    assert_eq!(input, "two.txt");
+    h.send(Message::PromptSubmit);
+    h.keys("y");
+    assert!(h.exited);
+    assert_eq!(h.chosen(), Some(vec![h.root.join("two.txt")]));
+    assert_eq!(
+        fs::read_to_string(h.root.join("two.txt")).unwrap(),
+        "2",
+        "nothing is written"
+    );
+
+    let mut pick = Pick::new(Kind::Save);
+    pick.name = "draft.txt".into();
+    let mut h = Harness::picking(pick);
+    h.keys("l ctrl+enter");
+    h.send(Message::PromptInput(" notes.md ".into()));
+    // The buttons work while the name is being typed; others do not.
+    h.send(Message::Run(Action::GoHome));
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    h.send(Message::Run(Action::Choose));
+    assert!(h.exited);
+    assert_eq!(h.chosen(), Some(vec![h.root.join("alpha/notes.md")]));
+
+    let mut h = Harness::picking(Pick::new(Kind::Save));
+    h.keys("ctrl+enter");
+    h.send(Message::Run(Action::Quit));
+    assert!(h.exited);
+    assert_eq!(h.chosen(), None);
+}
+
+#[test]
+fn picking_can_be_given_up() {
+    use crate::pick::{Kind, Pick};
+
+    let mut h = Harness::picking(Pick::new(Kind::Files));
+    h.keys("q");
+    assert!(h.exited);
+    assert_eq!(h.chosen(), None);
+
+    let mut h = Harness::picking(Pick::new(Kind::Files));
+    h.keys("esc");
+    assert!(
+        h.exited,
+        "escape with nothing to clear closes, like a dialog"
+    );
+    assert_eq!(h.chosen(), None);
+
+    let mut h = Harness::picking(Pick::new(Kind::Save));
+    h.send(Message::Run(Action::Quit));
+    assert!(h.exited);
+    assert_eq!(h.chosen(), None);
+
+    // The same keys do nothing of the kind in the file manager itself.
+    let mut h = Harness::new();
+    h.keys("esc ctrl+enter");
+    assert!(!h.exited);
+    assert_eq!(
+        h.app.status.text,
+        "No other program is waiting for a choice"
+    );
+    h.keys("alt+f");
+    assert!(h.app.status.is_error);
+    h.cursor_to("one.txt");
+    assert_eq!(h.names().len(), 5);
+}
+
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn renders_screenshots_of_picking() {
+    use crate::pick::{Filter, Kind, Pick};
+
+    let mut pick = Pick::new(Kind::Files);
+    pick.title = Some("Attach files".into());
+    pick.accept = Some("Attach".into());
+    pick.filters = vec![
+        Filter::parse("Text:*.txt").unwrap(),
+        Filter::parse("Everything:*").unwrap(),
+    ];
+    let mut h = Harness::picking(pick);
+    h.cursor_to("one.txt");
+    h.keys("space");
+    shoot(&h, "pick-files");
+
+    let mut pick = Pick::new(Kind::Save);
+    pick.name = "draft.txt".into();
+    let mut h = Harness::picking(pick);
+    h.keys("ctrl+enter");
+    shoot(&h, "pick-save");
+}
+
+#[test]
+fn a_folder_is_gone_to_by_typing_its_path() {
+    let mut h = Harness::new();
+    fs::create_dir(h.root.join("alps")).unwrap();
+    let root = h.root.display().to_string();
+
+    // The prompt starts from the folder being shown.
+    h.keys("g l");
+    let Some(Prompt::GoTo { input }) = &h.app.prompt else {
+        panic!("no prompt");
+    };
+    assert_eq!(input, &format!("{root}/"));
+    let _ = h.app.view();
+
+    // Relative to here.
+    h.send(Message::PromptInput("alpha".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+
+    h.keys("ctrl+l");
+    h.send(Message::PromptInput(" ../beta/ ".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+
+    // From the root, and back with the history.
+    h.keys("g l");
+    h.send(Message::PromptInput(format!("{root}/alpha/../alps")));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("alps"));
+    h.keys("H");
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+
+    // A file: its folder, with the cursor on it.
+    h.keys("g l");
+    h.send(Message::PromptInput("../two.txt".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert_eq!(h.under_cursor(), "two.txt");
+
+    // Nowhere: said beside the text, which stays to be put right.
+    h.keys("g l");
+    h.send(Message::PromptInput("alhpa".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.status.is_error);
+    assert_eq!(h.app.status.text, format!("{root}/alhpa is not there"));
+    assert!(matches!(h.app.prompt, Some(Prompt::GoTo { .. })));
+    let _ = h.app.view();
+    h.send(Message::PromptInput("al".into()));
+    assert!(h.app.status.text.is_empty(), "typing clears the complaint");
+
+    // Tab fills in folder names.
+    let typed = |h: &Harness| match &h.app.prompt {
+        Some(Prompt::GoTo { input }) => input.clone(),
+        other => panic!("{other:?}"),
+    };
+    h.keys("tab");
+    assert_eq!(typed(&h), "alp");
+    assert_eq!(h.app.status.text, "alpha  alps");
+    h.send(Message::PromptInput("alph".into()));
+    h.keys("tab");
+    assert_eq!(typed(&h), "alpha/");
+    assert!(h.app.status.text.is_empty());
+    h.send(Message::PromptInput("o".into()));
+    h.keys("tab");
+    assert_eq!(typed(&h), "o", "files are not offered");
+    assert!(h.app.status.is_error);
+
+    h.keys("esc");
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.app.browser().cwd, h.root);
+}
+
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn renders_screenshots_of_go_to() {
+    let mut h = Harness::new();
+    fs::create_dir(h.root.join("alps")).unwrap();
+    h.keys("g l");
+    h.send(Message::PromptInput("~/Dev/al".into()));
+    h.send(Message::PromptInput("al".into()));
+    h.keys("tab");
+    shoot(&h, "go-to");
+}
+
+#[test]
+fn an_archive_is_extracted_to_a_chosen_folder() {
+    let mut h = Harness::new();
+    fs::remove_file(h.root.join("three.tar.gz")).unwrap();
+    h.keys("ctrl+r");
+    let root = h.root.display().to_string();
+
+    // Something to unpack: alpha/ (holding inner.txt) and one.txt.
+    h.cursor_to("alpha");
+    h.keys("space");
+    h.cursor_to("one.txt");
+    h.keys("space E");
+    h.send(Message::PromptInput("pack.zip".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.root.join("pack.zip").is_file());
+
+    // Not an archive: nothing is asked.
+    h.cursor_to("two.txt");
+    h.keys("alt+e");
+    assert!(h.app.prompt.is_none() && h.app.status.is_error);
+
+    // The folder offered is one named after the archive, here.
+    h.cursor_to("pack.zip");
+    h.keys("alt+e");
+    let Some(Prompt::ExtractTo { input, .. }) = &h.app.prompt else {
+        panic!("no prompt: {:?}", h.app.prompt);
+    };
+    assert_eq!(input, &format!("{root}/pack/"));
+    let _ = h.app.view();
+    h.send(Message::PromptSubmit);
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.app.status.text, "Extracted 1 item");
+    assert_eq!(
+        fs::read_to_string(h.root.join("pack/one.txt")).unwrap(),
+        "1"
+    );
+    assert!(h.root.join("pack/alpha/inner.txt").is_file());
+    assert_eq!(h.under_cursor(), "pack");
+
+    // Anywhere else can be typed, Tab helping; nothing there is replaced.
+    fs::write(h.root.join("beta/one.txt"), "mine").unwrap();
+    h.cursor_to("pack.zip");
+    h.keys("alt+e");
+    h.send(Message::PromptInput("be".into()));
+    h.keys("tab");
+    let Some(Prompt::ExtractTo { input, .. }) = &h.app.prompt else {
+        panic!("no prompt");
+    };
+    assert_eq!(input, "beta/");
+    h.send(Message::PromptSubmit);
+    assert!(h.app.status.is_error);
+    assert_eq!(
+        h.app.status.text,
+        "Extracted 1 item, 1 item already there and left as it was"
+    );
+    assert_eq!(
+        fs::read_to_string(h.root.join("beta/one.txt")).unwrap(),
+        "mine"
+    );
+    assert!(h.root.join("beta/alpha/inner.txt").is_file());
+
+    // A file is not a place to extract to.
+    h.cursor_to("pack.zip");
+    h.keys("alt+e");
+    h.send(Message::PromptInput("two.txt".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.status.text, format!("{root}/two.txt is not a folder"));
+    assert!(matches!(h.app.prompt, Some(Prompt::ExtractTo { .. })));
+    h.keys("esc");
+
+    // With two panes, the other pane's folder is offered.
+    h.keys("w tab");
+    h.send(Message::GoTo(h.root.join("beta")));
+    h.keys("tab");
+    assert_eq!(h.app.browser().cwd, h.root);
+    h.cursor_to("pack.zip");
+    h.keys("alt+e");
+    let Some(Prompt::ExtractTo { input, .. }) = &h.app.prompt else {
+        panic!("no prompt");
+    };
+    assert_eq!(input, &format!("{root}/beta/pack/"));
+    h.send(Message::PromptSubmit);
+    assert!(h.root.join("beta/pack/alpha/inner.txt").is_file());
+}
+
+#[test]
+fn the_desktop_colours_are_followed_and_the_blue_is_the_fallback() {
+    let rgb = |color: iced::Color| color.into_rgba8();
+    let mut h = Harness::new();
+    let blue = rgb(h.app.style.accent);
+    assert_eq!(
+        blue,
+        [0x4f, 0xb3, 0xd9, 0xff],
+        "nothing to follow: the built-in blue"
+    );
+
+    // Matugen (or anything else) writes GTK's colours: picked up as it does.
+    let gtk = h.config.parent().unwrap().join("gtk-4.0");
+    fs::create_dir(&gtk).unwrap();
+    fs::write(gtk.join("gtk.css"), "@import 'wallpaper-colors.css';").unwrap();
+    fs::write(
+        gtk.join("wallpaper-colors.css"),
+        "@define-color view_bg_color #161f32;\n@define-color view_fg_color #e0e2ef;\n\
+         @define-color accent_color #b2c5ff;\n@define-color sidebar_bg_color #232c3f;\n",
+    )
+    .unwrap();
+    h.send(Message::Watch);
+    assert_eq!(rgb(h.app.style.accent), [0xb2, 0xc5, 0xff, 0xff]);
+    assert_eq!(rgb(h.app.style.background), [0x16, 0x1f, 0x32, 0xff]);
+    assert_eq!(rgb(h.app.style.surface), [0x23, 0x2c, 0x3f, 0xff]);
+    assert!(!h.app.status.is_error);
+    let _ = h.app.view();
+
+    // A new wallpaper: the imported file changes, not the one that names it.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(
+        gtk.join("wallpaper-colors.css"),
+        "@define-color view_bg_color #fdf8ff;\n@define-color view_fg_color #1c1b20;\n\
+         @define-color accent_color #65558f;\n",
+    )
+    .unwrap();
+    h.send(Message::Watch);
+    assert_eq!(rgb(h.app.style.accent), [0x65, 0x55, 0x8f, 0xff]);
+    assert_eq!(h.app.style.syntax, dhd_core::highlight::DEFAULT_LIGHT);
+
+    // A colour written in the config stays put; the rest keep following.
+    h.write_config("[theme]\naccent = \"#ff0000\"\n");
+    h.send(Message::Watch);
+    assert_eq!(rgb(h.app.style.accent), [0xff, 0x00, 0x00, 0xff]);
+    assert_eq!(rgb(h.app.style.background), [0xfd, 0xf8, 0xff, 0xff]);
+
+    // A theme.css beside the config, as a Matugen template writes it, comes
+    // before GTK's colours.
+    let own = h.config.parent().unwrap().join("theme.css");
+    h.write_config("");
+    h.send(Message::Watch);
+    fs::write(
+        &own,
+        ":root {\n  --background: #101418;\n  --text: #e0e2e8;\n  --accent: #9ccbfb;\n}\n",
+    )
+    .unwrap();
+    h.send(Message::Watch);
+    assert_eq!(rgb(h.app.style.accent), [0x9c, 0xcb, 0xfb, 0xff]);
+    // One that is wrong is said, and the blue stands in.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(
+        &own,
+        "--background: #101418; --text: #e0e2e8; --accent: sky;",
+    )
+    .unwrap();
+    h.send(Message::Watch);
+    assert!(h.app.status.is_error, "{}", h.app.status.text);
+    assert!(h.app.status.text.contains("\"sky\" is not a colour"));
+    assert_eq!(rgb(h.app.style.accent), blue);
+
+    // Naming the built-in theme: the blue, whatever the desktop says.
+    fs::remove_file(&own).unwrap();
+    h.write_config("[theme]\nname = \"dhd-dark\"\n");
+    h.send(Message::Watch);
+    assert_eq!(rgb(h.app.style.accent), blue);
+}
+
+#[test]
+fn themes_are_css_files_tried_on_and_kept() {
+    let rgb = |color: iced::Color| color.into_rgba8();
+    let nord = [0x88, 0xc0, 0xd0, 0xff];
+    let blue = [0x4f, 0xb3, 0xd9, 0xff];
+
+    // A theme of one's own, beside the built-in ones.
+    let mut h = Harness::new();
+    let themes = h.config.parent().unwrap().join("themes");
+    fs::create_dir(&themes).unwrap();
+    fs::write(
+        themes.join("mine.css"),
+        ":root { --background: #000000; --text: #ffffff; --accent: #ff8800; --radius: 0; \
+         --row-height: 40px; }",
+    )
+    .unwrap();
+
+    h.keys("T");
+    let picker = h.app.picker.as_ref().unwrap();
+    assert_eq!(picker.items[0].label, "auto");
+    assert!(picker.items.iter().any(|item| item.label == "mine"));
+    assert!(picker.items.len() > 10);
+    assert_eq!(picker.selected, 0, "the theme in use is the one selected");
+
+    // Typing narrows the list and tries the first match on.
+    h.send(Message::PickerInput("nord".to_string()));
+    assert_eq!(rgb(h.app.style.accent), nord);
+    let _ = h.app.view();
+    // Escape takes it off again.
+    h.keys("esc");
+    assert!(h.app.picker.is_none());
+    assert_eq!(rgb(h.app.style.accent), blue);
+    assert_eq!(h.app.theme_name, "auto");
+    assert!(!h.state.join("theme").exists());
+
+    // Moving through the list tries each on; enter keeps it.
+    h.keys("T");
+    h.send(Message::PickerInput("mine".to_string()));
+    assert_eq!(rgb(h.app.style.accent), [0xff, 0x88, 0x00, 0xff]);
+    assert_eq!((h.app.style.radius, h.app.style.row_height), (0.0, 40.0));
+    let _ = h.app.view();
+    h.send(Message::PickerInput("nor".to_string()));
+    h.send(Message::PickerSubmit);
+    assert!(h.app.picker.is_none());
+    assert_eq!(rgb(h.app.style.accent), nord);
+    assert_eq!(h.app.style.syntax, "Nord");
+    assert_eq!(h.app.status.text, "Theme: nord");
+    assert_eq!(fs::read_to_string(h.state.join("theme")).unwrap(), "nord\n");
+    // It outlasts a reload of the config, and is the one selected next time.
+    h.write_config("[theme]\nfont_size = 15\n");
+    assert_eq!(rgb(h.app.style.accent), nord);
+    h.keys("T");
+    let picker = h.app.picker.as_ref().unwrap();
+    assert_eq!(picker.item_at(picker.selected).unwrap().label, "nord");
+    // Enter on a search that matches nothing changes nothing.
+    h.send(Message::PickerInput("zzzz".to_string()));
+    h.send(Message::PickerSubmit);
+    assert!(h.app.picker.is_none());
+    assert_eq!(rgb(h.app.style.accent), nord);
+
+    // The theme's own file changing shows at once.
+    fs::write(
+        themes.join("nord.css"),
+        "--background: #000; --text: #fff; --accent: #00ff00;",
+    )
+    .unwrap();
+    h.send(Message::Watch);
+    assert_eq!(rgb(h.app.style.accent), [0x00, 0xff, 0x00, 0xff]);
+    fs::remove_file(themes.join("nord.css")).unwrap();
+    h.send(Message::Watch);
+    assert_eq!(rgb(h.app.style.accent), nord);
+
+    // Naming a theme in the config file ends the pick.
+    h.write_config("[theme]\nname = \"dracula\"\n");
+    assert_eq!(h.app.theme_name, "dracula");
+    assert_eq!(rgb(h.app.style.accent), [0xbd, 0x93, 0xf9, 0xff]);
+    // A pick still holds for now, and says how long for.
+    h.keys("T");
+    h.send(Message::PickerInput("gruvbox-dark".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.theme_name, "gruvbox-dark");
+    assert!(
+        h.app.status.text.contains("until DHD is closed"),
+        "{}",
+        h.app.status.text
+    );
+    // A name that is no theme is said, with the ones there are.
+    h.write_config("[theme]\nname = \"dracul\"\n");
+    assert!(h.app.status.is_error);
+    assert!(
+        h.app.status.text.contains("no theme called \"dracul\""),
+        "{}",
+        h.app.status.text
+    );
+    assert_eq!(rgb(h.app.style.accent), blue);
+
+    // Every theme there is draws, and names a theme for code that exists.
+    let mut h = Harness::new();
+    for theme in dhd_config::themes::list(None) {
+        h.keys("T");
+        h.send(Message::PickerInput(theme.name.clone()));
+        h.send(Message::PickerSubmit);
+        assert_eq!(h.app.theme_name, theme.name);
+        assert!(
+            !h.app.status.is_error,
+            "{}: {}",
+            theme.name, h.app.status.text
+        );
+        assert_eq!(h.app.style.syntax_warning, None, "{}", theme.name);
+        let _ = h.app.view();
+    }
+}
+
+#[test]
+fn the_window_frames_itself_to_suit_the_desktop() {
+    use super::{Desktop, Frame};
+
+    assert_eq!(Desktop::detect("KDE", false), Desktop::Other);
+    assert_eq!(Desktop::detect("niri", false), Desktop::Tiling);
+    assert_eq!(Desktop::detect("", true), Desktop::Tiling);
+    assert_eq!(Desktop::detect("ubuntu:GNOME", false), Desktop::Gnome);
+    assert_eq!(Desktop::detect("sway:wlroots", false), Desktop::Tiling);
+
+    // No title bar: a hairline, rounded corners and all three buttons.
+    let mut h = Harness::new();
+    assert!(h.app.own_frame() && h.app.framed());
+    assert_eq!(h.app.window_radius(), 10.0);
+    assert_eq!(h.app.window_buttons(), (true, true));
+    let _ = h.app.view();
+
+    // Filling the screen squares the corners.
+    h.send(Message::Maximized(true));
+    assert!(!h.app.framed());
+    assert_eq!(h.app.window_radius(), 0.0);
+    let _ = h.app.view();
+    h.send(Message::Maximized(false));
+
+    // Where windows are tiled the compositor frames them.
+    h.app.desktop = Desktop::Tiling;
+    assert!(!h.app.framed());
+    assert_eq!(h.app.window_buttons(), (false, false));
+    let _ = h.app.view();
+    h.app.desktop = Desktop::Gnome;
+    assert_eq!(h.app.window_buttons(), (false, true));
+
+    // The config has the last word.
+    h.write_config("[window]\nbuttons = \"all\"\ncorner_radius = 4\n");
+    assert_eq!(h.app.window_buttons(), (true, true));
+    assert_eq!(h.app.window_radius(), 4.0);
+    h.write_config("[window]\ndecorations = true\n");
+    assert!(!h.app.own_frame() && !h.app.framed());
+    assert_eq!(h.app.window_buttons(), (false, false));
+    assert_eq!(h.app.window_radius(), 0.0);
+    let _ = h.app.view();
+    h.write_config("[window]\ncorner_radius = 99\n");
+    assert!(h.app.status.is_error, "{}", h.app.status.text);
+
+    // The close button leaves like the key does; the others only ask the
+    // desktop.
+    let mut h = Harness::new();
+    h.send(Message::Window(Frame::Minimize));
+    h.send(Message::Window(Frame::ToggleMaximize));
+    h.send(Message::Window(Frame::Drag));
+    assert!(!h.exited);
+    h.send(Message::Window(Frame::Close));
+    assert!(h.exited);
+
+    // The header's arrows go where the keys go.
+    let mut h = Harness::new();
+    h.keys("l");
+    h.send(Message::Run(Action::ParentDir));
+    assert_eq!(h.app.browser().cwd, h.root);
+    h.send(Message::Run(Action::Back));
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+}
+
+/// The look, in the built-in colours and in the ones this desktop's Matugen
+/// setup has written for GTK (read, never written).
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn renders_screenshots_of_the_look() {
+    let dress = |h: &mut Harness| {
+        fs::create_dir_all(h.root.join("Projects/dhd")).unwrap();
+        fs::write(h.root.join("notes.md"), "# Notes\n\nSome *text*.\n").unwrap();
+        pretend_drives(h);
+        h.send(Message::GoTo(h.root.clone()));
+        h.cursor_to("one.txt");
+        h.keys("space");
+        h.cursor_to("alpha");
+    };
+
+    let mut h = Harness::new();
+    dress(&mut h);
+    shoot(&h, "look-blue");
+
+    let real = dirs::config_dir().unwrap().join("gtk-4.0");
+    let mut h = Harness::new();
+    let gtk = h.config.parent().unwrap().join("gtk-4.0");
+    fs::create_dir(&gtk).unwrap();
+    for entry in fs::read_dir(&real).into_iter().flatten().flatten() {
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|ending| ending == "css")
+        {
+            let _ = fs::copy(entry.path(), gtk.join(entry.file_name()));
+        }
+    }
+    h.send(Message::Watch);
+    dress(&mut h);
+    shoot(&h, "look-desktop");
+}
+
+/// Every built-in theme, one picture each, for a contact sheet.
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn renders_screenshots_of_every_theme() {
+    for theme in dhd_config::themes::list(None) {
+        let mut h = Harness::new();
+        fs::create_dir_all(h.root.join("Projects/dhd")).unwrap();
+        fs::write(
+            h.root.join("two.rs"),
+            "fn main() {\n    println!(\"hello\");\n}\n",
+        )
+        .unwrap();
+        pretend_drives(&mut h);
+        h.send(Message::GoTo(h.root.clone()));
+        h.keys("T");
+        h.send(Message::PickerInput(theme.name.clone()));
+        h.send(Message::PickerSubmit);
+        h.cursor_to("one.txt");
+        h.keys("space");
+        h.cursor_to("two.rs");
+        shoot(&h, &format!("theme-{}", theme.name));
+    }
+}
+
+#[test]
+fn a_file_named_at_the_start_is_shown_in_its_folder() {
+    // As "Show in folder" does it: dhd <file>.
+    let h = Harness::with_tabs("", &["two.txt", "alpha", ".hidden"]);
+    assert_eq!(h.tab_titles(), ["root", "alpha", "root"]);
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert_eq!(h.under_cursor(), "two.txt");
+    // A hidden file is shown, which takes showing hidden files.
+    let last = &h.app.tabs[2].panes[0];
+    assert_eq!(last.entries[last.cursor].name, ".hidden");
+}
+
+#[test]
+fn a_prefix_key_shows_what_can_follow() {
+    let mut h = Harness::new();
+    assert!(h.app.key_hints().is_empty());
+    h.keys("g");
+    let hints = h.app.key_hints();
+    assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
+    assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
+    assert_eq!(hints.len(), 9);
+    let _ = h.app.view();
+    // Finishing the binding, or leaving it, puts them away.
+    h.keys("g");
+    assert!(h.app.key_hints().is_empty());
+    h.keys("g esc");
+    assert!(h.app.pending.is_empty() && h.app.key_hints().is_empty());
+
+    // A plugin's command is listed by its title, and they can be turned off.
+    h.write_config("[keymap.bind]\n\"g x\" = \"quit\"\n");
+    h.keys("g");
+    assert!(
+        h.app
+            .key_hints()
+            .contains(&("x".to_string(), "Quit".to_string()))
+    );
+    h.keys("esc");
+    h.write_config("[general]\nkey_hints = false\n");
+    h.keys("g");
+    assert!(h.app.key_hints().is_empty());
+    assert_eq!(h.app.pending.len(), 1, "the keys still work");
+}
+
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn renders_screenshots_of_key_hints() {
+    let mut h = Harness::new();
+    h.keys("g");
+    shoot(&h, "key-hints");
+}
+
+#[test]
+fn lists_are_sorted_from_the_keys_and_the_column_titles() {
+    let mut h = Harness::with_config("[general]\nsort_scope = \"everywhere\"\n");
+    fs::write(h.root.join("big.bin"), vec![0u8; 5000]).unwrap();
+    h.keys("ctrl+r");
+    assert_eq!(
+        h.names(),
+        [
+            "alpha",
+            "beta",
+            "big.bin",
+            "one.txt",
+            "three.tar.gz",
+            "two.txt"
+        ]
+    );
+
+    // By size: the largest first, folders still before files.
+    h.keys(", s");
+    assert_eq!(h.names()[..3], ["alpha", "beta", "big.bin"]);
+    assert_eq!(h.app.status.text, "Sorted by size, largest first");
+    // The same again turns it round, as does the key for that.
+    h.keys(", s");
+    assert_eq!(h.names().last(), Some(&"big.bin"));
+    h.keys(", r");
+    assert_eq!(h.names()[2], "big.bin");
+    // A click on a column title does what the keys do.
+    h.send(Message::SortBy(dhd_config::Sort::Name));
+    assert_eq!(
+        h.names()[2..],
+        ["big.bin", "one.txt", "three.tar.gz", "two.txt"]
+    );
+    h.send(Message::SortBy(dhd_config::Sort::Name));
+    assert_eq!(
+        h.names()[2..],
+        ["two.txt", "three.tar.gz", "one.txt", "big.bin"]
+    );
+    assert_eq!(h.app.status.text, "Sorted by name, Z first");
+    let _ = h.app.view();
+
+    // It outlasts a config reload that says nothing new about sorting, and
+    // gives way to one that does.
+    h.write_config("[general]\nsort_scope = \"everywhere\"\n[theme]\nfont_size = 15\n");
+    assert_eq!(h.names()[2], "two.txt");
+    // And it holds in every folder.
+    fs::write(h.root.join("alpha/zed.txt"), "").unwrap();
+    h.cursor_to("alpha");
+    h.keys("l");
+    assert_eq!(h.names(), ["zed.txt", "inner.txt"]);
+    h.keys("h");
+    h.write_config("[general]\nsort_scope = \"everywhere\"\nsort = \"size\"\n");
+    assert_eq!(h.names().last(), Some(&"big.bin"));
+    h.keys(", m");
+    assert_eq!(h.app.status.text, "Sorted by date, newest first");
+}
+
+#[test]
+fn an_empty_file_is_made() {
+    let mut h = Harness::new();
+    h.keys("A");
+    assert!(matches!(h.app.prompt, Some(Prompt::NewFile { .. })));
+    h.send(Message::PromptInput("notes.md".to_string()));
+    h.send(Message::PromptSubmit);
+    assert!(h.root.join("notes.md").is_file());
+    assert_eq!(h.under_cursor(), "notes.md");
+    // Never over something that is there.
+    fs::write(h.root.join("notes.md"), "kept").unwrap();
+    h.keys("A");
+    h.send(Message::PromptInput("notes.md".to_string()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.status.is_error);
+    assert_eq!(fs::read_to_string(h.root.join("notes.md")).unwrap(), "kept");
+}
+
+#[test]
+fn folders_are_bookmarked_and_the_sidebar_is_set_in_the_config() {
+    let mut h = Harness::new();
+    assert!(h.app.bookmarks.is_empty());
+    h.keys("l");
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    h.keys("b");
+    assert_eq!(h.app.status.text, "Bookmarked alpha");
+    assert_eq!(h.app.bookmarks.len(), 1);
+    assert_eq!(
+        fs::read_to_string(h.state.join("bookmarks")).unwrap(),
+        format!("{}\n", h.root.join("alpha").display())
+    );
+    let _ = h.app.view();
+
+    // It is reachable from the keyboard with the rest of the sidebar.
+    h.keys("h g d");
+    let picker = h.app.picker.as_ref().unwrap();
+    assert!(picker.items.iter().any(|item| item.label == "Home"));
+    h.send(Message::PickerInput("alpha".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+
+    // The same key takes the bookmark away again.
+    h.keys("b");
+    assert_eq!(h.app.status.text, "Removed the bookmark for alpha");
+    assert!(h.app.bookmarks.is_empty());
+    assert_eq!(fs::read_to_string(h.state.join("bookmarks")).unwrap(), "");
+
+    // The places at the top come from the config when it lists them.
+    let usual = h.app.places.len();
+    h.write_config(&format!(
+        "[sidebar]\nplaces = [\n  {{ name = \"Start\", path = \"{}\" }},\n  {{ path = \"{}\" }},\n  {{ path = \"~\" }},\n]\n",
+        h.root.display(),
+        h.root.join("beta").display()
+    ));
+    let names: Vec<&str> = h
+        .app
+        .places
+        .iter()
+        .map(|place| place.name.as_str())
+        .collect();
+    assert_eq!(names[..2], ["Start", "beta"]);
+    assert_eq!(h.app.places[2].path, dirs::home_dir().unwrap());
+    // A place that is listed already needs no bookmark.
+    h.send(Message::GoTo(h.root.join("beta")));
+    h.keys("b");
+    assert_eq!(h.app.status.text, "beta is in the sidebar already");
+    let _ = h.app.view();
+    h.write_config("");
+    assert_eq!(h.app.places.len(), usual);
+}
+
+/// How long the things done on every key press take in a very large folder.
+/// Prints the timings; run it by name to see them.
+#[test]
+#[ignore = "a measurement, slow to set up"]
+fn measures_a_very_large_folder() {
+    use std::time::Instant;
+
+    let mut h = Harness::new();
+    let big = h.root.join("big");
+    fs::create_dir(&big).unwrap();
+    for index in 0..50_000 {
+        fs::write(big.join(format!("file-{index:05}.txt")), "").unwrap();
+    }
+
+    let started = Instant::now();
+    h.send(Message::GoTo(big.clone()));
+    let listed = started.elapsed();
+    assert_eq!(h.names().len(), 50_000);
+
+    let started = Instant::now();
+    for _ in 0..20 {
+        let _ = h.app.view();
+    }
+    let drawn = started.elapsed() / 20;
+
+    let started = Instant::now();
+    for _ in 0..200 {
+        h.keys("j");
+    }
+    let moved = started.elapsed() / 200;
+
+    let started = Instant::now();
+    h.keys("G");
+    let _ = h.app.view();
+    let jumped = started.elapsed();
+
+    let started = Instant::now();
+    h.keys("ctrl+a");
+    let _ = h.app.view();
+    let marked = started.elapsed();
+
+    let started = Instant::now();
+    h.keys("/");
+    h.send(Message::PromptInput("4999".to_string()));
+    let searched = started.elapsed();
+
+    eprintln!(
+        "50,000 files: list {listed:?}, build view {drawn:?}, move cursor {moved:?}, \
+         jump to end and draw {jumped:?}, mark all and draw {marked:?}, search {searched:?}"
+    );
+    // Generous ceilings: a key press must stay well inside one frame.
+    assert!(drawn.as_millis() < 8, "building the view took {drawn:?}");
+    assert!(moved.as_millis() < 8, "moving the cursor took {moved:?}");
+}
+
+#[test]
+fn a_file_is_opened_with_an_application_of_ones_choosing() {
+    let mut h = Harness::new();
+    let share = h.config.parent().unwrap().join("share");
+    let apps = share.join("applications");
+    fs::create_dir_all(share.join("mime")).unwrap();
+    fs::create_dir_all(&apps).unwrap();
+    fs::write(share.join("mime/globs2"), "50:text/plain:*.txt\n").unwrap();
+    fs::write(
+        apps.join("mimeinfo.cache"),
+        "[MIME Cache]\ntext/plain=editor.desktop;pager.desktop;\n",
+    )
+    .unwrap();
+    for (id, name, exec) in [
+        ("editor.desktop", "Editor", "editor %F"),
+        ("pager.desktop", "Pager", "pager --file %f"),
+        ("paint.desktop", "Paint", "paint %U"),
+    ] {
+        fs::write(
+            apps.join(id),
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n"),
+        )
+        .unwrap();
+    }
+    LAUNCHED.with_borrow_mut(Vec::clear);
+
+    h.cursor_to("one.txt");
+    h.keys("O");
+    assert_eq!(h.palette_titles(), ["Editor", "Pager", "Paint"]);
+    let details: Vec<&str> = h
+        .palette()
+        .items
+        .iter()
+        .map(|item| item.detail.as_str())
+        .collect();
+    assert_eq!(details, ["default", "", "other application"]);
+    let _ = h.app.view();
+    h.send(Message::PickerInput("pag".to_string()));
+    h.send(Message::PickerSubmit);
+    let one = h.root.join("one.txt").display().to_string();
+    let two = h.root.join("two.txt").display().to_string();
+    assert_eq!(
+        LAUNCHED.with_borrow(Vec::clone),
+        [vec!["pager".to_string(), "--file".to_string(), one.clone()]]
+    );
+    assert_eq!(h.app.status.text, "Opened one.txt with Pager");
+
+    // Marked files go together where the application takes a list, and
+    // one at a time where it does not.
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("two.txt");
+    h.keys("space O");
+    // The one used last for this kind of file leads now, and says so.
+    assert_eq!(h.palette_titles(), ["Pager", "Editor", "Paint"]);
+    assert_eq!(h.palette().items[0].detail, "last used");
+    assert_eq!(h.palette().items[1].detail, "default");
+    h.send(Message::PickerInput("editor".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(
+        LAUNCHED.with_borrow(Vec::clone),
+        [vec!["editor".to_string(), one.clone(), two.clone()]]
+    );
+    assert_eq!(
+        fs::read_to_string(h.state.join("open-with")).unwrap(),
+        "text/plain\teditor.desktop\tpager.desktop\n"
+    );
+    assert_eq!(h.app.status.text, "Opened 2 items with Editor");
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    h.keys("O");
+    h.send(Message::PickerInput("pager".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(LAUNCHED.with_borrow(Vec::len), 2);
+
+    // Escape starts nothing.
+    LAUNCHED.with_borrow_mut(Vec::clear);
+    h.keys("O esc");
+    assert!(h.app.picker.is_none());
+    assert!(LAUNCHED.with_borrow(Vec::is_empty));
+    assert!(
+        OPENED.with_borrow(Vec::is_empty),
+        "and nothing opened the usual way"
+    );
+}
+
+#[test]
+fn a_plugin_command_asks_for_text_and_for_a_choice() {
+    let mut h = Harness::new();
+    h.write_plugin(
+        "ask.lua",
+        r#"
+        dhd.command { name = "ask", key = "g a", run = function()
+            dhd.pick { title = "Which one?", items = { "plain", { label = "Fancy", detail = "new", value = 7 } },
+                run = function(value)
+                    dhd.prompt { title = "Say:", default = "hello", run = function(text, ctx)
+                        dhd.notify(text .. " " .. tostring(value) .. " " .. ctx.cwd:match("[^/]+$"))
+                    end }
+                end }
+        end }
+        "#,
+    );
+    assert_eq!(h.app.status.text, "Plugins reloaded");
+
+    h.keys("g a");
+    assert_eq!(h.palette_titles(), ["plain", "Fancy"]);
+    assert_eq!(h.palette().placeholder(), "Which one?");
+    let _ = h.app.view();
+    h.send(Message::PickerInput("fan".to_string()));
+    h.send(Message::PickerSubmit);
+    assert!(h.app.picker.is_none());
+    let Some(Prompt::Plugin { title, input, .. }) = &h.app.prompt else {
+        panic!("{:?}", h.app.prompt);
+    };
+    assert_eq!((title.as_str(), input.as_str()), ("Say:", "hello"));
+    let _ = h.app.view();
+    // The answer is given where the cursor is by then.
+    h.send(Message::PromptInput("well".to_string()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.app.status.text, "well 7 root");
+
+    // Escape answers nothing, and a question put by plugins that have since
+    // been loaded again is taken down.
+    h.keys("g a esc");
+    assert!(h.app.picker.is_none());
+    h.keys("g a");
+    assert!(h.app.picker.is_some());
+    h.write_plugin("other.lua", "");
+    assert!(h.app.picker.is_none());
+}
+
+#[test]
+fn the_tabs_of_the_last_run_come_back_when_asked_for() {
+    // Left alone, a new run starts where it is told to.
+    let mut h = Harness::new();
+    h.keys("l t q");
+    assert!(h.exited);
+    assert!(!h.state.join("session").exists());
+    h.reopen();
+    assert_eq!(h.tab_titles(), ["root"]);
+
+    h.write_config("[general]\nrestore_tabs = true\n");
+    // Three tabs: alpha, then root split with beta and the keyboard in
+    // beta, then one whose folder will be gone by the next run.
+    h.keys("l t h j l w h tab");
+    assert_eq!(h.pane_titles(), ["root", "beta"]);
+    assert_eq!(h.app.tab().focus, 1);
+    h.keys("t");
+    fs::create_dir(h.root.join("gone")).unwrap();
+    h.send(Message::GoTo(h.root.join("gone")));
+    h.keys("[");
+    assert_eq!(h.tab_titles(), ["alpha", "beta", "gone"]);
+    h.keys("q");
+    assert!(h.exited);
+    fs::remove_dir(h.root.join("gone")).unwrap();
+
+    h.reopen();
+    assert_eq!(h.tab_titles(), ["alpha", "beta"]);
+    assert_eq!(h.app.active, 1);
+    assert_eq!(h.pane_titles(), ["root", "beta"]);
+    assert_eq!(h.app.tab().focus, 1);
+    assert!(h.names().is_empty(), "beta is listed, and is empty");
+    h.keys("tab");
+    assert_eq!(h.names().len(), 5, "and so is root");
+    let _ = h.app.view();
+
+    // What was kept: a line a tab, the one in front starred. The tab whose
+    // folder has gone is still written down, in case it comes back.
+    let kept = fs::read_to_string(h.state.join("session")).unwrap();
+    assert_eq!(kept.lines().count(), 3);
+    assert!(kept.lines().nth(1).unwrap().starts_with("*1\t"), "{kept}");
+}
+
+#[test]
+fn plugins_are_told_of_the_folder_in_front_and_write_in_the_window() {
+    let mut h = Harness::new();
+    let usual = h.app.places.len();
+    h.write_plugin(
+        "here.lua",
+        &format!(
+            r#"
+            dhd.place {{ name = "Beta", path = "{root}/beta" }}
+            dhd.on("cd", function(ctx)
+                local name = ctx.cwd:match("[^/]+$")
+                dhd.segment("here", "at " .. name)
+                if name == "root" then dhd.mark {{ "one.txt", "two.txt", "missing" }} end
+                if name == "beta" then error("no good") end
+            end)
+            "#,
+            root = h.root.display()
+        ),
+    );
+    // Told at once where it is.
+    assert_eq!(h.app.segments["here"], "at root");
+    assert_eq!(h.app.browser().marked.len(), 2);
+    assert_eq!(h.app.places.len(), usual + 1);
+    assert_eq!(h.app.places[usual].name, "Beta");
+    let _ = h.app.view();
+
+    // And again on going somewhere, or turning to another tab.
+    h.keys("esc l");
+    assert_eq!(h.app.segments["here"], "at alpha");
+    h.keys("t h");
+    assert_eq!(h.app.segments["here"], "at root");
+    h.keys("[");
+    assert_eq!(h.app.segments["here"], "at alpha");
+    // A handler that fails says so and leaves the rest standing.
+    h.send(Message::GoTo(h.root.join("beta")));
+    assert_eq!(h.app.segments["here"], "at beta");
+    assert_eq!(h.app.status.text, "here, on cd: here/here.lua:7: no good");
+    assert!(h.app.status.is_error);
+
+    // Without the plugin, what it put in the window goes.
+    fs::remove_file(h.config.parent().unwrap().join("plugins/here.lua")).unwrap();
+    h.send(Message::Watch);
+    assert!(h.app.segments.is_empty());
+    assert_eq!(h.app.places.len(), usual);
+}
+
+#[test]
+fn the_row_under_the_mouse_is_remembered_until_the_keyboard_takes_over() {
+    use super::Hover;
+
+    let mut h = Harness::new();
+    let id = h.app.browser().id;
+    h.send(Message::Hovered(Hover::Row(id, 2)));
+    assert_eq!(h.app.hover, Some(Hover::Row(id, 2)));
+    let _ = h.app.view();
+    // Leaving a row the mouse is no longer over changes nothing.
+    h.send(Message::Unhovered(Hover::Row(id, 1)));
+    assert_eq!(h.app.hover, Some(Hover::Row(id, 2)));
+    h.send(Message::Unhovered(Hover::Row(id, 2)));
+    assert_eq!(h.app.hover, None);
+    h.send(Message::Hovered(Hover::Row(id, 3)));
+    h.keys("j");
+    assert_eq!(h.app.hover, None);
+    h.keys(":");
+    h.send(Message::Hovered(Hover::Pick(1)));
+    let _ = h.app.view();
+    assert_eq!(h.app.hover, Some(Hover::Pick(1)));
+}
+
+#[test]
+fn the_folder_being_shown_is_opened_with_an_application() {
+    let mut h = Harness::new();
+    let share = h.config.parent().unwrap().join("share");
+    let apps = share.join("applications");
+    fs::create_dir_all(&apps).unwrap();
+    fs::write(
+        apps.join("mimeinfo.cache"),
+        "[MIME Cache]\ninode/directory=dhd.desktop;files.desktop;ide.desktop;\n",
+    )
+    .unwrap();
+    for (id, name, exec) in [
+        ("dhd.desktop", "DHD", "dhd %F"),
+        ("files.desktop", "Files", "files %U"),
+        ("ide.desktop", "IDE", "ide %F"),
+        ("paint.desktop", "Paint", "paint %f"),
+    ] {
+        fs::write(
+            apps.join(id),
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n"),
+        )
+        .unwrap();
+    }
+    LAUNCHED.with_borrow_mut(Vec::clear);
+
+    // Whatever is marked or under the cursor, it is the folder that opens;
+    // an empty folder will do. DHD does not offer itself.
+    h.keys("j l");
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+    assert!(h.names().is_empty());
+    h.keys("g o");
+    assert_eq!(h.palette_titles(), ["Files", "IDE", "Paint"]);
+    assert_eq!(
+        h.palette().placeholder(),
+        "Open the folder beta with which application?"
+    );
+    let _ = h.app.view();
+    h.send(Message::PickerInput("ide".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(
+        LAUNCHED.with_borrow(Vec::clone),
+        [vec![
+            "ide".to_string(),
+            h.root.join("beta").display().to_string()
+        ]]
+    );
+    assert_eq!(h.app.status.text, "Opened beta with IDE");
+
+    // Asked again, here or in another folder, the IDE leads; a kind of
+    // file keeps its own memory, and both outlast the run.
+    h.keys("h g o");
+    assert_eq!(h.palette_titles(), ["IDE", "Files", "Paint"]);
+    assert_eq!(h.palette().items[0].detail, "last used");
+    h.keys("esc q");
+    h.reopen();
+    h.keys("g o");
+    assert_eq!(h.palette_titles(), ["IDE", "Files", "Paint"]);
+    h.keys("esc");
+
+    // For a file, the question is the usual one.
+    h.keys("O");
+    assert_eq!(h.palette().placeholder(), "Open with which application?");
+}
+
+#[test]
+fn file_operations_are_taken_back_newest_first() {
+    let mut h = Harness::new();
+    h.keys("u");
+    assert_eq!(h.app.status.text, "Nothing to undo");
+
+    // A copy, a rename, a new folder, a move and a trashing, in that order.
+    h.cursor_to("one.txt");
+    h.keys("y");
+    h.cursor_to("alpha");
+    h.keys("l p");
+    assert!(h.root.join("alpha/one.txt").exists());
+    h.keys("h");
+    h.cursor_to("two.txt");
+    h.keys("r");
+    h.send(Message::PromptInput("deux.txt".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.status.text, "Renamed to deux.txt");
+    h.keys("a");
+    h.send(Message::PromptInput("made".to_string()));
+    h.send(Message::PromptSubmit);
+    assert!(h.root.join("made").is_dir());
+    h.cursor_to("deux.txt");
+    h.keys("x");
+    h.cursor_to("beta");
+    h.keys("l p h");
+    assert!(h.root.join("beta/deux.txt").exists() && !h.root.join("deux.txt").exists());
+    h.cursor_to("three.tar.gz");
+    h.keys("d");
+    assert_eq!(h.app.status.text, "Trashed 1 item");
+    assert!(!h.root.join("three.tar.gz").exists());
+    // Never the desktop's trash: a folder of the test's own.
+    let bin = h.config.parent().unwrap().join("bin");
+    assert!(bin.join("three.tar.gz").exists());
+
+    h.keys("u");
+    assert_eq!(
+        h.app.status.text,
+        "Undid the trash: 1 item restored from the trash"
+    );
+    assert_eq!(
+        fs::read_to_string(h.root.join("three.tar.gz")).unwrap(),
+        "3"
+    );
+    assert_eq!(h.under_cursor(), "three.tar.gz");
+
+    h.keys("u");
+    assert_eq!(h.app.status.text, "Undid the move: 1 item put back");
+    assert!(h.root.join("deux.txt").exists() && !h.root.join("beta/deux.txt").exists());
+    assert_eq!(h.under_cursor(), "deux.txt");
+
+    h.keys("u");
+    assert_eq!(
+        h.app.status.text,
+        "Undid the new folder: 1 item moved to the trash"
+    );
+    assert!(!h.root.join("made").exists() && bin.join("made").is_dir());
+
+    h.keys("u");
+    assert_eq!(h.app.status.text, "Undid the rename: 1 item put back");
+    assert!(h.root.join("two.txt").exists() && !h.root.join("deux.txt").exists());
+
+    // The copy's place has been taken back by hand: nothing is left to undo.
+    fs::remove_file(h.root.join("alpha/one.txt")).unwrap();
+    h.keys("u");
+    assert!(h.app.status.is_error);
+    assert!(
+        h.app.status.text.starts_with("Could not undo the copy: "),
+        "{}",
+        h.app.status.text
+    );
+    h.keys("u");
+    assert_eq!(h.app.status.text, "Nothing to undo");
+
+    // What is deleted for good is not offered back, and an undo is not
+    // itself undone.
+    h.cursor_to("one.txt");
+    h.keys("D");
+    h.send(Message::PromptSubmit);
+    assert!(!h.root.join("one.txt").exists());
+    h.keys("u");
+    assert_eq!(h.app.status.text, "Nothing to undo");
+}
+
+#[test]
+fn a_folder_keeps_the_order_it_was_given() {
+    let mut h = Harness::new();
+    fs::write(h.root.join("alpha/zed.txt"), "").unwrap();
+    fs::write(h.root.join("big.bin"), vec![0u8; 5000]).unwrap();
+    h.keys("ctrl+r");
+
+    // Sorted here, and only here.
+    h.keys(", s");
+    assert_eq!(
+        h.app.status.text,
+        "Sorted by size, largest first, in this folder"
+    );
+    assert_eq!(h.names()[..3], ["alpha", "beta", "big.bin"]);
+    let _ = h.app.view();
+    h.keys("l");
+    assert_eq!(h.names(), ["inner.txt", "zed.txt"]);
+    h.keys(", r");
+    assert_eq!(h.app.status.text, "Sorted by name, Z first, in this folder");
+    assert_eq!(h.names(), ["zed.txt", "inner.txt"]);
+    h.keys("h");
+    assert_eq!(h.names()[2], "big.bin", "the order here was not touched");
+    assert_eq!(
+        fs::read_to_string(h.state.join("sorts")).unwrap(),
+        format!(
+            "name\t1\t{}\nsize\t1\t{}\n",
+            h.root.join("alpha").display(),
+            h.root.display()
+        )
+    );
+
+    // It is there again the next time.
+    h.keys("q");
+    h.reopen();
+    assert_eq!(h.names()[2], "big.bin");
+    h.keys("l");
+    assert_eq!(h.names(), ["zed.txt", "inner.txt"]);
+
+    // Put back to the usual order, a folder is no longer written down.
+    h.keys(", n");
+    assert_eq!(h.app.status.text, "Sorted by name, in this folder");
+    assert_eq!(h.names(), ["inner.txt", "zed.txt"]);
+    assert!(
+        !fs::read_to_string(h.state.join("sorts"))
+            .unwrap()
+            .contains("alpha")
+    );
+
+    // Told to sort everywhere, the folders' own orders stand aside.
+    h.write_config("[general]\nsort_scope = \"everywhere\"\n");
+    h.keys("h");
+    assert_eq!(h.names()[2..4], ["big.bin", "one.txt"], "by name again");
+    h.write_config("");
+    assert_eq!(h.names()[2], "big.bin", "and come back with the setting");
+}
+
+#[test]
+fn plugins_are_told_of_the_cursor_of_files_opened_and_of_work_done() {
+    let mut h = Harness::new();
+    h.write_plugin(
+        "watch.lua",
+        r#"
+        dhd.on("hover", function(ctx)
+            dhd.segment("on", ctx.hovered and ctx.hovered:match("[^/]+$") or nil)
+        end)
+        dhd.on("open", function(ctx)
+            dhd.segment("opened", ctx.opened:match("[^/]+$") .. " with " .. tostring(ctx.with))
+        end)
+        dhd.on("done", function(ctx)
+            dhd.segment("done", ctx.message .. (ctx.failed and " (failed)" or ""))
+        end)
+        "#,
+    );
+    assert_eq!(h.app.segments["on"], "alpha");
+    h.keys("j");
+    assert_eq!(h.app.segments["on"], "beta");
+    // In an empty folder there is nothing under the cursor.
+    h.keys("l");
+    assert!(!h.app.segments.contains_key("on"));
+    h.keys("h");
+    assert_eq!(h.app.segments["on"], "beta");
+
+    h.cursor_to("one.txt");
+    h.keys("l");
+    assert_eq!(h.app.segments["opened"], "one.txt with nil");
+    OPENED.with_borrow_mut(Vec::clear);
+
+    h.keys("a");
+    h.send(Message::PromptInput("made".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.segments["done"], "Created made");
+    assert_eq!(h.app.segments["on"], "made");
+    h.keys("a");
+    h.send(Message::PromptInput("made".to_string()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.segments["done"].ends_with("already exists (failed)"));
+}
+
+#[test]
+fn icons_come_from_the_desktops_theme_when_asked_for() {
+    let mut h = Harness::new();
+    assert!(h.app.desktop_icons.is_none(), "DHD's own unless asked");
+
+    // A small theme of the test's own, and a desktop set to use it.
+    let dir = h.config.parent().unwrap().to_path_buf();
+    let theme = dir.join("icons/Mine");
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>"#;
+    for file in [
+        "places/16/folder.svg",
+        "places/16/user-home.svg",
+        "mimetypes/16/text-plain.svg",
+        "mimetypes/16/application-x-generic.svg",
+    ] {
+        fs::create_dir_all(theme.join(file).parent().unwrap()).unwrap();
+        fs::write(theme.join(file), drawing).unwrap();
+    }
+    fs::write(
+        theme.join("index.theme"),
+        "[Icon Theme]\nName=Mine\nDirectories=places/16,mimetypes/16\n\n\
+         [places/16]\nSize=16\nContext=Places\n\n[mimetypes/16]\nSize=16\nContext=MimeTypes\n",
+    )
+    .unwrap();
+    fs::write(dir.join("kdeglobals"), "[Icons]\nTheme=Mine\n").unwrap();
+    fs::create_dir_all(dir.join("share/mime")).unwrap();
+    fs::write(dir.join("share/mime/globs2"), "50:text/plain:*.txt\n").unwrap();
+
+    h.write_config("[theme]\nicons = \"desktop\"\n");
+    let icons = h
+        .app
+        .desktop_icons
+        .as_ref()
+        .expect("the desktop's theme is found");
+    assert_eq!(icons.name, "Mine");
+    assert!(icons.folder(16).is_some());
+    assert!(icons.file("one.txt", 16).is_some());
+    // A kind the theme has nothing particular for gets its family's icon,
+    // and one it has nothing for at all is left to DHD's own.
+    assert!(icons.file("three.tar.gz", 16).is_some());
+    assert!(icons.place(crate::icons::Icon::Home, 16).is_some());
+    assert!(icons.place(crate::icons::Icon::Music, 16).is_none());
+    assert!(icons.place(crate::icons::Icon::Close, 16).is_none());
+    assert!(!h.app.status.is_error, "{}", h.app.status.text);
+    let _ = h.app.view();
+
+    // A theme by name, and one that is not installed.
+    h.write_config("[theme]\nicons = \"Mine\"\n");
+    assert!(h.app.desktop_icons.is_some());
+    h.write_config("[theme]\nicons = \"Absent\"\n");
+    assert!(h.app.desktop_icons.is_none());
+    assert_eq!(
+        h.app.status.text,
+        "There is no icon theme called \"Absent\"; using DHD's own icons"
+    );
+    h.write_config("");
+    assert!(h.app.desktop_icons.is_none());
+}
+
+/// Renders a window whose icons come from an icon theme: one made here, of
+/// plain shapes, never the desktop's. Folders are an orange drawing, text
+/// files a green one, and everything else a blue picture (a PNG).
+#[test]
+#[ignore = "writes images to target/screenshots"]
+fn renders_screenshots_of_desktop_icons() {
+    let mut h = Harness::new();
+    let dir = h.config.parent().unwrap().to_path_buf();
+    let theme = dir.join("icons/Shapes");
+    let drawing = |fill: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect x="1" y="3" width="14" height="11" rx="2" fill="{fill}"/></svg>"#
+        )
+    };
+    for (file, fill) in [
+        ("places/16/folder.svg", "#e8a33d"),
+        ("places/16/user-home.svg", "#d9534f"),
+        ("mimetypes/16/text-plain.svg", "#5cb85c"),
+    ] {
+        fs::create_dir_all(theme.join(file).parent().unwrap()).unwrap();
+        fs::write(theme.join(file), drawing(fill)).unwrap();
+    }
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([70, 140, 230, 255]))
+        .save(theme.join("mimetypes/16/application-x-generic.png"))
+        .unwrap();
+    fs::write(
+        theme.join("index.theme"),
+        "[Icon Theme]\nName=Shapes\nDirectories=places/16,mimetypes/16\n\n\
+         [places/16]\nSize=16\nContext=Places\n\n[mimetypes/16]\nSize=16\nContext=MimeTypes\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("share/mime")).unwrap();
+    fs::write(dir.join("share/mime/globs2"), "50:text/plain:*.txt\n").unwrap();
+    h.write_config("[theme]\nname = \"dhd-dark\"\nicons = \"Shapes\"\n");
+    assert!(h.app.desktop_icons.is_some());
+    h.cursor_to("one.txt");
+    h.keys("space k");
+    shoot(&h, "desktop-icons");
+}

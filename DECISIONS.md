@@ -1,0 +1,452 @@
+# DHD decision log
+
+Decisions made while building, newest phase last. The brief (`BRIEF.md`) holds the decisions made
+up front; this file records the ones made along the way, with the reason, so any of them can be
+revisited. Entries marked **(Claude)** were made without asking, under the standing instruction to
+"make decisions you believe to be sensible and note them down".
+
+## Phase 1: skeleton
+
+- **Three crates.** `dhd-core` (files, operations; no UI), `dhd-config` (TOML, keymap; no UI) and
+  `dhd` (the iced window). Follows the brief's architecture; the plugin host joins in phase 3.
+- **iced 0.14, Wayland only.** The `x11` feature is switched off, matching the non-goal. **(Claude)**
+- **No licence set yet.** The brief says "personal, maybe public later", so the manifests carry
+  none. **(Claude)**
+- **Paste never overwrites.** A name clash produces `name (1).ext`. Safer than a prompt, and no
+  conflict dialog exists yet. **(Claude)**
+- **Trash does not ask; permanent delete does.** Trash is recoverable. **(Claude)**
+- **Batch operations continue past a failure** and report "N done, M failed: first error".
+  **(Claude)**
+- **Changes on disk and in the config are picked up by polling** every 0.75 s (file timestamps),
+  not by inotify. Simpler, and immune to editors that replace the file on save. **(Claude)**
+- **A bad config never takes the app down.** The last good config stays active and the error shows
+  in the status bar. Unknown keys are errors, so typos are caught. **(Claude)**
+- **`layout.panes` is an ordered list** (`["sidebar", "files", "preview"]`): leave a pane out to
+  hide it, reorder to move it. **(Claude)**
+- **Key notation.** `g g` for sequences, `ctrl+d`, `shift+delete`; Shift on a letter is written as
+  the capital (`G`). A binding that is also the start of a longer one is reported as a warning.
+  **(Claude)**
+- **Vim preset follows yazi where they overlap** (`y` yank, `x` cut, `p` paste, `d` trash,
+  `D` delete, `r` rename, `a` new folder, `.` hidden files, `H`/`L` back/forward). **(Claude)**
+- **Only visible rows of the file list are built**, with spacers for the rest. This is the "early
+  spike" on large-directory lists that the brief's risk section asks for. **(Claude)**
+- **The preview pane shows details only** (kind, size, date, permissions) until phase 3.
+
+## Phase 2: keyboard flow and layouts
+
+- **`/` is a vim-style incremental search of the current folder**: jump as you type, `n`/`N` to
+  step, smart-case, matches highlighted until `esc`. A filter (hiding non-matches) was the
+  alternative; jumping keeps the list stable. **(Claude)**
+- **`esc` clears one thing at a time**: the search highlight, then marks, then the yank buffer.
+  **(Claude)**
+- **Fuzzy matching uses the `nucleo-matcher` library** (the matcher from the Helix editor) rather
+  than a hand-written scorer. Proven quality, and fast enough for whole directory trees. **(Claude)**
+- **The command palette opens with `:`** (vim) or `ctrl+shift+p` (conventional) and lists every
+  action with its live key bindings. **(Claude)**
+- **Actions are declared in one table** giving the enum, the config name and the palette title, so
+  they cannot drift apart. **(Claude)**
+
+- **The palette, file finder and folder jumper are one "picker" overlay** with different items, so
+  they look and behave the same. **(Claude)**
+- **File finder (`f`, or `ctrl+p` conventional).** Lists everything under the current folder,
+  nearest levels first. It skips hidden entries unless hidden files are shown, does not follow
+  symlinked folders (no loops), and stops at 100,000 entries with a note in the picker. It does not
+  read `.gitignore`: a file manager should show what is on disk. **(Claude)**
+- **Choosing a found entry reveals it** (go to its folder, cursor on it) rather than opening it;
+  `enter` then opens. One predictable behaviour for files and folders alike. **(Claude)**
+- **Ranking runs on every keystroke on the UI thread.** Measured at 6–12 ms for 100,000 paths, so
+  no background machinery is needed yet. **(Claude)**
+- **Folder jumper (`z`, or `ctrl+g` conventional)** ranks visited folders the way zoxide does:
+  one point per visit, weighted ×4 within the hour, ×2 within a day, ×0.5 within a week, ×0.25
+  after; the store ages by 10% once the points pass 10,000. With a query, fuzzy score decides and
+  frecency breaks ties. **(Claude)**
+- **Visit history lives in `~/.local/state/dhd/frecency.tsv`** (override with `--state-dir`), one
+  line per folder, rewritten atomically after each visit. A folder that fails to open is dropped
+  from it. It is DHD's own store, not shared with zoxide. **(Claude)**
+- **Tabs** (`t` new, `ctrl+w` close, `g t`/`g T` or `]`/`[` to cycle; conventional: `ctrl+t`,
+  `ctrl+w`, `ctrl+tab`, `ctrl+shift+tab`). A new tab opens on the folder you are in with the cursor
+  where it was. The tab bar only appears once there are two tabs. Click a tab to switch,
+  middle-click to close. **(Claude)**
+- **Closing the last tab closes the window**, as browsers and most file managers do. **(Claude)**
+- **`dhd dir1 dir2 …` opens one tab per folder.** **(Claude)**
+- **Each tab holds one or two panes.** `w` (`f6` conventional) splits or unsplits the current tab;
+  `tab` moves the keyboard to the other pane; clicking a row does the same. Unsplitting keeps the
+  pane that has the keyboard. Each pane has its own folder, cursor, marks and history. **(Claude)**
+- **`layout.mode` picks how the files pane is arranged**: `single`, `dual` (every tab starts
+  split) or `miller` (the parent folder in a column on the left). Changing it in the config
+  re-arranges the open tabs straight away. **(Claude)**
+- **The Miller column shows the parent only**, not a third column for the folder under the cursor:
+  the preview pane will do that job in phase 3. It does not scroll; it shows the stretch of the
+  parent around the current folder, and clicking a folder goes there. A split tab does not show it
+  (no room). **(Claude)**
+- **Yank, cut and the search are shared by all tabs and panes; marks are per pane.** So copying
+  between panes is yank in one, paste in the other. There are no separate "copy to other pane"
+  commands yet. **(Claude)**
+- **Showing hidden files is one switch for every tab and pane.** **(Claude)**
+- **Only the folders on screen are watched for outside changes**; a background tab catches up
+  within a second of coming to the front. **(Claude)**
+- **Opening a new tab or splitting does not count as a visit** for the folder jumper. **(Claude)**
+- **Narrow file lists drop the date column, then the size column**, before names get squeezed
+  (below about 170 px for the name). Found when the split view showed two-letter names. **(Claude)**
+- **Screenshots for checking layouts are rendered headlessly** (`iced_test`, software renderer)
+  by an ignored test, into `target/screenshots`:
+  `ICED_TEST_BACKEND=tiny-skia cargo test -p dhd -- --ignored renders_screenshots`. No window
+  opens. Earlier checks launched the real window, which takes focus from whatever is on screen.
+  **(Claude)**
+- **Tests can never start a real application.** In test builds "open with the default
+  application" is only recorded. Added after a screenshot script opened Ark on the desktop.
+  **(Claude)**
+- **Long operations show progress and can be stopped.** The status bar shows "Copying 2 of 5
+  (1.3 GiB)…" while one runs. `ctrl+c` (vim) or `shift+esc` (conventional) stops the newest one;
+  plain `esc` does not, so clearing a search can never abort a copy by accident. **(Claude)**
+- **A stopped copy removes the item it was half-way through**; items already finished stay. A
+  stopped move keeps the cut, so paste can be tried again. **(Claude)**
+- **Files are copied in 8 MiB pieces** rather than one system call per file, which is what makes
+  progress and stopping possible inside a large file. Copies keep permissions; they do not keep
+  modification times (same as before). **(Claude)**
+- **The window will not close while an operation is running**: quit, closing the last tab and the
+  window's close button all show "Still working" instead, because leaving would abandon the copy
+  half-way. **(Claude)**
+- **Folder lists are not refreshed while an operation runs**, only when it ends. **(Claude)**
+
+## Phase 3: preview and plugins
+
+- **The preview pane shows compact details, then the content**: the names in a folder, the start
+  of a text file, a picture, the first page of a PDF, a frame of a video, or the paths in an
+  archive. When there is nothing to show it says why ("Binary file", "Empty file"). **(Claude)**
+- **Previews are loaded in the background, one at a time; the newest request wins**, so holding
+  `j` never queues up a backlog. The last 8 are kept for going back and forth. A preview is redone
+  when the file's size or modification time changes. **(Claude)**
+- **Limits**: 256 KiB or 400 lines of text, 400 characters per line, 500 names from a folder or
+  archive, pictures shrunk to fit 1024 px. Fixed for now, not in the config. **(Claude)**
+- **Pictures and text are read in-process; PDFs, videos and archives use `pdftoppm`,
+  `ffmpegthumbnailer` and `bsdtar`.** A missing tool gives "Install … to preview this kind of
+  file"; a tool that takes over 5 seconds is killed. Pipes, sockets and devices are never opened.
+  **(Claude)**
+- **Picture formats built in**: PNG, JPEG, GIF (first frame), WebP, BMP, ICO, TIFF, QOI. SVG is
+  shown as its source text, not drawn. **(Claude)**
+- **Code is coloured with the grammars and themes that the `bat` pager ships** (`syntect` and
+  `two-face` crates, pure-Rust regex engine so there is no C dependency). `theme.syntax` names the
+  colour theme; `auto` picks OneHalfDark or OneHalfLight from how dark `surface` is. A wrong name
+  lists the valid ones in the status bar. **(Claude)**
+- **The preview scrolls with the mouse wheel only**; there are no keys for it yet. **(Claude)**
+- **Plugins are Lua 5.4 files in `plugins/` beside the config file** (`~/.config/dhd/plugins/`):
+  every `name.lua` and every `name/init.lua`, loaded in name order. Lua is built into the binary
+  (no system Lua needed). With no plugins, no Lua is started at all. `examples/plugins/example.lua`
+  documents the API. **(Claude)**
+- **A fourth crate, `dhd-plugin`, holds the Lua host.** It depends on neither the core nor the
+  window: a command is given a snapshot (folder, entry under the cursor, selection) and hands back
+  a list of requests (go here, show this message, run that action), which the app carries out.
+  Plugins therefore cannot reach the UI, and the host is testable on its own. **(Claude)**
+- **Lua runs on its own thread**, so a slow plugin cannot freeze the window. Time limits: 2 s for
+  a plugin to load, 10 s for a command, 3 s for a preview, 5 s by default for a program run with
+  `dhd.exec`. A limit stops Lua code; it cannot interrupt one long call into a library such as
+  `io.popen`. **(Claude)**
+- **Plugin commands are actions**: they appear in the command palette and are bound by name under
+  `[keymap.bind]`. A plugin may suggest a key, which is used only if it is free; the preset and
+  the config file always win, so a plugin can never take over `j`. A command may not use the name
+  of a built-in action. **(Claude)**
+- **A plugin previewer is chosen by file ending or whole name and goes before the built-in
+  preview**; returning `nil` hands the file back. It can return text (optionally coloured as a
+  named kind of file), a picture file, or a short message. The first previewer registered for an
+  ending wins. **(Claude)**
+- **A broken plugin is reported in the status bar and the others still load.** Saving a plugin
+  reloads all of them at once (the same polling as the config file). Files a plugin `require`s
+  from its own folder are not watched. **(Claude)**
+- **`dhd.clipboard(text)` copies through the window itself**, not through a helper such as
+  `wl-copy`, which may not be installed (the first example plugin failed for exactly that reason).
+  **(Claude)**
+- **Plugins are not sandboxed**: they get Lua's `io` and `os` and can run programs. They are the
+  user's own code, like a shell script. **(Claude)**
+- **Not in the plugin API yet**: reacting to events (entering a folder, selection changes),
+  prompting for input, changing marks, adding columns or sidebar entries. **(Claude)**
+
+## Phase 4: bulk operations and devices
+
+- **Rename with two or more entries marked renames them together**; with one or none it is the
+  ordinary rename. No separate key to learn. **(Claude)**
+- **Bulk rename is find-and-replace with a live preview**, not a list edited in a text editor.
+  "Find" is a regular expression (lower case ignores case, like `/`); with it empty, "Replace" is
+  a template for the name and the extension is kept. `{n}` counts, `{n:03}` pads, `{name}` and
+  `{ext}` are the old name and extension, `$1` a regex group. Every old and new name is shown
+  before anything happens. **(Claude)**
+- **A bulk rename with any clash does not start**: a duplicate, a name already in the folder, or
+  an invalid name is marked in red and `enter` is refused until it is fixed. Names can be swapped
+  or shifted along (`a`→`b`, `b`→`a`); one entry is parked under a temporary name to make room.
+  Nothing is ever overwritten. **(Claude)**
+- **Archives are handled by `bsdtar`** (libarchive), the tool already used to preview them: one
+  program for zip, 7z, tar and its compressed forms, rar, iso and more, and killing it is how a
+  long job is stopped. Without it installed the status bar says so. **(Claude)**
+- **Extract (`e`, `ctrl+e` conventional) unpacks beside the archive into a new folder named after
+  it**, so loose files never scatter and nothing is overwritten. An archive holding a single file
+  or folder unpacks to just that, without a folder around it. Stopping or a failure leaves nothing
+  behind. Password-protected archives fail with bsdtar's message; there is no password prompt.
+  **(Claude)**
+- **Compress (`E`, `ctrl+shift+e` conventional) asks for the archive's name, and the ending picks
+  the format.** One entry lends its name, several take the folder's. The ending offered is
+  `general.archive_format` (default `zip`, the most portable). An existing file is never replaced.
+  Progress shows the archive's size so far. **(Claude)**
+- **A lone compressed file (`notes.gz`) is not treated as an archive.** **(Claude)**
+- **Drives are listed with `lsblk` and mounted through UDisks2 using `udisksctl`**, not by
+  talking D-Bus directly: no extra dependency, the same service and mount places
+  (`/run/media/<user>/`) as other file managers, and the system's own password dialog when a
+  drive needs one. **(Claude)**
+- **The sidebar gets a "Drives" section**: removable drives first, then other filesystems that
+  are not part of the running system. Mounted ones have an eject button; unmounted ones are dimmed
+  and a click mounts and opens them. Left out: the system's own mounts (`/`, `/boot`, `/home` and
+  the like), swap, firmware and recovery partitions, loop devices, and locked encrypted
+  partitions. **(Claude)**
+- **From the keyboard: `g d` lists the drives, `g e` ejects the one the current folder is on**
+  (`ctrl+shift+d` and `ctrl+shift+u` conventional). **(Claude)**
+- **Eject unmounts everything on a removable drive and powers it off**; a drive that cannot be
+  powered off (card readers) is just unmounted. A fixed drive is only unmounted. Panes showing the
+  drive go to the home folder first. **(Claude)**
+- **Plugging and unplugging is noticed by watching two small kernel files** (`/proc/partitions`
+  and the mount table) on the existing 0.75 s tick; `lsblk` only runs when they change. **(Claude)**
+- **Fixed drives the system mounts at start-up (such as `/mnt/storage`) are listed but have no
+  eject button**, and `g e` does nothing on them: unmounting those is not an everyday action.
+  Eject applies to removable drives and to anything mounted under `/run/media` or `/media`.
+  **(Claude)**
+- **Network locations reuse the desktop's own mounts**, as the brief decided: DHD speaks no SFTP
+  or SMB itself. "Connect to a server" (`g c`, `ctrl+k` conventional) takes an address such as
+  `sftp://me@host/folder` or `smb://nas/share`, asks KDE's kio-fuse to show it as a folder, and
+  falls back to GVfs (`gio mount`). kio-fuse goes first because KDE can put up a password dialog;
+  GVfs only works where no password has to be typed (keys, an agent, a saved password, a guest
+  share). **(Claude)**
+- **The sidebar gets a "Network" section** listing what is mounted now: GVfs and kio-fuse
+  locations and system mounts of network types (cifs, nfs, sshfs, rclone, davfs). They are in the
+  `g d` list too. GVfs mounts made elsewhere are noticed within about six seconds. **(Claude)**
+- **Only GVfs locations can be disconnected from DHD** (eject button, `g e`). kio-fuse drops its
+  own when unused, and system mounts are the system's. **(Claude)**
+- **Connecting to a real server has not been tried**: listing and address handling are tested,
+  the two connect commands are not. No server addresses are remembered between runs yet.
+  **(Claude)**
+- **Encrypted drives cannot be unlocked from DHD yet**; once unlocked elsewhere they appear.
+  **(Claude)**
+
+- **"Go to…" takes a typed path** (asked for on 2026-12-08): `g l` in the vim keys, `ctrl+l` in
+  both sets. `~` is the home folder, a path not starting at `/` is taken from the folder being
+  shown, and a path to a file goes to its folder with the cursor on it. The prompt starts with the
+  current folder selected, so typing replaces it. **(user asked; details Claude)**
+- **Tab fills in folder names in the go-to prompt**, as far as the folders there agree, and lists
+  them when there are several. Capitals are ignored only when nothing matches with them; hidden
+  folders are offered once a dot is typed. **(Claude)**
+- **"Extract to…" asks where the contents should go** (asked for on 2026-12-08): `alt+e` in the
+  vim keys, `ctrl+alt+e` conventional. Plain extract (`e`) is unchanged: a new folder beside the
+  archive, or the one thing inside lifted out. **(user asked; details Claude)**
+- **The folder offered is one named after the archive**, in the other pane's folder when the
+  window is split, else in this one. Any path can be typed in its place, with `~` and Tab as in
+  "go to"; a folder that is not there is made. **(Claude)**
+- **One archive's contents go straight into the folder named; each of several gets a folder of
+  its own there.** **(Claude)**
+- **Extracting into a folder never replaces what is in it.** Folders on both sides are merged;
+  a file whose name is taken is left out, and the status line says how many were. **(Claude)**
+- **A complaint about a prompt's text shows beside the text**, and goes when typing resumes.
+  Before, it was hidden behind the prompt. **(Claude)**
+
+## Phase 5: picker mode and portal
+
+- **Picker mode is the same window started with `--pick file|files|folder|folders|save`.** It
+  prints what was chosen, one path a line (`--print0` for NUL), and exits with 1 when nothing
+  was. Usable from scripts as well as from the portal. **(Claude)**
+- **`enter` on a file chooses it; `ctrl+enter` accepts** (new action `choose`): the marked
+  entries, else the file under the cursor, else, for folders, the folder being shown. `esc` with
+  nothing left to clear cancels, as in a dialog; `q` cancels too. A bar above the status line has
+  Cancel and accept buttons for the mouse. **(Claude)**
+- **Only what can be chosen is listed**: folders always, files when files are wanted and the
+  file type on show lets them through. `alt+f` (action `next_filter`) or a click on the type
+  moves to the next one. **(Claude)**
+- **Saving asks for the name in the status line** and asks again before a name that is taken.
+  DHD writes nothing itself; the asking program does. **(Claude)**
+- **The portal side is a separate small program, `dhd-portal`**, that answers
+  `org.freedesktop.impl.portal.FileChooser` by running `dhd --pick`. It keeps the file manager
+  free of D-Bus, and a crash in one dialog cannot take the service down. It uses the `zbus`
+  library. **(Claude)**
+- **File types given as MIME types are turned into name patterns** from the system's MIME
+  database, so a file with no telling ending is not shown under such a type. **(Claude)**
+- **Not done in the portal**: the dialog is not tied to the asking program's window (iced cannot
+  do that yet), the extra choices some programs add to a dialog are ignored, and which file type
+  was on show at the end is not reported back. **(Claude)**
+- **Each program starts where it last chose something**, for as long as the service runs, when it
+  names no folder itself. **(Claude)**
+- **Installing is three scripts the user runs, all within the home folder** (`dist/`):
+  `install.sh` puts the programs, launcher entry, icon and portal definition in place and changes
+  no behaviour; `portal.sh enable` gives Open/Save dialogs to DHD; `default-file-manager.sh
+  enable` gives it folders and "Show in folder". `uninstall.sh` undoes all three. **(Claude)**
+- **`portal.sh` writes `~/.config/xdg-desktop-portal/<desktop>-portals.conf`** as a copy of the
+  system's file with the file chooser set to `dhd`, marked as its own. A file the user wrote is
+  never edited; the line to add is printed instead. **(Claude)**
+- **"Show in folder" is answered by `dhd-portal --file-manager`**
+  (`org.freedesktop.FileManager1`), which runs `dhd <paths>`. **(Claude)**
+- **`dhd <file>` opens the file's folder with the cursor on the file**, showing hidden files if
+  it is one. **(Claude)**
+- **Tried only in a scratch home folder**: the scripts were run end to end with a stand-in for
+  `xdg-mime` and no service restarts. Neither picker mode in a real window nor either service on
+  the real session bus has been tried. **(Claude)**
+
+## The look (asked for on 2026-12-08)
+
+- **No title bar.** DHD's own header takes its place: back, forward and up, the path as steps
+  that can be clicked, and the window's buttons. Dragging the header moves the window, a double
+  click maximises it, and thin strips along the edges resize it. `[window] decorations = true`
+  brings the desktop's title bar back. **(user asked; details Claude)**
+- **Window buttons suit the desktop**: none where windows are tiled (niri, sway, Hyprland), close
+  alone on GNOME, all three elsewhere; `[window] buttons` overrides. **(Claude)**
+- **Rounded corners and a hairline round the window** where the desktop leaves the window's shape
+  to the window (KDE, GNOME). This needs a see-through window. On tiling desktops, and when
+  maximised, the corners are square and there is no hairline. **(Claude)**
+- **Colours follow Matugen out of the box by reading GTK 4's colours** (`~/.config/gtk-4.0/gtk.css`
+  and what it imports). That is where the usual Matugen GTK template, DankMaterialShell and the
+  user's own wallpaper tool already write, so nothing has to be set up. With nothing to follow,
+  the built-in blue. Rereads when the files change. **(user asked; how is Claude's)**
+- **GTK has no names for some of DHD's colours** (muted text, selection, border, search), so those
+  are mixed from the background, text and accent. **(Claude)**
+- **Icons** in the header, sidebar and file list: nineteen small line drawings made for DHD, kept
+  in the program and tinted with the theme. Folders are told apart by icon now, not by blue names
+  and a trailing slash; a marked entry gets a tick. **(Claude)**
+- **Highlights are rounded and stop short of the pane's edges**, in the list, the sidebar and the
+  finder. Tabs are rounded too, the active one lifted onto the list's colour, which replaces the
+  accent line under it. **(Claude)**
+- **Not tried in a real window**: dragging, resizing by the edges, the window buttons and the
+  see-through corners all depend on the compositor and could only be checked in headless
+  screenshots. **(Claude)**
+
+## Themes (overnight, 2026-12-08)
+
+- **A theme is a CSS file of custom properties** (`--background: #2e3440;`). Only declarations are
+  read; selectors and braces are there so editors treat it as CSS. Ten colours, plus `--font`,
+  `--font-size`, `--row-height`, `--radius` and `--syntax`. **(user's idea; details Claude)**
+- **Three colours are enough**: background, text and accent. The other seven are mixed from
+  those when left out. **(Claude)**
+- **`var(--other)`, `@import`, `rgb()`, `hsl()` work**; so do GTK's `@define-color` lines under
+  libadwaita's names, so a Matugen GTK colour file is a DHD theme as it stands. **(Claude)**
+- **Unknown properties are ignored without complaint**, so a palette of spare variables can sit
+  in the file. A known property with a bad value is an error, shown in the status bar, and the
+  built-in look stands in. **(Claude)**
+- **Where themes live**: `themes/<name>.css` beside the config file, then thirteen built in
+  (dhd-dark, dhd-light, Catppuccin Mocha and Latte, Gruvbox dark and light, Nord, Tokyo Night,
+  Dracula, Rose Pine, Solarized dark and light, Everforest). A file of the same name replaces a
+  built-in one. **(Claude)**
+- **`[theme] name` picks the theme; `auto`, the default, follows the desktop**: a `theme.css`
+  beside the config file, else GTK's colours, else dhd-dark. This replaces `colors = "auto" |
+  "builtin"` and `colors.toml` from earlier the same night; `name = "dhd-dark"` is the old
+  "builtin". **(Claude)**
+- **Anything written in `[theme]` wins over the theme file**: a colour, the font, a size. The
+  example config therefore has them all commented out. **(Claude)**
+- **A theme picker** (`T`; `ctrl+alt+t` conventional; "Choose a theme" in the palette). Moving
+  through the list tries each theme on, enter keeps it, escape goes back. **(Claude)**
+- **A pick is remembered in the state folder, not written into the config file.** A `name`
+  written in the config comes back at the next start, and the status bar says so when a pick
+  goes against it. **(Claude)**
+- **`dhd --themes` lists them and `dhd --print-theme <name>` prints a built-in one**, as a start
+  for a theme of one's own. **(Claude)**
+- **The Matugen template is now CSS** (`dist/matugen/dhd.css`, writing `~/.config/dhd/theme.css`).
+  **(Claude)**
+- **`radius` is themeable**: how round highlights and buttons are, 0 for square. The window's own
+  corner radius stays in `[window]`, since it is fixed when the window opens. **(Claude)**
+- **Built-in themes are checked for contrast** in the tests: text against the list, the panels
+  and the cursor row. Solarized sets the floor; its colours are kept as published. **(Claude)**
+
+## Daily-use additions (overnight, 2026-12-08)
+
+None of these is in the brief; each was added because a daily file manager is missed without
+it. `MORNING.md` has the alternatives.
+
+- **Key hints.** After the first key of a longer binding, a panel in the corner lists what can
+  follow, with what each does. It waits 350 ms so that bindings typed from memory bring nothing
+  up. `[general] key_hints` and `key_hint_delay`. **(Claude)**
+- **Sorting while running**: `, n`, `, s`, `, m` sort by name, size, date; `, r` reverses
+  (`ctrl+1/2/3/0` conventional). A click on a column title does the same. Sizes and dates start
+  from the largest and newest; the same key again turns the order round. The sorted column
+  carries an arrow. The order holds until DHD closes or the config's sort changes. **(Claude)**
+- **New empty file** on `A` (`ctrl+alt+n` conventional). **(Claude)**
+- **Files get an icon by their ending**: image, audio, video, archive, code, text; else the plain
+  file. **(Claude)**
+- **Any icon can be replaced** by `~/.config/dhd/icons/<name>.svg`, tinted like the built-in
+  ones. Read once at start. **(Claude)**
+- **Bookmarks**: `b` (`ctrl+d` conventional) bookmarks the folder being shown, or removes its
+  bookmark. They are listed in the sidebar under the places and kept in the state folder.
+  **(Claude)**
+- **The sidebar's places can be set in the config** (`[sidebar] places`), replacing Home and the
+  desktop's usual folders. **(Claude)**
+- **`g d` now lists the whole sidebar**: places, bookmarks, drives, servers. It listed only
+  drives and servers before. **(Claude)**
+- **The status bar says how much room is left** on the filesystem of the folder being shown, and
+  the total size of the marked files. **(Claude)**
+- **Speed was measured, not assumed**: in a folder of 50,000 files, listing takes about 40 ms
+  and a key press or redraw under a tenth of a millisecond. The measurement is an ignored test,
+  `measures_a_very_large_folder`, with a ceiling it fails above. **(Claude)**
+
+- **Open with**: `O` (`ctrl+shift+o` conventional) lists the applications for the file under
+  the cursor, or the marked ones: the desktop's default first, then the others that take that
+  kind of file, then every other installed application. Read from the desktop's own lists
+  (`mimeinfo.cache`, `mimeapps.list`, `.desktop` files); the kind of file goes by its name.
+  Applications that run in a terminal are left out. It does not change the default. **(Claude)**
+
+- **Plugin commands can ask the user things**: `dhd.prompt { title, default, run }` for a line
+  of text and `dhd.pick { title, items, run }` for one of a list, shown in DHD's own prompt and
+  picker. `run` is called with the answer; one question at a time, the next asked from inside
+  `run`. Callbacks, not coroutines, so a waiting question holds nothing up. **(Claude)**
+- **`dhd.list(path)`** gives a plugin a folder's contents, so plugins need not shell out to
+  `ls`. **(Claude)**
+- **Two more example plugins**: `terminal.lua` (a terminal here, `g s`) and `templates.lua`
+  (new file from `~/Templates`, `g n`). A test loads every shipped example. **(Claude)**
+
+- **Tabs can come back**: with `[general] restore_tabs = true`, starting without a folder opens
+  the tabs and splits the last run closed with. Off by default; `dhd <folder>` always opens just
+  that folder. Kept in the state folder on quitting. **(Claude)**
+
+- **Plugins are told when the folder in front changes**: `dhd.on("cd", fn)`, on going somewhere
+  and on turning to another tab or pane. Handlers run in the background; one that fails is
+  reported and the rest still run. `cd` is the only event so far. **(Claude)**
+- **Plugins can write in the window**: `dhd.segment(name, text)` puts text in the status bar,
+  `dhd.place { name, path }` adds a folder to the sidebar, `dhd.mark { paths }` sets the marks.
+  A fourth example, `git-branch.lua`, shows the branch in the status bar. **(Claude)**
+- **The row under the mouse is tinted**, in file lists and pickers, fainter than the cursor's
+  row. A key press clears it, so it never competes with the keyboard cursor. **(Claude)**
+
+- **Open this folder with** (asked for on 2026-12-08): `g o` (`ctrl+alt+o` conventional) lists
+  applications for the folder being shown, to open it in an IDE for one. Applications that say
+  they take folders come first, then every other; DHD leaves itself out. **(Claude)** for the
+  keys and the ordering.
+
+## After the first day of use (2026-12-08)
+
+The user tried the overnight work, found it as expected, and asked for the ideas noted but not
+started. Decisions below are **(Claude)** unless marked.
+
+- **Undo**: `u` (`ctrl+z` conventional) takes back the last file operation, and the one before
+  it on the next press, twenty deep, for this run only. Copies, new files and folders, archives
+  and extractions go to the trash; moves and renames go back; trashed things are restored.
+  Deleting for good and "extract to" are not undoable. There is no redo.
+- **Undo never deletes**: what an operation made goes to the trash, not away for good, in case
+  it was changed since.
+- **Trashing goes through one seam** (`dhd_core::undo::Bin`), so tests use a folder and never
+  the desktop's trash. Restoring from the real trash is covered only by a test that runs on
+  request.
+- **A sort order belongs to its folder**: sorting from the keys or a column title sorts the
+  folder in front and is remembered for it between runs (`~/.local/state/dhd/sorts`).
+  `[general] sort_scope = "everywhere"` gives the earlier behaviour: every folder, until DHD
+  closes.
+
+- **"Open with" leads with what was used before**: for each kind of file (and for folders), the
+  last three applications chosen come first, marked "last used" and "used before", ahead of the
+  desktop's default. Kept between runs (`~/.local/state/dhd/open-with`). It still does not
+  change the desktop's default.
+- **Three more plugin events**: `hover` (the cursor came to rest on another entry), `open` (a
+  file was opened; `ctx.opened`, `ctx.with`) and `done` (a file operation finished;
+  `ctx.message`, `ctx.failed`). `hover` is told one at a time, so holding a key down does not
+  queue a call for every row passed.
+- **The desktop's icon theme is an option**: `[theme] icons = "desktop"` (or a theme's name)
+  draws files, folders, places and drives with the desktop's icons, in their own colours.
+  `"dhd"`, the default, keeps the built-in drawings. Header and window buttons, the tick on
+  marked rows and the eject button are always DHD's. Where a theme lacks an icon, DHD's is used.
+- **Which icon a file gets** goes by the kind of file its name says it is, through the shared
+  MIME database, then the theme's own fallbacks. File contents are never read for it.
+- **The desktop's theme is read from** KDE's `kdeglobals` and GTK's `settings.ini`, the
+  desktop's own first; failing both, Breeze, then Adwaita. Not from gsettings/dconf.
+
+## Not done, waiting on the user
+
+- **Git.** The project is not a repository and nothing has been committed; that needs an explicit
+  go-ahead.

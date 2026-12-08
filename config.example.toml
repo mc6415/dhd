@@ -1,0 +1,139 @@
+# DHD configuration.
+#
+# Copy to ~/.config/dhd/config.toml (or pass --config <file>). Every key is
+# optional; the values below are the defaults. Edits apply while DHD is
+# running, and a mistake keeps the last good config and shows the error in the
+# status bar.
+
+[general]
+show_hidden = false   # show dotfiles at startup
+dirs_first = true
+sort = "name"         # "name", "size" or "modified"
+sort_reverse = false
+# What sorting from the keys (, n  , s  , m  , r) or a column title applies to:
+# "folder" sorts the folder you are in and remembers it for that folder;
+# "everywhere" sorts every folder until DHD closes.
+sort_scope = "folder"
+# What "compress" makes unless you type another ending:
+# zip, 7z, tar, tar.gz, tgz, tar.bz2, tar.xz or tar.zst.
+archive_format = "zip"
+# After the first key of a longer binding (g, say), show what can follow in a
+# corner of the window. The delay, in milliseconds, keeps keys you type from
+# memory from bringing it up; 0 shows it at once.
+key_hints = true
+key_hint_delay = 350
+# Started without a folder (from a launcher, say), open the tabs and splits
+# the last run closed with. `dhd some/folder` always opens just that.
+restore_tabs = false
+
+[theme]
+# The theme. Themes are CSS files: see "Themes" in the README, or run
+#   dhd --themes               to list them
+#   dhd --print-theme nord     to print one, as a start for your own
+# Your own go in a "themes" folder beside this file, as <name>.css.
+# Press T (ctrl+alt+t in the conventional keymap) to try them on and pick one;
+# a pick made there is remembered until a name is written here.
+#
+# "auto" follows the desktop, which is what Matugen setups want:
+#   1. theme.css beside this file, if there is one (dist/matugen/dhd.css is a
+#      Matugen template that writes it);
+#   2. else the GTK 4 colours in ~/.config/gtk-4.0/gtk.css, which Matugen's
+#      usual GTK template, DankMaterialShell and the like already write;
+#   3. else the built-in look, "dhd-dark".
+# Theme files are reread whenever they change.
+name = "auto"
+
+# Anything written below wins over the theme, so these are left commented
+# out. Take the # off a line to pin it whatever the theme says.
+# font = ""             # font family; empty uses the default font
+# font_size = 14
+# row_height = 28       # list density
+# radius = 7            # how round highlights and buttons are; 0 is square
+# Icons of files, folders and places: "dhd" for DHD's own drawings, tinted by
+# the theme; "desktop" for your desktop's icon theme; or a theme by the name
+# of its folder: "breeze", "Papirus".
+# icons = "dhd"
+#
+# Colours are #rgb, #rrggbb or #rrggbbaa. These are dhd-dark's.
+# background = "#14181d"  # file list
+# surface = "#1a2027"     # header, sidebar, preview pane and status bar
+# text = "#d7dde5"
+# muted = "#7d8896"       # sizes, dates, hints, icons
+# accent = "#4fb3d9"      # folder icons and the active place
+# selection = "#24384a"   # row under the cursor
+# marked = "#e0af68"      # marked entries
+# search = "#5c4a1f"      # behind the part of a name that matches the search
+# border = "#2a323c"
+# danger = "#e06c75"      # errors and destructive prompts
+
+# Colours for code in the preview pane. "auto" picks OneHalfDark or
+# OneHalfLight to suit the surface colour. Or name a theme: Nord, Dracula,
+# gruvbox-dark, gruvbox-light, "Catppuccin Mocha", "Catppuccin Latte",
+# "Solarized (dark)", "Solarized (light)", "Monokai Extended", TwoDark,
+# zenburn, GitHub, base16-ocean.dark and others; a wrong name lists them all.
+# A theme may name one too (--syntax), which this overrides.
+# syntax = "auto"
+
+# Plugins are Lua files in a "plugins" folder beside this file; see
+# examples/plugins/example.lua. Their commands are bound by name like actions:
+#   [keymap.bind]
+#   "c p" = "copy-path"
+
+[window]
+# The window has no title bar: DHD's header is dragged to move it, its edges
+# to resize it. Changes here take effect the next time DHD starts.
+decorations = false   # true brings the desktop's title bar back
+# Buttons in the header: "auto" shows none where windows are tiled (niri,
+# sway, Hyprland), close alone on GNOME, and all three elsewhere. Or "none",
+# "close", "all".
+buttons = "auto"
+# Rounded corners, where the desktop leaves the window's shape to the window;
+# 0 for square. Tiling desktops round windows themselves.
+corner_radius = 10
+
+[layout]
+# Panes from left to right. Leave one out to hide it, reorder to move it.
+# "files" is required.
+panes = ["sidebar", "files", "preview"]
+# How the files pane is arranged:
+#   "single"  one file list
+#   "dual"    two independent lists side by side (new tabs start split)
+#   "miller"  the parent folder in a column beside the list
+mode = "single"
+sidebar_width = 180
+preview_width = 300
+parent_width = 200    # the parent column in "miller" mode
+
+[sidebar]
+# The places at the top of the sidebar, in order. Left out, they are Home,
+# the desktop's usual folders and the root. "~" is the home folder; a place
+# without a name is listed under its folder's.
+# places = [
+#   { name = "Home", path = "~" },
+#   { path = "~/Projects" },
+#   { name = "Football", path = "~/Dev/NUFC" },
+# ]
+# Folders bookmarked with b (ctrl+d conventional) are listed under these.
+
+[keymap]
+# "vim" (modal, hjkl) or "conventional" (arrows, Ctrl+C/V, F2).
+preset = "vim"
+
+# Overrides on top of the preset: key sequence = action.
+#
+# Keys: a character (j, G, .), or a name: enter esc backspace delete tab space
+# up down left right home end pageup pagedown f1..f12. Prefix with ctrl+, alt+
+# or shift+. Separate the keys of a sequence with spaces ("g g").
+#
+# Actions: cursor_down cursor_up cursor_top cursor_bottom page_down page_up
+# open open_with open_folder_with parent_dir go_home go_to devices bookmark eject connect choose next_filter back forward
+# toggle_mark mark_all
+# yank cut paste trash delete undo rename new_dir new_file extract extract_to compress
+# toggle_hidden sort_name sort_size sort_modified sort_reverse
+# refresh search search_next search_prev new_tab close_tab next_tab prev_tab
+# toggle_split switch_pane find_file jump command_palette themes stop cancel quit.
+# Use "none" to remove a preset binding.
+[keymap.bind]
+# "g d" = "go_home"
+# "ctrl+q" = "quit"
+# "q" = "none"

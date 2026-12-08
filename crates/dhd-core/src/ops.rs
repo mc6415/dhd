@@ -1,0 +1,624 @@
+//! File operations. Every function here blocks; callers run them off the UI
+//! thread.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use crate::undo::Bin;
+use crate::{Error, Result};
+
+/// Large files are copied in pieces of this size, so progress can be reported
+/// and a cancel request noticed part-way through one.
+const COPY_CHUNK: u64 = 8 * 1024 * 1024;
+
+/// The link between a running operation and whoever started it: the
+/// operation reports how far it has got, and the starter can ask it to stop.
+/// Share it between threads in an `Arc`.
+#[derive(Debug, Default)]
+pub struct Control {
+    cancelled: AtomicBool,
+    items: AtomicUsize,
+    bytes: AtomicU64,
+}
+
+impl Control {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets how many bytes have been written so far.
+    pub(crate) fn set_bytes(&self, bytes: u64) {
+        self.bytes.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Counts one more item as dealt with.
+    pub(crate) fn item_done(&self) {
+        self.items.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Asks the operation to stop. It finishes the step it is on, tidies up
+    /// anything half-made, and returns.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// How many of the paths given to the operation have been dealt with.
+    pub fn items_done(&self) -> usize {
+        self.items.load(Ordering::Relaxed)
+    }
+
+    /// File contents copied so far, in bytes.
+    pub fn bytes_done(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Outcome of an operation over several paths. One failure does not stop the
+/// rest of the batch.
+#[derive(Debug, Default)]
+pub struct Report {
+    /// The operation was asked to stop before it had dealt with every path.
+    pub cancelled: bool,
+    /// Paths that now exist (copy, move) or were removed (trash, delete).
+    pub done: Vec<PathBuf>,
+    /// For moves and renames: where each thing was, and where it is now.
+    pub moved: Vec<(PathBuf, PathBuf)>,
+    /// Sources left untouched because the operation would change nothing.
+    pub skipped: Vec<PathBuf>,
+    pub failed: Vec<(PathBuf, Error)>,
+}
+
+impl Report {
+    pub fn is_clean(&self) -> bool {
+        self.failed.is_empty()
+    }
+}
+
+/// Runs `step` on each path until done or cancelled, counting progress.
+pub(crate) fn each(
+    paths: &[PathBuf],
+    control: &Control,
+    mut step: impl FnMut(&Path, &mut Report) -> Result<()>,
+) -> Report {
+    let mut report = Report::default();
+    for path in paths {
+        if control.is_cancelled() {
+            report.cancelled = true;
+            break;
+        }
+        match step(path, &mut report) {
+            Ok(()) => {}
+            Err(Error::Cancelled) => {
+                report.cancelled = true;
+                break;
+            }
+            Err(error) => report.failed.push((path.clone(), error)),
+        }
+        control.items.fetch_add(1, Ordering::Relaxed);
+    }
+    report
+}
+
+/// Copies each source into `dest_dir`. Nothing is overwritten: a name that is
+/// already taken gets a numbered suffix. A copy that is cancelled part-way
+/// leaves no half-made item behind.
+pub fn copy_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Report {
+    each(sources, control, |source, report| {
+        report.done.push(copy_one(source, dest_dir, control)?);
+        Ok(())
+    })
+}
+
+/// Moves each source into `dest_dir`. Nothing is overwritten. A source that
+/// is already in `dest_dir` is skipped.
+pub fn move_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Report {
+    each(sources, control, |source, report| {
+        match move_one(source, dest_dir, control)? {
+            Some(dest) => {
+                report.moved.push((source.to_path_buf(), dest.clone()));
+                report.done.push(dest);
+            }
+            None => report.skipped.push(source.to_path_buf()),
+        }
+        Ok(())
+    })
+}
+
+/// Moves each path to the trash, from where it can be restored.
+pub fn trash(paths: &[PathBuf], bin: &dyn Bin, control: &Control) -> Report {
+    each(paths, control, |path, report| {
+        bin.discard(path)?;
+        report.done.push(path.to_path_buf());
+        Ok(())
+    })
+}
+
+/// Deletes each path permanently. Directories go with their contents;
+/// symlinks are removed without touching their target.
+pub fn delete(paths: &[PathBuf], control: &Control) -> Report {
+    each(paths, control, |path, report| {
+        remove_any(path).map_err(|error| Error::io(path, error))?;
+        report.done.push(path.to_path_buf());
+        Ok(())
+    })
+}
+
+/// Renames `path` within its directory. Refuses to replace an existing entry.
+pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf> {
+    validate_name(new_name)?;
+    let parent = path.parent().unwrap_or(Path::new("/"));
+    let dest = parent.join(new_name);
+    if dest == path {
+        return Ok(dest);
+    }
+    if fs::symlink_metadata(&dest).is_ok() {
+        return Err(Error::AlreadyExists(dest));
+    }
+    fs::rename(path, &dest).map_err(|e| Error::io(path, e))?;
+    Ok(dest)
+}
+
+/// Creates a directory called `name` in `parent`.
+pub fn create_dir(parent: &Path, name: &str) -> Result<PathBuf> {
+    validate_name(name)?;
+    let dest = parent.join(name);
+    if fs::symlink_metadata(&dest).is_ok() {
+        return Err(Error::AlreadyExists(dest));
+    }
+    fs::create_dir(&dest).map_err(|e| Error::io(&dest, e))?;
+    Ok(dest)
+}
+
+/// Makes an empty file. Never writes over something that is there.
+pub fn create_file(parent: &Path, name: &str) -> Result<PathBuf> {
+    validate_name(name)?;
+    let dest = parent.join(name);
+    if fs::symlink_metadata(&dest).is_ok() {
+        return Err(Error::AlreadyExists(dest));
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+        .map_err(|e| Error::io(&dest, e))?;
+    Ok(dest)
+}
+
+/// A path in `dest_dir` that does not exist yet: `name` itself, or
+/// `stem (1).ext`, `stem (2).ext` and so on.
+pub fn unique_destination(dest_dir: &Path, name: &str) -> PathBuf {
+    let first = dest_dir.join(name);
+    if fs::symlink_metadata(&first).is_err() {
+        return first;
+    }
+
+    // Split on the last dot, but treat a leading dot (".bashrc") as part of
+    // the stem.
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    };
+
+    (1u32..)
+        .map(|n| dest_dir.join(format!("{stem} ({n}){extension}")))
+        .find(|candidate| fs::symlink_metadata(candidate).is_err())
+        .expect("an unused name exists")
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err(Error::InvalidName(name.to_string()));
+    }
+    Ok(())
+}
+
+fn file_name(source: &Path) -> Result<String> {
+    source
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| Error::InvalidName(source.to_string_lossy().into_owned()))
+}
+
+/// Refuses to place a directory inside itself or one of its descendants.
+fn ensure_not_into_itself(source: &Path, dest_dir: &Path) -> Result<()> {
+    let is_real_dir = fs::symlink_metadata(source)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if !is_real_dir {
+        return Ok(());
+    }
+    let source_real = fs::canonicalize(source).map_err(|e| Error::io(source, e))?;
+    let dest_real = fs::canonicalize(dest_dir).map_err(|e| Error::io(dest_dir, e))?;
+    if dest_real.starts_with(&source_real) {
+        return Err(Error::IntoItself(source.to_path_buf()));
+    }
+    Ok(())
+}
+
+fn copy_one(source: &Path, dest_dir: &Path, control: &Control) -> Result<PathBuf> {
+    ensure_not_into_itself(source, dest_dir)?;
+    let dest = unique_destination(dest_dir, &file_name(source)?);
+    copy_tidily(source, &dest, control)?;
+    Ok(dest)
+}
+
+fn move_one(source: &Path, dest_dir: &Path, control: &Control) -> Result<Option<PathBuf>> {
+    if source.parent() == Some(dest_dir) {
+        return Ok(None);
+    }
+    ensure_not_into_itself(source, dest_dir)?;
+    let dest = unique_destination(dest_dir, &file_name(source)?);
+    move_to(source, &dest, control)?;
+    Ok(Some(dest))
+}
+
+/// Moves `source` to `dest`, which must not exist.
+pub(crate) fn move_to(source: &Path, dest: &Path, control: &Control) -> Result<()> {
+    match fs::rename(source, dest) {
+        Ok(()) => Ok(()),
+        // A rename cannot cross filesystems: copy, then remove the original.
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            copy_tidily(source, dest, control)?;
+            remove_any(source).map_err(|e| Error::io(source, e))
+        }
+        Err(error) => Err(Error::io(source, error)),
+    }
+}
+
+/// Copies `source` to `dest`, which must not exist. If the copy is cancelled
+/// the part already made is removed again; after any other failure it is
+/// left for the user to look at.
+fn copy_tidily(source: &Path, dest: &Path, control: &Control) -> Result<()> {
+    let result = copy_recursive(source, dest, control);
+    if matches!(result, Err(Error::Cancelled)) {
+        // Best effort: there is nothing more to do if this fails too.
+        let _ = remove_any(dest);
+    }
+    result
+}
+
+fn copy_recursive(source: &Path, dest: &Path, control: &Control) -> Result<()> {
+    control.check()?;
+    let meta = fs::symlink_metadata(source).map_err(|e| Error::io(source, e))?;
+
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(source).map_err(|e| Error::io(source, e))?;
+        std::os::unix::fs::symlink(target, dest).map_err(|e| Error::io(dest, e))?;
+    } else if meta.is_dir() {
+        fs::create_dir(dest).map_err(|e| Error::io(dest, e))?;
+        for item in fs::read_dir(source).map_err(|e| Error::io(source, e))? {
+            let item = item.map_err(|e| Error::io(source, e))?;
+            copy_recursive(&item.path(), &dest.join(item.file_name()), control)?;
+        }
+        fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))?;
+    } else {
+        copy_file(source, dest, &meta, control)?;
+    }
+    Ok(())
+}
+
+/// Copies one file's contents and permissions, a chunk at a time.
+fn copy_file(source: &Path, dest: &Path, meta: &fs::Metadata, control: &Control) -> Result<()> {
+    let mut input = File::open(source).map_err(|e| Error::io(source, e))?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(|e| Error::io(dest, e))?;
+
+    loop {
+        control.check()?;
+        let copied = io::copy(&mut (&mut input).take(COPY_CHUNK), &mut output)
+            .map_err(|e| Error::io(source, e))?;
+        if copied == 0 {
+            break;
+        }
+        control.bytes.fetch_add(copied, Ordering::Relaxed);
+    }
+    fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))
+}
+
+fn remove_any(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, File};
+    use std::io::Write;
+
+    fn write(path: &Path, contents: &str) {
+        File::create(path)
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+    }
+
+    #[test]
+    fn copy_keeps_source_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        write(&src.join("a.txt"), "new");
+        write(&dst.join("a.txt"), "old");
+
+        let report = copy_into(&[src.join("a.txt")], &dst, &Control::new());
+
+        assert!(report.is_clean());
+        assert_eq!(report.done, [dst.join("a (1).txt")]);
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(dst.join("a (1).txt")).unwrap(), "new");
+        assert!(src.join("a.txt").exists());
+    }
+
+    #[test]
+    fn copy_directory_recursively_with_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("tree"), dir.path().join("dst"));
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::create_dir(&dst).unwrap();
+        write(&src.join("nested/deep.txt"), "deep");
+        std::os::unix::fs::symlink("nested/deep.txt", src.join("link")).unwrap();
+
+        let report = copy_into(std::slice::from_ref(&src), &dst, &Control::new());
+
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(
+            fs::read_to_string(dst.join("tree/nested/deep.txt")).unwrap(),
+            "deep"
+        );
+        assert_eq!(
+            fs::read_link(dst.join("tree/link")).unwrap(),
+            Path::new("nested/deep.txt")
+        );
+    }
+
+    #[test]
+    fn copy_in_place_makes_a_numbered_duplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("notes.tar.gz"), "x");
+
+        let report = copy_into(
+            &[dir.path().join("notes.tar.gz")],
+            dir.path(),
+            &Control::new(),
+        );
+
+        assert_eq!(report.done, [dir.path().join("notes.tar (1).gz")]);
+    }
+
+    #[test]
+    fn copy_directory_into_itself_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a");
+        fs::create_dir_all(src.join("b")).unwrap();
+
+        let report = copy_into(std::slice::from_ref(&src), &src.join("b"), &Control::new());
+
+        assert_eq!(report.failed.len(), 1);
+        assert!(matches!(report.failed[0].1, Error::IntoItself(_)));
+        assert!(fs::read_dir(src.join("b")).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn copy_reports_progress_and_keeps_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        write(&src.join("a"), "12345");
+        write(&src.join("run.sh"), "123");
+        fs::set_permissions(src.join("run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
+
+        let control = Control::new();
+        let report = copy_into(&[src.join("a"), src.join("run.sh")], &dst, &control);
+
+        assert!(report.is_clean() && !report.cancelled);
+        assert_eq!(control.items_done(), 2);
+        assert_eq!(control.bytes_done(), 8);
+        let mode = fs::metadata(dst.join("run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o750);
+    }
+
+    #[test]
+    fn a_cancelled_operation_does_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("dst");
+        fs::create_dir(&dst).unwrap();
+        write(&dir.path().join("a"), "a");
+
+        let control = Control::new();
+        control.cancel();
+        let sources = [dir.path().join("a")];
+
+        for report in [
+            copy_into(&sources, &dst, &control),
+            move_into(&sources, &dst, &control),
+            delete(&sources, &control),
+        ] {
+            assert!(report.cancelled);
+            assert!(report.done.is_empty() && report.failed.is_empty());
+        }
+        assert!(dir.path().join("a").exists());
+        assert!(fs::read_dir(&dst).unwrap().next().is_none());
+        assert_eq!(control.items_done(), 0);
+    }
+
+    #[test]
+    fn a_copy_cancelled_part_way_removes_what_it_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("tree"), dir.path().join("dst"));
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        // Enough files that the copy is still busy when the cancel arrives.
+        for n in 0..5000 {
+            write(&src.join(format!("file-{n}")), "data");
+        }
+
+        let control = Control::new();
+        let report = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Cancel as soon as the copy has started making the folder.
+                while !dst.join("tree").exists() {
+                    std::hint::spin_loop();
+                }
+                control.cancel();
+            });
+            copy_into(std::slice::from_ref(&src), &dst, &control)
+        });
+
+        assert!(report.cancelled);
+        assert!(report.done.is_empty() && report.failed.is_empty());
+        assert!(
+            fs::read_dir(&dst).unwrap().next().is_none(),
+            "the half-made copy is removed"
+        );
+        assert_eq!(
+            fs::read_dir(&src).unwrap().count(),
+            5000,
+            "the source is whole"
+        );
+    }
+
+    #[test]
+    fn move_removes_source_and_skips_same_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("dst");
+        fs::create_dir(&dst).unwrap();
+        write(&dir.path().join("a.txt"), "a");
+        write(&dst.join("stay.txt"), "s");
+
+        let report = move_into(
+            &[dir.path().join("a.txt"), dst.join("stay.txt")],
+            &dst,
+            &Control::new(),
+        );
+
+        assert!(report.is_clean());
+        assert_eq!(report.done, [dst.join("a.txt")]);
+        assert_eq!(report.skipped, [dst.join("stay.txt")]);
+        assert!(!dir.path().join("a.txt").exists());
+        assert!(dst.join("stay.txt").exists());
+    }
+
+    #[test]
+    fn delete_removes_tree_but_not_symlink_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = dir.path().join("keep");
+        fs::create_dir(&keep).unwrap();
+        write(&keep.join("f"), "f");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&keep, &link).unwrap();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("x/y")).unwrap();
+
+        let report = delete(&[link.clone(), tree.clone()], &Control::new());
+
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert!(!tree.exists());
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert!(keep.join("f").exists());
+    }
+
+    /// Uses the real desktop trash, so it only runs on request:
+    /// `cargo test -p dhd-core -- --ignored`. It removes its own item from
+    /// the trash afterwards.
+    #[test]
+    #[ignore = "touches the real desktop trash"]
+    fn trash_moves_to_the_desktop_trash() {
+        let name = format!("dhd-trash-test-{}", std::process::id());
+        let dir = std::env::current_dir().unwrap();
+        let file = dir.join(&name);
+        write(&file, "bye");
+
+        let report = trash(
+            std::slice::from_ref(&file),
+            &crate::undo::DesktopBin,
+            &Control::new(),
+        );
+
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert!(!file.exists());
+        let ours: Vec<_> = ::trash::os_limited::list()
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.name.to_string_lossy() == name.as_str())
+            .collect();
+        assert_eq!(ours.len(), 1, "the file is in the trash");
+        ::trash::os_limited::purge_all(ours).unwrap();
+    }
+
+    #[test]
+    fn rename_refuses_to_replace_and_rejects_bad_names() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("a"), "a");
+        write(&dir.path().join("b"), "b");
+
+        assert!(matches!(
+            rename(&dir.path().join("a"), "b"),
+            Err(Error::AlreadyExists(_))
+        ));
+        assert!(matches!(
+            rename(&dir.path().join("a"), "x/y"),
+            Err(Error::InvalidName(_))
+        ));
+        assert_eq!(
+            rename(&dir.path().join("a"), "c").unwrap(),
+            dir.path().join("c")
+        );
+        assert_eq!(fs::read_to_string(dir.path().join("b")).unwrap(), "b");
+    }
+
+    #[test]
+    fn create_dir_refuses_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            create_dir(dir.path(), "new").unwrap(),
+            dir.path().join("new")
+        );
+        assert!(matches!(
+            create_dir(dir.path(), "new"),
+            Err(Error::AlreadyExists(_))
+        ));
+        assert!(matches!(
+            create_dir(dir.path(), ".."),
+            Err(Error::InvalidName(_))
+        ));
+    }
+
+    #[test]
+    fn unique_destination_keeps_dotfile_names_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join(".bashrc"), "");
+        assert_eq!(
+            unique_destination(dir.path(), ".bashrc"),
+            dir.path().join(".bashrc (1)")
+        );
+    }
+}

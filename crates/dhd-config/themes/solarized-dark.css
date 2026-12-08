@@ -1,0 +1,14 @@
+/* Solarized Dark (ethanschoonover.com/solarized, MIT). */
+:root {
+  --background: #002b36;
+  --surface: #073642;
+  --text: #93a1a1;
+  --muted: #586e75;
+  --accent: #268bd2;
+  --selection: #0d4654;
+  --marked: #b58900;
+  --search: #3f4a1c;
+  --border: #0d4654;
+  --danger: #dc322f;
+  --syntax: "Solarized (dark)";
+}

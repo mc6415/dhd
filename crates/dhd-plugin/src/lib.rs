@@ -1,0 +1,817 @@
+//! The Lua plugin host.
+//!
+//! Plugins are Lua 5.4 files in one folder. While a plugin loads it registers
+//! commands and previewers through the global `dhd` table. Later the front end
+//! asks the host to run one of them and gets plain data back: a list of
+//! [`Effect`]s from a command, a [`Custom`] preview from a previewer. Plugins
+//! never touch the UI.
+//!
+//! Lua lives on a thread of its own. [`Host`] is a cheap handle to it whose
+//! calls block until Lua answers, so the front end makes them off its UI
+//! thread.
+
+mod api;
+mod exec;
+
+use std::cell::Cell;
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use mlua::{Function, HookTriggers, Lua, Table, Value, VmState};
+
+/// How long one plugin may take to load.
+const LOAD_LIMIT: Duration = Duration::from_secs(2);
+/// How long one command may run.
+const COMMAND_LIMIT: Duration = Duration::from_secs(10);
+/// How long the handlers of one event may take between them.
+const EVENT_LIMIT: Duration = Duration::from_secs(2);
+/// The things plugins can be told about with `dhd.on`.
+///
+/// - `cd`: the folder in front changed.
+/// - `hover`: the cursor is on another entry.
+/// - `open`: a file was opened; `ctx.opened` is the file, `ctx.with` the
+///   application's name when one was chosen.
+/// - `done`: a file operation finished; `ctx.message` is what the status bar
+///   says of it and `ctx.failed` whether anything went wrong.
+pub const EVENTS: &[&str] = &["cd", "hover", "open", "done"];
+/// How long one preview may take.
+const PREVIEW_LIMIT: Duration = Duration::from_secs(3);
+
+/// What a command is told about the window it was run from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Context {
+    /// The folder being shown.
+    pub cwd: PathBuf,
+    /// The entry under the cursor.
+    pub hovered: Option<PathBuf>,
+    /// The marked entries, or the hovered one when nothing is marked.
+    pub selected: Vec<PathBuf>,
+    pub show_hidden: bool,
+    /// What else there is to say, for an event: each becomes a field of the
+    /// table the handler is given.
+    pub detail: Vec<(&'static str, Detail)>,
+}
+
+/// One more thing a handler is told about an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detail {
+    Text(String),
+    Path(PathBuf),
+    Flag(bool),
+}
+
+/// Something a command asked the file manager to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// `dhd.notify(text)`: show a message in the status bar.
+    Notify(String),
+    /// `dhd.error(text)`: show an error in the status bar.
+    Error(String),
+    /// `dhd.cd(path)`: show this folder.
+    GoTo(PathBuf),
+    /// `dhd.reveal(path)`: show the folder this is in, with the cursor on it.
+    Reveal(PathBuf),
+    /// `dhd.open(path)`: open with the default application.
+    Open(PathBuf),
+    /// `dhd.run(name)`: run a built-in action, such as `refresh`.
+    Run(String),
+    /// `dhd.clipboard(text)`: put text on the clipboard.
+    Clipboard(String),
+    /// `dhd.mark(paths)`: mark these entries of the folder being shown, and
+    /// no others.
+    Mark(Vec<PathBuf>),
+    /// `dhd.segment(name, text)`: show text in the status bar under this
+    /// name until it is changed, or with no text, take it away.
+    Segment { name: String, text: Option<String> },
+    /// `dhd.prompt { title, default, run }`: ask for a line of text. What is
+    /// typed goes back through [`Host::answer`] under this number.
+    Prompt {
+        id: u64,
+        title: String,
+        default: String,
+    },
+    /// `dhd.pick { title, items, run }`: ask for one of a list. The position
+    /// of the one chosen goes back through [`Host::answer`].
+    Pick {
+        id: u64,
+        title: String,
+        items: Vec<Choice>,
+    },
+}
+
+/// A folder a plugin added to the sidebar with `dhd.place`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// One row of a list shown with `dhd.pick`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    /// Shown dimmed beside the label.
+    pub detail: String,
+}
+
+/// What the user gave a question a command asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The text typed at a `dhd.prompt`.
+    Text(String),
+    /// The position of the row chosen at a `dhd.pick`.
+    Choice(usize),
+}
+
+/// A command a plugin registered with `dhd.command`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    pub name: String,
+    /// What the command palette shows.
+    pub title: String,
+    /// The key the plugin would like, if the user has not bound one.
+    pub key: Option<String>,
+    /// The plugin it came from.
+    pub plugin: String,
+}
+
+/// A previewer a plugin registered with `dhd.previewer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Previewer {
+    pub name: String,
+    pub plugin: String,
+    /// Lower-case endings without the dot, such as `md` or `tar.zst`.
+    extensions: Vec<String>,
+    /// Whole file names, such as `Makefile`.
+    names: Vec<String>,
+}
+
+impl Previewer {
+    fn wants(&self, file_name: &str) -> bool {
+        let lower = file_name.to_lowercase();
+        self.names.iter().any(|name| name == file_name)
+            || self.extensions.iter().any(|extension| {
+                lower
+                    .strip_suffix(extension.as_str())
+                    .is_some_and(|rest| rest.ends_with('.') && rest.len() > 1)
+            })
+    }
+}
+
+/// What a previewer made of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Custom {
+    /// Text to show. `syntax` names a kind of file to colour it as, by
+    /// extension (`json`, `md`).
+    Text {
+        text: String,
+        syntax: Option<String>,
+    },
+    /// A picture file to show in place of the file itself.
+    Picture(PathBuf),
+    /// A plain note, shown the way "Binary file" is.
+    Message(String),
+}
+
+#[derive(Debug, Default)]
+struct Registry {
+    commands: Vec<Command>,
+    previewers: Vec<Previewer>,
+    /// The events some plugin listens for.
+    events: Vec<String>,
+    places: Vec<Place>,
+    errors: Vec<String>,
+}
+
+enum Request {
+    Run {
+        command: String,
+        context: Context,
+        reply: mpsc::Sender<Result<Vec<Effect>, String>>,
+    },
+    Preview {
+        previewer: usize,
+        path: PathBuf,
+        reply: mpsc::Sender<Result<Option<Custom>, String>>,
+    },
+    Answer {
+        id: u64,
+        answer: Answer,
+        context: Context,
+        reply: mpsc::Sender<Result<Vec<Effect>, String>>,
+    },
+    Emit {
+        event: String,
+        context: Context,
+        reply: mpsc::Sender<Result<Vec<Effect>, String>>,
+    },
+}
+
+/// A handle to the loaded plugins. Cloning is cheap; Lua stops when the last
+/// handle is dropped.
+#[derive(Clone, Default)]
+pub struct Host {
+    requests: Option<mpsc::Sender<Request>>,
+    registry: Arc<Registry>,
+}
+
+impl fmt::Debug for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Host")
+            .field("registry", &self.registry)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Host {
+    /// Loads every plugin in `dir`: each `name.lua`, and each `name/init.lua`,
+    /// in name order. A plugin that fails is reported in [`Host::errors`] and
+    /// the rest still load. `reserved` are names commands may not take.
+    ///
+    /// Without plugins there is no Lua and no thread.
+    pub fn start(dir: &Path, reserved: &[&str]) -> Self {
+        let files = plugin_files(dir);
+        if files.is_empty() {
+            return Self::default();
+        }
+
+        let (requests, inbox) = mpsc::channel();
+        let (ready, loaded) = mpsc::channel();
+        let dir = dir.to_path_buf();
+        let reserved: Vec<String> = reserved.iter().map(|name| name.to_string()).collect();
+        let spawned = thread::Builder::new()
+            .name("dhd-plugins".into())
+            .spawn(move || serve(&dir, &files, reserved, &ready, &inbox));
+
+        let registry = match spawned {
+            Ok(_) => loaded.recv().unwrap_or_else(|_| Registry {
+                errors: vec!["plugins: Lua stopped while loading".into()],
+                ..Registry::default()
+            }),
+            Err(error) => Registry {
+                errors: vec![format!("plugins: could not start Lua: {error}")],
+                ..Registry::default()
+            },
+        };
+        Self {
+            requests: Some(requests),
+            registry: Arc::new(registry),
+        }
+    }
+
+    pub fn commands(&self) -> &[Command] {
+        &self.registry.commands
+    }
+
+    pub fn previewers(&self) -> &[Previewer] {
+        &self.registry.previewers
+    }
+
+    /// What went wrong while loading, one line per problem.
+    pub fn errors(&self) -> &[String] {
+        &self.registry.errors
+    }
+
+    /// The folders plugins added to the sidebar.
+    pub fn places(&self) -> &[Place] {
+        &self.registry.places
+    }
+
+    /// Whether any plugin wants to hear of this event, so the front end can
+    /// skip the trip to Lua when none does.
+    pub fn listens(&self, event: &str) -> bool {
+        self.registry.events.iter().any(|known| known == event)
+    }
+
+    /// Tells the plugins that listen for it that something happened, and
+    /// returns what they ask for. A handler that fails is reported as an
+    /// [`Effect::Error`] and the rest still run. Blocks.
+    pub fn emit(&self, event: &str, context: Context) -> Result<Vec<Effect>, String> {
+        let (reply, result) = mpsc::channel();
+        self.ask(
+            Request::Emit {
+                event: event.to_string(),
+                context,
+                reply,
+            },
+            &result,
+        )
+    }
+
+    /// The previewer that wants this file, if any. The first one registered
+    /// wins.
+    pub fn previewer_for(&self, path: &Path) -> Option<usize> {
+        let name = path.file_name()?.to_string_lossy();
+        self.registry
+            .previewers
+            .iter()
+            .position(|previewer| previewer.wants(&name))
+    }
+
+    /// Runs a command and returns what it asked for. Blocks until it is done.
+    pub fn run(&self, command: &str, context: Context) -> Result<Vec<Effect>, String> {
+        let (reply, answer) = mpsc::channel();
+        self.ask(
+            Request::Run {
+                command: command.to_string(),
+                context,
+                reply,
+            },
+            &answer,
+        )
+    }
+
+    /// Gives a command the answer to the question it asked with
+    /// `dhd.prompt` or `dhd.pick`, and returns what it asks for next. Blocks.
+    pub fn answer(&self, id: u64, answer: Answer, context: Context) -> Result<Vec<Effect>, String> {
+        let (reply, result) = mpsc::channel();
+        self.ask(
+            Request::Answer {
+                id,
+                answer,
+                context,
+                reply,
+            },
+            &result,
+        )
+    }
+
+    /// Asks a previewer (from [`Host::previewer_for`]) about a file. `None`
+    /// means it declined and the built-in preview should be used. Blocks.
+    pub fn preview(&self, previewer: usize, path: &Path) -> Result<Option<Custom>, String> {
+        let (reply, answer) = mpsc::channel();
+        self.ask(
+            Request::Preview {
+                previewer,
+                path: path.to_path_buf(),
+                reply,
+            },
+            &answer,
+        )
+    }
+
+    fn ask<T>(
+        &self,
+        request: Request,
+        answer: &mpsc::Receiver<Result<T, String>>,
+    ) -> Result<T, String> {
+        let stopped = || "plugins: Lua is not running".to_string();
+        self.requests
+            .as_ref()
+            .ok_or_else(stopped)?
+            .send(request)
+            .map_err(|_| stopped())?;
+        answer.recv().map_err(|_| stopped())?
+    }
+}
+
+/// The files that hold plugins, in the order they load.
+fn plugin_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| !entry.file_name().as_bytes().starts_with(b"."))
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                let init = path.join("init.lua");
+                init.is_file().then_some(init)
+            } else {
+                (path.extension().is_some_and(|e| e == "lua") && path.is_file()).then_some(path)
+            }
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Changes whenever a plugin is added, removed or saved, so the front end
+/// knows to load them again. Other files inside a plugin's folder are not
+/// watched.
+pub fn stamp(dir: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
+    plugin_files(dir)
+        .into_iter()
+        .map(|file| {
+            let modified = fs::metadata(&file).and_then(|meta| meta.modified()).ok();
+            (file, modified)
+        })
+        .collect()
+}
+
+/// What a plugin is called: `git` for both `git.lua` and `git/init.lua`.
+fn plugin_name(dir: &Path, file: &Path) -> String {
+    let relative = file.strip_prefix(dir).unwrap_or(file);
+    let first = relative.iter().next().unwrap_or(relative.as_os_str());
+    Path::new(first)
+        .file_stem()
+        .unwrap_or(first)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Everything Lua-side that outlives one call. Kept as Lua "app data" so the
+/// functions behind `dhd.*` can reach it.
+struct State {
+    /// The plugin being loaded; `None` once loading is over.
+    loading: Option<String>,
+    reserved: Vec<String>,
+    commands: Vec<(Command, Function)>,
+    previewers: Vec<(Previewer, Function)>,
+    /// What to call when something happens: the event, the plugin, the
+    /// function.
+    handlers: Vec<(String, String, Function)>,
+    places: Vec<Place>,
+    /// What the running command has asked for so far.
+    effects: Vec<Effect>,
+    /// The folder relative paths are taken from.
+    cwd: Option<PathBuf>,
+    /// A command is running, so questions may be asked.
+    in_command: bool,
+    /// The question the user is being asked, if any. One at a time: a
+    /// command that asks twice is answered for the second.
+    waiting: Option<Waiting>,
+    /// The number the last question went out under.
+    asked: u64,
+}
+
+/// A question a command asked, and what to do with the answer.
+struct Waiting {
+    id: u64,
+    run: Function,
+    /// For `dhd.pick`: what each row stands for.
+    values: Vec<Value>,
+}
+
+/// The time by which the running Lua code must be done.
+#[derive(Clone)]
+struct Deadline(Rc<Cell<Instant>>);
+
+impl Deadline {
+    fn set(&self, limit: Duration) {
+        self.0.set(Instant::now() + limit);
+    }
+
+    fn remaining(&self) -> Duration {
+        self.0.get().saturating_duration_since(Instant::now())
+    }
+}
+
+fn serve(
+    dir: &Path,
+    files: &[PathBuf],
+    reserved: Vec<String>,
+    ready: &mpsc::Sender<Registry>,
+    inbox: &mpsc::Receiver<Request>,
+) {
+    let lua = Lua::new();
+    let deadline = Deadline(Rc::new(Cell::new(Instant::now() + LOAD_LIMIT)));
+    lua.set_app_data(State {
+        loading: None,
+        reserved,
+        commands: Vec::new(),
+        previewers: Vec::new(),
+        handlers: Vec::new(),
+        places: Vec::new(),
+        effects: Vec::new(),
+        cwd: None,
+        in_command: false,
+        waiting: None,
+        asked: 0,
+    });
+
+    let mut errors = Vec::new();
+    if let Err(error) = prepare(&lua, dir, &deadline) {
+        errors.push(format!("plugins: {}", brief(&error)));
+    } else {
+        for file in files {
+            let name = plugin_name(dir, file);
+            deadline.set(LOAD_LIMIT);
+            if let Err(message) = load(&lua, file, &name) {
+                errors.push(format!("plugin {name}: {message}"));
+            }
+        }
+    }
+
+    let registry = {
+        let mut state = lua.app_data_mut::<State>().expect("state is set");
+        state.loading = None;
+        Registry {
+            commands: state.commands.iter().map(|(c, _)| c.clone()).collect(),
+            previewers: state.previewers.iter().map(|(p, _)| p.clone()).collect(),
+            events: state.handlers.iter().map(|(e, _, _)| e.clone()).collect(),
+            places: state.places.clone(),
+            errors,
+        }
+    };
+    if ready.send(registry).is_err() {
+        return;
+    }
+
+    // Ends when every handle is gone.
+    for request in inbox {
+        match request {
+            Request::Run {
+                command,
+                context,
+                reply,
+            } => {
+                let _ = reply.send(run(&lua, &deadline, &command, &context));
+            }
+            Request::Preview {
+                previewer,
+                path,
+                reply,
+            } => {
+                let _ = reply.send(preview(&lua, &deadline, previewer, &path));
+            }
+            Request::Answer {
+                id,
+                answer,
+                context,
+                reply,
+            } => {
+                let _ = reply.send(answered(&lua, &deadline, id, answer, &context));
+            }
+            Request::Emit {
+                event,
+                context,
+                reply,
+            } => {
+                let _ = reply.send(emit(&lua, &deadline, &event, &context));
+            }
+        }
+    }
+}
+
+/// Sets up the `dhd` table, `require` and the time limit.
+fn prepare(lua: &Lua, dir: &Path, deadline: &Deadline) -> mlua::Result<()> {
+    api::install(lua, dir, deadline)?;
+
+    // Plugins can `require` their own and each other's files.
+    let package: Table = lua.globals().get("package")?;
+    let rest: String = package.get("path")?;
+    let dir = dir.to_string_lossy();
+    package.set("path", format!("{dir}/?.lua;{dir}/?/init.lua;{rest}"))?;
+
+    // Lua code that runs past the deadline is stopped with an error. Time
+    // spent inside one call into a library (reading a huge file, say) is not
+    // seen until that call returns.
+    let deadline = deadline.clone();
+    lua.set_global_hook(
+        HookTriggers::new().every_nth_instruction(10_000),
+        move |_, _| {
+            if deadline.remaining().is_zero() {
+                Err(mlua::Error::runtime("took too long and was stopped"))
+            } else {
+                Ok(VmState::Continue)
+            }
+        },
+    )
+}
+
+fn load(lua: &Lua, file: &Path, name: &str) -> Result<(), String> {
+    let source = fs::read(file).map_err(|error| error.to_string())?;
+    lua.app_data_mut::<State>().expect("state is set").loading = Some(name.to_string());
+    let shown = file.file_name().unwrap_or_default().to_string_lossy();
+    lua.load(source)
+        // "=" makes Lua quote the name as it is in messages: `git.lua:3: …`.
+        .set_name(format!("={name}/{shown}"))
+        .exec()
+        .map_err(|error| brief(&error))
+}
+
+fn run(
+    lua: &Lua,
+    deadline: &Deadline,
+    command: &str,
+    context: &Context,
+) -> Result<Vec<Effect>, String> {
+    let function = {
+        let mut state = lua.app_data_mut::<State>().expect("state is set");
+        state.effects.clear();
+        state.cwd = Some(context.cwd.clone());
+        state
+            .commands
+            .iter()
+            .find(|(known, _)| known.name == command)
+            .map(|(_, function)| function.clone())
+    }
+    .ok_or_else(|| format!("{command}: no such plugin command"))?;
+
+    let called = context_table(lua, context).and_then(|table| {
+        deadline.set(COMMAND_LIMIT);
+        commanding(lua, || function.call::<()>(table))
+    });
+    let effects = std::mem::take(&mut lua.app_data_mut::<State>().expect("state is set").effects);
+    match called {
+        Ok(()) => Ok(effects),
+        Err(error) => Err(format!("{command}: {}", brief(&error))),
+    }
+}
+
+/// Calls every handler of an event, in the order they were registered.
+fn emit(
+    lua: &Lua,
+    deadline: &Deadline,
+    event: &str,
+    context: &Context,
+) -> Result<Vec<Effect>, String> {
+    let handlers: Vec<(String, Function)> = {
+        let mut state = lua.app_data_mut::<State>().expect("state is set");
+        state.effects.clear();
+        state.cwd = Some(context.cwd.clone());
+        state
+            .handlers
+            .iter()
+            .filter(|(known, _, _)| known == event)
+            .map(|(_, plugin, function)| (plugin.clone(), function.clone()))
+            .collect()
+    };
+    deadline.set(EVENT_LIMIT);
+    for (plugin, function) in handlers {
+        let called = context_table(lua, context).and_then(|table| function.call::<()>(table));
+        if let Err(error) = called {
+            let problem = format!("{plugin}, on {event}: {}", brief(&error));
+            lua.app_data_mut::<State>()
+                .expect("state is set")
+                .effects
+                .push(Effect::Error(problem));
+        }
+    }
+    Ok(std::mem::take(
+        &mut lua.app_data_mut::<State>().expect("state is set").effects,
+    ))
+}
+
+/// Runs a command's Lua with questions allowed for as long as it runs.
+fn commanding<T>(lua: &Lua, call: impl FnOnce() -> mlua::Result<T>) -> mlua::Result<T> {
+    lua.app_data_mut::<State>()
+        .expect("state is set")
+        .in_command = true;
+    let result = call();
+    lua.app_data_mut::<State>()
+        .expect("state is set")
+        .in_command = false;
+    result
+}
+
+/// Hands the answer to the question with this number to the function that
+/// was waiting for it.
+fn answered(
+    lua: &Lua,
+    deadline: &Deadline,
+    id: u64,
+    answer: Answer,
+    context: &Context,
+) -> Result<Vec<Effect>, String> {
+    let waiting = {
+        let mut state = lua.app_data_mut::<State>().expect("state is set");
+        state.effects.clear();
+        state.cwd = Some(context.cwd.clone());
+        state.waiting.take_if(|waiting| waiting.id == id)
+    }
+    .ok_or_else(|| "the plugin is no longer waiting for an answer".to_string())?;
+
+    let called = (|| {
+        let value = match answer {
+            Answer::Text(text) => Value::String(lua.create_string(&text)?),
+            Answer::Choice(index) => waiting.values.get(index).cloned().unwrap_or(Value::Nil),
+        };
+        let table = context_table(lua, context)?;
+        deadline.set(COMMAND_LIMIT);
+        commanding(lua, || waiting.run.call::<()>((value, table)))
+    })();
+    let effects = std::mem::take(&mut lua.app_data_mut::<State>().expect("state is set").effects);
+    match called {
+        Ok(()) => Ok(effects),
+        Err(error) => Err(brief(&error)),
+    }
+}
+
+fn preview(
+    lua: &Lua,
+    deadline: &Deadline,
+    previewer: usize,
+    path: &Path,
+) -> Result<Option<Custom>, String> {
+    let (name, function) = {
+        let mut state = lua.app_data_mut::<State>().expect("state is set");
+        state.cwd = path.parent().map(Path::to_path_buf);
+        state
+            .previewers
+            .get(previewer)
+            .map(|(known, function)| (known.name.clone(), function.clone()))
+    }
+    .ok_or_else(|| "no such previewer".to_string())?;
+    let fail = |error: mlua::Error| format!("{name}: {}", brief(&error));
+
+    let file = lua.create_table().map_err(fail)?;
+    let fill = || -> mlua::Result<()> {
+        file.set("path", lua_path(lua, path)?)?;
+        file.set(
+            "name",
+            lua_path(lua, Path::new(path.file_name().unwrap_or_default()))?,
+        )?;
+        if let Ok(meta) = fs::metadata(path) {
+            file.set("size", meta.len())?;
+        }
+        Ok(())
+    };
+    fill().map_err(fail)?;
+
+    deadline.set(PREVIEW_LIMIT);
+    let made: Value = function.call(file).map_err(fail)?;
+    // Anything the previewer asked for by mistake is not carried into the
+    // next command.
+    lua.app_data_mut::<State>()
+        .expect("state is set")
+        .effects
+        .clear();
+
+    let table = match made {
+        Value::Nil => return Ok(None),
+        Value::String(text) => {
+            return Ok(Some(Custom::Text {
+                text: text.to_string_lossy(),
+                syntax: None,
+            }));
+        }
+        Value::Table(table) => table,
+        other => return Err(format!("{name}: returned a {}", other.type_name())),
+    };
+    let field = |key: &str| table.get::<Option<mlua::LuaString>>(key).map_err(fail);
+    if let Some(image) = field("image")? {
+        let image = rust_path(&image);
+        let base = path.parent().unwrap_or(Path::new("/"));
+        Ok(Some(Custom::Picture(base.join(image))))
+    } else if let Some(text) = field("text")? {
+        Ok(Some(Custom::Text {
+            text: text.to_string_lossy(),
+            syntax: field("syntax")?.map(|syntax| syntax.to_string_lossy()),
+        }))
+    } else if let Some(message) = field("message")? {
+        Ok(Some(Custom::Message(message.to_string_lossy())))
+    } else {
+        Err(format!(
+            "{name}: returned a table without text, image or message"
+        ))
+    }
+}
+
+fn context_table(lua: &Lua, context: &Context) -> mlua::Result<Table> {
+    let table = lua.create_table()?;
+    table.set("cwd", lua_path(lua, &context.cwd)?)?;
+    if let Some(hovered) = &context.hovered {
+        table.set("hovered", lua_path(lua, hovered)?)?;
+    }
+    let selected = lua.create_table()?;
+    for path in &context.selected {
+        selected.push(lua_path(lua, path)?)?;
+    }
+    table.set("selected", selected)?;
+    table.set("show_hidden", context.show_hidden)?;
+    for (name, detail) in &context.detail {
+        match detail {
+            Detail::Text(text) => table.set(*name, text.as_str())?,
+            Detail::Path(path) => table.set(*name, lua_path(lua, path)?)?,
+            Detail::Flag(flag) => table.set(*name, *flag)?,
+        }
+    }
+    Ok(table)
+}
+
+/// Paths cross into Lua as byte strings, so odd names survive the trip.
+fn lua_path(lua: &Lua, path: &Path) -> mlua::Result<mlua::LuaString> {
+    lua.create_string(path.as_os_str().as_bytes())
+}
+
+fn rust_path(text: &mlua::LuaString) -> PathBuf {
+    PathBuf::from(OsString::from_vec(text.as_bytes().to_vec()))
+}
+
+/// The one line of an error worth showing in a status bar: what went wrong
+/// and where, without the stack.
+fn brief(error: &mlua::Error) -> String {
+    let mut error = error;
+    while let mlua::Error::CallbackError { cause, .. } = error {
+        error = cause;
+    }
+    let text = match error {
+        mlua::Error::RuntimeError(message) => message.clone(),
+        mlua::Error::SyntaxError { message, .. } => message.clone(),
+        other => other.to_string(),
+    };
+    text.lines().next().unwrap_or_default().to_string()
+}
+
+#[cfg(test)]
+mod tests;

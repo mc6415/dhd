@@ -1,0 +1,14 @@
+/* Solarized Light (ethanschoonover.com/solarized, MIT). */
+:root {
+  --background: #fdf6e3;
+  --surface: #eee8d5;
+  --text: #586e75;
+  --muted: #93a1a1;
+  --accent: #268bd2;
+  --selection: #e4dcc4;
+  --marked: #b58900;
+  --search: #efe0a4;
+  --border: #ddd6c1;
+  --danger: #dc322f;
+  --syntax: "Solarized (light)";
+}

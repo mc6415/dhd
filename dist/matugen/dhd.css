@@ -1,0 +1,25 @@
+/*
+ * DHD theme written by Matugen: exact colours from the wallpaper, in place of
+ * the ones DHD works out from GTK's.
+ *
+ * Copy this file to ~/.config/matugen/templates/dhd.css and add to
+ * ~/.config/matugen/config.toml:
+ *
+ *   [templates.dhd]
+ *   input_path = "~/.config/matugen/templates/dhd.css"
+ *   output_path = "~/.config/dhd/theme.css"
+ *
+ * DHD wears the result as soon as it changes, while its theme is "auto".
+ */
+:root {
+  --background: {{colors.surface.default.hex}};
+  --surface: {{colors.surface_container.default.hex}};
+  --text: {{colors.on_surface.default.hex}};
+  --muted: {{colors.outline.default.hex}};
+  --accent: {{colors.primary.default.hex}};
+  --selection: {{colors.secondary_container.default.hex}};
+  --marked: {{colors.tertiary.default.hex}};
+  --search: {{colors.tertiary_container.default.hex}};
+  --border: {{colors.outline_variant.default.hex}};
+  --danger: {{colors.error.default.hex}};
+}

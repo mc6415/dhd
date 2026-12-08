@@ -1,0 +1,1832 @@
+//! Builds the window: path bar, the configured panes, and the status bar.
+
+use dhd_config::{Action, Mode, Pane};
+use dhd_core::fuzzy;
+use dhd_core::{Entry, search};
+use iced::widget::{
+    Column, Row, Space, Stack, Text, button, column, container, mouse_area, opaque, rich_text, row,
+    scrollable, span, svg, text, text_input,
+};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, border, mouse, window};
+
+use crate::app::{
+    App, BULK_FIND_ID, BULK_REPLACE_ID, BulkRename, Frame, Hover, Message, PROMPT_ID, Prompt,
+};
+use crate::browser::Browser;
+use crate::format;
+use crate::icons::Icon;
+use crate::pick::{self, Pick};
+use crate::picker::{self, Picker};
+use crate::previewer::Content;
+
+/// Rows rendered beyond each edge of the visible part of the file list.
+const OVERSCAN: usize = 4;
+const SIDE_PADDING: f32 = 12.0;
+/// How far the rounded highlight of a row stops short of the pane's edges.
+const PILL_INSET: f32 = 6.0;
+/// Between an icon and the name beside it.
+const ICON_GAP: f32 = 9.0;
+/// How near the window's edge a press resizes it.
+const RESIZE_EDGE: f32 = 5.0;
+const RESIZE_CORNER: f32 = 14.0;
+/// Extra room on the right of the file list so the scrollbar, which is drawn
+/// over the content, never covers the last column.
+const SCROLLBAR_GUTTER: f32 = 10.0;
+const PICKER_WIDTH: f32 = 640.0;
+/// How many names the bulk rename shows at once.
+const BULK_ROWS: usize = 12;
+const BULK_LABEL_WIDTH: f32 = 76.0;
+const TAB_MAX_WIDTH: f32 = 220.0;
+/// The size and date columns give way before names get narrower than this.
+const MIN_NAME_WIDTH: f32 = 170.0;
+
+/// Which of the optional columns a file list has room for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Columns {
+    pub size: bool,
+    pub date: bool,
+}
+/// Gap between the top of the window and the picker.
+const PICKER_TOP: f32 = 96.0;
+
+impl App {
+    pub fn view(&self) -> Element<'_, Message> {
+        let style = &self.style;
+
+        let mut panes = Row::new().height(Length::Fill);
+        for (index, pane) in self.config.layout.panes.iter().enumerate() {
+            if index > 0 {
+                panes = panes.push(self.vertical_line());
+            }
+            panes = panes.push(match pane {
+                Pane::Sidebar => self.sidebar(),
+                Pane::Files => self.files_area(),
+                Pane::Preview => self.preview(),
+            });
+        }
+
+        // The header takes the title bar's place, so it comes first.
+        let mut window = Column::new()
+            .push(self.header_bar())
+            .push(self.horizontal_line());
+        // The tab bar only takes up room once there is something to switch
+        // between.
+        if self.tabs.len() > 1 {
+            window = window.push(self.tab_bar()).push(self.horizontal_line());
+        }
+        window = window.push(panes).push(self.horizontal_line());
+        if let Some(pick) = &self.pick {
+            window = window
+                .push(self.pick_bar(pick))
+                .push(self.horizontal_line());
+        }
+        let window = window.push(self.status_bar());
+
+        // Without a title bar a hairline sets the window apart, and the
+        // corners are rounded where the desktop leaves that to the window.
+        let framed = self.framed();
+        let radius = self.window_radius();
+        let (background, text_color, edge) = (style.background, style.text, style.border);
+        let base = container(window)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(if framed { 1.0 } else { 0.0 })
+            .style(move |_| container::Style {
+                background: Some(Background::Color(background)),
+                text_color: Some(text_color),
+                border: Border {
+                    color: edge,
+                    width: if framed { 1.0 } else { 0.0 },
+                    radius: radius.into(),
+                },
+                ..container::Style::default()
+            });
+
+        let mut layers = Stack::new().push(base);
+        match (&self.picker, &self.prompt) {
+            (Some(picker), _) => layers = layers.push(self.picker_overlay(picker)),
+            (None, Some(Prompt::BulkRename(bulk))) => {
+                layers = layers.push(self.bulk_rename_overlay(bulk));
+            }
+            _ => {}
+        }
+        if let Some(hints) = self.key_hint_panel() {
+            layers = layers.push(hints);
+        }
+        if framed {
+            layers = layers.push(self.resize_grips());
+        }
+        layers.into()
+    }
+
+    /// A small panel in the corner listing what can follow the keys pressed
+    /// so far. Clicks pass through it.
+    fn key_hint_panel(&self) -> Option<Element<'_, Message>> {
+        let hints = self.key_hints();
+        if hints.is_empty() {
+            return None;
+        }
+        let style = &self.style;
+        let key_width = hints
+            .iter()
+            .map(|(keys, _)| keys.chars().count())
+            .max()
+            .unwrap_or(1) as f32
+            * style.font_size
+            * 0.65
+            + 10.0;
+
+        // Two columns once the list is long, filled downwards.
+        let per_column = if hints.len() > 8 {
+            hints.len().div_ceil(2)
+        } else {
+            hints.len()
+        };
+        let mut columns = Row::new().spacing(28);
+        for chunk in hints.chunks(per_column) {
+            let mut column = Column::new().spacing(5);
+            for (keys, title) in chunk {
+                column = column.push(
+                    row![
+                        self.label(keys.clone())
+                            .color(style.accent)
+                            .width(key_width),
+                        self.label(title.clone()),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            }
+            columns = columns.push(column);
+        }
+        let heading = self
+            .label(format!("{} …", self.pending_keys()))
+            .size(style.font_size - 1.0)
+            .color(style.muted);
+
+        let (surface, border, text_color) = (style.surface, style.border, style.text);
+        let panel = container(column![heading, columns].spacing(9))
+            .padding(Padding::from([12.0, 16.0]))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(surface)),
+                text_color: Some(text_color),
+                border: Border {
+                    color: border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: Color {
+                        a: 0.35,
+                        ..Color::BLACK
+                    },
+                    offset: iced::Vector::new(0.0, 4.0),
+                    blur_radius: 18.0,
+                },
+                ..container::Style::default()
+            });
+        Some(
+            container(panel)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::End)
+                .padding(Padding {
+                    right: 14.0,
+                    bottom: style.bar_height() + 14.0,
+                    ..Padding::ZERO
+                })
+                .into(),
+        )
+    }
+
+    /// Thin strips along the window's edges that resize it, as a title bar's
+    /// frame would. Presses anywhere else fall through to what is below.
+    fn resize_grips(&self) -> Element<'_, Message> {
+        use mouse::Interaction::{
+            ResizingDiagonallyDown, ResizingDiagonallyUp, ResizingHorizontally, ResizingVertically,
+        };
+        use window::Direction;
+
+        let grip = |width: Length, height: Length, direction, interaction| {
+            mouse_area(Space::new().width(width).height(height))
+                .interaction(interaction)
+                .on_press(Message::Window(Frame::Resize(direction)))
+        };
+        let (edge, corner) = (Length::Fixed(RESIZE_EDGE), Length::Fixed(RESIZE_CORNER));
+        column![
+            row![
+                grip(corner, edge, Direction::NorthWest, ResizingDiagonallyDown),
+                grip(Length::Fill, edge, Direction::North, ResizingVertically),
+                grip(corner, edge, Direction::NorthEast, ResizingDiagonallyUp),
+            ],
+            row![
+                grip(edge, Length::Fill, Direction::West, ResizingHorizontally),
+                Space::new().width(Length::Fill).height(Length::Fill),
+                grip(edge, Length::Fill, Direction::East, ResizingHorizontally),
+            ]
+            .height(Length::Fill),
+            row![
+                grip(corner, edge, Direction::SouthWest, ResizingDiagonallyUp),
+                grip(Length::Fill, edge, Direction::South, ResizingVertically),
+                grip(corner, edge, Direction::SouthEast, ResizingDiagonallyDown),
+            ],
+        ]
+        .into()
+    }
+
+    // --- Bulk rename --------------------------------------------------------
+
+    /// Two fields and, under them, each name as it is and as it would
+    /// become. Floats over the dimmed window like the picker.
+    fn bulk_rename_overlay<'a>(&'a self, bulk: &'a BulkRename) -> Element<'a, Message> {
+        let style = &self.style;
+
+        let field = |title: &'a str, hint: &'a str, value: &'a str, id: &'static str| {
+            let input = text_input(hint, value)
+                .id(id)
+                .on_submit(Message::PromptSubmit)
+                .size(style.font_size)
+                .font(style.font)
+                .padding(Padding::from([4.0, 8.0]))
+                .width(Length::Fill);
+            let input = if id == BULK_FIND_ID {
+                input.on_input(Message::BulkFind)
+            } else {
+                input.on_input(Message::BulkReplace)
+            };
+            row![
+                container(self.label(title).color(style.accent)).width(BULK_LABEL_WIDTH),
+                input
+            ]
+            .align_y(Alignment::Center)
+        };
+        let fields = column![
+            field(
+                "Find",
+                "a pattern (regular expression), or empty to rename whole names",
+                &bulk.find,
+                BULK_FIND_ID
+            ),
+            field(
+                "Replace",
+                "new text; {n} counts, {n:03} pads, {name} is the old name",
+                &bulk.replace,
+                BULK_REPLACE_ID
+            ),
+        ]
+        .spacing(6)
+        .padding(SIDE_PADDING);
+
+        let note = |content: String, color: Color| {
+            container(self.label(content).color(color))
+                .height(style.row_height)
+                .padding(Padding::from([0.0, SIDE_PADDING]))
+                .align_y(Alignment::Center)
+        };
+
+        let mut rows = Column::new();
+        let summary = match &bulk.plan {
+            Err(error) => note(format!("Find: {error}"), style.danger),
+            Ok(plan) => {
+                for item in plan.iter().take(BULK_ROWS) {
+                    let (new_text, new_color) = match &item.problem {
+                        Some(problem) => (
+                            format!("{}  ({})", item.new, problem.describe()),
+                            style.danger,
+                        ),
+                        None if item.changes() => (item.new.clone(), style.text),
+                        None => ("unchanged".to_string(), style.muted),
+                    };
+                    let line = row![
+                        container(self.label(item.old.as_str()).color(style.muted))
+                            .width(Length::FillPortion(1))
+                            .clip(true),
+                        self.label("→").color(style.muted),
+                        container(self.label(new_text).color(new_color))
+                            .width(Length::FillPortion(1))
+                            .clip(true),
+                    ]
+                    .spacing(SIDE_PADDING)
+                    .align_y(Alignment::Center);
+                    rows = rows.push(
+                        container(line)
+                            .height(style.row_height)
+                            .padding(Padding::from([0.0, SIDE_PADDING]))
+                            .align_y(Alignment::Center),
+                    );
+                }
+                if plan.len() > BULK_ROWS {
+                    rows = rows.push(note(
+                        format!("… and {} more", plan.len() - BULK_ROWS),
+                        style.muted,
+                    ));
+                }
+                let (changing, problems) = bulk.counts();
+                let mut summary = format!("{changing} of {} will be renamed", plan.len());
+                if problems > 0 {
+                    summary.push_str(&format!(", {problems} cannot be"));
+                }
+                summary.push_str("  ·  enter to rename, tab to switch field, esc to cancel");
+                note(
+                    summary,
+                    if problems > 0 {
+                        style.danger
+                    } else {
+                        style.muted
+                    },
+                )
+            }
+        };
+
+        let (surface, border, text_color) = (style.surface, style.border, style.text);
+        let panel = container(column![
+            fields,
+            self.horizontal_line(),
+            rows,
+            self.horizontal_line(),
+            summary
+        ])
+        .width(PICKER_WIDTH)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(surface)),
+            text_color: Some(text_color),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+        let backdrop = container(opaque(panel))
+            .center_x(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: PICKER_TOP,
+                ..Padding::ZERO
+            })
+            .style({
+                // The dimming keeps to the window's rounded shape.
+                let radius = self.window_radius();
+                move |_| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.45,
+                        ..Color::BLACK
+                    })),
+                    border: Border {
+                        radius: radius.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }
+            });
+        opaque(backdrop)
+    }
+
+    // --- Picker -------------------------------------------------------------
+
+    /// The picker floats over the dimmed window. Clicking outside it closes
+    /// it, and nothing underneath reacts while it is open.
+    fn picker_overlay<'a>(&'a self, picker: &'a Picker) -> Element<'a, Message> {
+        let style = &self.style;
+
+        let input = text_input(picker.placeholder(), &picker.input)
+            .id(picker::INPUT_ID)
+            .on_input(Message::PickerInput)
+            .on_submit(Message::PickerSubmit)
+            .size(style.font_size + 1.0)
+            .font(style.font)
+            .padding(Padding::from([8.0, SIDE_PADDING]))
+            .width(Length::Fill);
+
+        let note = |content: String| {
+            container(self.label(content).color(style.muted))
+                .height(style.row_height)
+                .padding(Padding::from([0.0, SIDE_PADDING]))
+                .align_y(Alignment::Center)
+        };
+
+        let mut rows = Column::new();
+        if picker.matches.is_empty() {
+            rows = rows.push(note(picker.empty_text().to_string()));
+        }
+        let on_screen = picker
+            .matches
+            .iter()
+            .enumerate()
+            .skip(picker.first)
+            .take(picker::ROWS);
+        for (position, found) in on_screen {
+            rows = rows.push(self.picker_row(
+                position,
+                &picker.items[found.index],
+                found,
+                position == picker.selected,
+            ));
+        }
+        if !picker.items.is_empty() {
+            let mut summary = format!("{} of {}", picker.matches.len(), picker.items.len());
+            if picker.truncated {
+                summary.push_str(" (large folder: only the nearest levels were scanned)");
+            }
+            rows = rows.push(self.horizontal_line());
+            rows = rows.push(note(summary));
+        }
+
+        let (surface, border, text_color) = (style.surface, style.border, style.text);
+        let panel = container(column![input, rows])
+            .width(PICKER_WIDTH)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(surface)),
+                text_color: Some(text_color),
+                border: Border {
+                    color: border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        let backdrop = container(opaque(panel))
+            .center_x(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: PICKER_TOP,
+                ..Padding::ZERO
+            })
+            .style({
+                // The dimming keeps to the window's rounded shape.
+                let radius = self.window_radius();
+                move |_| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.45,
+                        ..Color::BLACK
+                    })),
+                    border: Border {
+                        radius: radius.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }
+            });
+
+        opaque(mouse_area(backdrop).on_press(Message::PickerClose))
+    }
+
+    fn picker_row<'a>(
+        &'a self,
+        position: usize,
+        item: &'a picker::Item,
+        found: &fuzzy::Match,
+        selected: bool,
+    ) -> Element<'a, Message> {
+        let round = self.style.radius;
+        let style = &self.style;
+
+        // Draw the letters the query matched on the search colour.
+        let mut spans: Vec<text::Span<'a, (), iced::Font>> = Vec::new();
+        let mut cursor = 0;
+        for range in fuzzy::highlight_ranges(&item.label, &found.positions) {
+            spans.push(span(&item.label[cursor..range.start]));
+            spans.push(span(&item.label[range.clone()]).background(style.search));
+            cursor = range.end;
+        }
+        spans.push(span(&item.label[cursor..]));
+
+        let label = rich_text(spans)
+            .size(style.font_size)
+            .font(style.font)
+            .color(style.text)
+            .wrapping(text::Wrapping::None);
+
+        let line = row![
+            container(label).width(Length::Fill).clip(true),
+            self.label(item.detail.as_str()).color(style.muted),
+        ]
+        .spacing(SIDE_PADDING)
+        .align_y(Alignment::Center);
+
+        let selection = style.selection;
+        let hovered = self.hover == Some(Hover::Pick(position));
+        let hover = faint(style.surface, style.selection);
+        let pill = container(line)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding::from([0.0, SIDE_PADDING - PILL_INSET]))
+            .align_y(Alignment::Center)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: match (selected, hovered) {
+                    (true, _) => Some(Background::Color(selection)),
+                    (false, true) => Some(Background::Color(hover)),
+                    (false, false) => None,
+                },
+                border: Border {
+                    radius: round.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            });
+        let cell = container(pill)
+            .width(Length::Fill)
+            .height(style.row_height)
+            .padding(Padding::from([1.0, PILL_INSET]));
+
+        mouse_area(cell)
+            .on_press(Message::PickerChoose(position))
+            .on_move(move |_| Message::Hovered(Hover::Pick(position)))
+            .on_exit(Message::Unhovered(Hover::Pick(position)))
+            .into()
+    }
+
+    // --- Building blocks ----------------------------------------------------
+
+    /// Width of the size column: room for "1023.9 KiB" at the current font
+    /// size, monospace included.
+    fn size_column(&self) -> f32 {
+        self.style.font_size * 6.5
+    }
+
+    /// Width of the date column: room for "2026-12-07 23:18".
+    fn date_column(&self) -> f32 {
+        self.style.font_size * 10.5
+    }
+
+    /// The width of one file list, worked out from the window and the
+    /// configured layout.
+    pub(crate) fn list_width(&self) -> f32 {
+        let layout = &self.config.layout;
+        let mut width = self.window_width;
+        for pane in &layout.panes {
+            match pane {
+                Pane::Sidebar => width -= layout.sidebar_width + 1.0,
+                Pane::Preview => width -= layout.preview_width + 1.0,
+                Pane::Files => {}
+            }
+        }
+        if self.tab().is_split() {
+            (width - 1.0) / 2.0
+        } else if layout.mode == Mode::Miller {
+            width - layout.parent_width - 1.0
+        } else {
+            width
+        }
+    }
+
+    /// Narrow lists drop the date column, then the size column, so that
+    /// names stay readable.
+    pub(crate) fn columns(&self) -> Columns {
+        let padding = self.list_padding();
+        let for_names = self.list_width() - padding.left - padding.right;
+        let with_size = for_names - self.size_column() - SIDE_PADDING;
+        let with_date = with_size - self.date_column() - SIDE_PADDING;
+        Columns {
+            size: with_size >= MIN_NAME_WIDTH,
+            date: with_date >= MIN_NAME_WIDTH,
+        }
+    }
+
+    fn list_padding(&self) -> Padding {
+        Padding {
+            top: 0.0,
+            bottom: 0.0,
+            left: SIDE_PADDING,
+            right: SIDE_PADDING + SCROLLBAR_GUTTER,
+        }
+    }
+
+    /// Text in the configured font and size.
+    fn label<'a>(&self, content: impl text::IntoFragment<'a>) -> Text<'a> {
+        text(content)
+            .size(self.style.font_size)
+            .font(self.style.font)
+            .wrapping(text::Wrapping::None)
+    }
+
+    fn horizontal_line(&self) -> Element<'_, Message> {
+        let color = self.style.border;
+        container(Space::new())
+            .width(Length::Fill)
+            .height(1)
+            .style(move |_| container::Style::default().background(color))
+            .into()
+    }
+
+    fn vertical_line(&self) -> Element<'_, Message> {
+        let color = self.style.border;
+        container(Space::new())
+            .width(1)
+            .height(Length::Fill)
+            .style(move |_| container::Style::default().background(color))
+            .into()
+    }
+
+    /// A full-width strip in the surface colour with vertically centred
+    /// content.
+    fn bar<'a>(&self, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        self.bar_rounded(content, border::Radius::default())
+    }
+
+    /// A bar at an edge of the window, which shares its rounded corners.
+    fn bar_rounded<'a>(
+        &self,
+        content: impl Into<Element<'a, Message>>,
+        radius: border::Radius,
+    ) -> Element<'a, Message> {
+        let color = self.style.surface;
+        container(content)
+            .width(Length::Fill)
+            .height(self.style.bar_height())
+            .padding(Padding::from([0.0, SIDE_PADDING]))
+            .align_y(Alignment::Center)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color)),
+                border: Border {
+                    radius,
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    /// The radius of the window's corners as seen from inside its hairline.
+    fn inner_radius(&self) -> f32 {
+        (self.window_radius() - 1.0).max(0.0)
+    }
+
+    fn icon_size(&self) -> f32 {
+        (self.style.font_size * 1.15).round()
+    }
+
+    /// One of the small drawings, in a colour of the theme.
+    fn icon<'a>(&self, icon: Icon, color: Color) -> Element<'a, Message> {
+        let size = self.icon_size();
+        svg(icon.handle())
+            .width(size)
+            .height(size)
+            .style(move |_, _| svg::Style { color: Some(color) })
+            .into()
+    }
+
+    /// An icon from the desktop's theme, in its own colours.
+    fn shown<'a>(&self, shown: crate::icons::Shown) -> Element<'a, Message> {
+        let size = self.icon_size();
+        match shown {
+            crate::icons::Shown::Drawing(handle) => svg(handle).width(size).height(size).into(),
+            crate::icons::Shown::Picture(handle) => {
+                iced::widget::image(handle).width(size).height(size).into()
+            }
+        }
+    }
+
+    /// The icon for a place or a drive: the desktop's where the config asks
+    /// for those and the theme has one, else DHD's own in `color`.
+    fn place_icon<'a>(&self, icon: Icon, color: Color) -> Element<'a, Message> {
+        let size = self.icon_size() as u32;
+        match self
+            .desktop_icons
+            .as_ref()
+            .and_then(|desktop| desktop.place(icon, size))
+        {
+            Some(shown) => self.shown(shown),
+            None => self.icon(icon, color),
+        }
+    }
+
+    /// The icon for an entry of a file list, chosen the same way.
+    fn entry_icon<'a>(&self, entry: &Entry) -> Element<'a, Message> {
+        let size = self.icon_size() as u32;
+        let themed = self.desktop_icons.as_ref().and_then(|desktop| {
+            if entry.is_dir {
+                desktop.folder(size)
+            } else {
+                desktop.file(&entry.name, size)
+            }
+        });
+        match (themed, entry.is_dir) {
+            (Some(shown), _) => self.shown(shown),
+            (None, true) => self.icon(Icon::Folder, self.style.accent),
+            (None, false) => self.icon(Icon::for_file(&entry.name), self.style.muted),
+        }
+    }
+
+    /// A square button holding an icon. `danger` reddens it under the
+    /// pointer, for closing.
+    fn icon_button<'a>(&self, icon: Icon, danger: bool, on_press: Message) -> Element<'a, Message> {
+        let round = self.style.radius;
+        let style = &self.style;
+        let hover = if danger {
+            Color {
+                a: 0.85,
+                ..style.danger
+            }
+        } else {
+            style.border
+        };
+        let size = style.row_height;
+        button(container(self.icon(icon, style.text)).center(Length::Fill))
+            .width(size)
+            .height(size)
+            .padding(0)
+            .on_press(on_press)
+            .style(move |_, status| button::Style {
+                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                    .then_some(Background::Color(hover)),
+                border: Border {
+                    radius: round.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            })
+            .into()
+    }
+
+    // --- Bars ---------------------------------------------------------------
+
+    /// The header: back, forward and up, the path as steps to click, and the
+    /// window's buttons. With no title bar it is also what the window is
+    /// dragged by.
+    fn header_bar(&self) -> Element<'_, Message> {
+        let style = &self.style;
+        let nav = row![
+            self.icon_button(Icon::Back, false, Message::Run(Action::Back)),
+            self.icon_button(Icon::Forward, false, Message::Run(Action::Forward)),
+            self.icon_button(Icon::Up, false, Message::Run(Action::ParentDir)),
+        ]
+        .spacing(2);
+        let mut line = row![
+            nav,
+            container(self.breadcrumbs()).width(Length::Fill).clip(true)
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let (sizing, close) = self.window_buttons();
+        let mut buttons = Row::new().spacing(2);
+        if sizing {
+            buttons = buttons
+                .push(self.icon_button(Icon::Minimize, false, Message::Window(Frame::Minimize)))
+                .push(self.icon_button(
+                    Icon::Maximize,
+                    false,
+                    Message::Window(Frame::ToggleMaximize),
+                ));
+        }
+        if close {
+            buttons =
+                buttons.push(self.icon_button(Icon::Close, true, Message::Window(Frame::Close)));
+        }
+        line = line.push(buttons);
+
+        let (color, radius) = (style.surface, self.inner_radius());
+        let bar = container(line)
+            .width(Length::Fill)
+            .height(style.header_height())
+            .padding(Padding::from([0.0, 8.0]))
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color)),
+                border: Border {
+                    radius: border::Radius {
+                        top_left: radius,
+                        top_right: radius,
+                        ..border::Radius::default()
+                    },
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            });
+        if self.own_frame() {
+            mouse_area(bar)
+                .on_press(Message::Window(Frame::Drag))
+                .on_double_click(Message::Window(Frame::ToggleMaximize))
+                .into()
+        } else {
+            bar.into()
+        }
+    }
+
+    /// The current folder as a row of steps, each a click away. The home
+    /// folder stands for everything above it, and the nearest steps are the
+    /// ones kept when the window is too narrow for all of them.
+    fn breadcrumbs(&self) -> Element<'_, Message> {
+        let round = self.style.radius;
+        let style = &self.style;
+        let cwd = &self.browser().cwd;
+        let home = dirs::home_dir();
+
+        let mut steps: Vec<(String, std::path::PathBuf)> = Vec::new();
+        let mut path = std::path::PathBuf::new();
+        for component in cwd.components() {
+            path.push(component);
+            if home.as_deref() == Some(path.as_path()) {
+                steps.clear();
+                steps.push(("Home".to_string(), path.clone()));
+            } else {
+                let name = match component {
+                    std::path::Component::RootDir => "/".to_string(),
+                    other => other.as_os_str().to_string_lossy().into_owned(),
+                };
+                steps.push((name, path.clone()));
+            }
+        }
+
+        // Roughly what fits beside the buttons, in characters.
+        let room = ((self.window_width - 280.0) / (style.font_size * 0.62)).max(12.0) as usize;
+        let length = |steps: &[(String, std::path::PathBuf)]| -> usize {
+            steps.iter().map(|(name, _)| name.chars().count() + 3).sum()
+        };
+        let mut shortened = false;
+        while steps.len() > 1 && length(&steps) > room {
+            steps.remove(0);
+            shortened = true;
+        }
+
+        let mut line = Row::new().align_y(Alignment::Center);
+        if shortened {
+            line = line.push(self.label("…").color(style.muted));
+        }
+        let last = steps.len().saturating_sub(1);
+        let mut after_root = false;
+        for (index, (name, path)) in steps.into_iter().enumerate() {
+            // The root is itself a slash, so none follows it.
+            if (index > 0 || shortened) && !after_root {
+                line = line.push(self.label("/").color(style.muted));
+            }
+            after_root = name == "/";
+            let (ink, hover) = (
+                if index == last {
+                    style.text
+                } else {
+                    style.muted
+                },
+                style.border,
+            );
+            line = line.push(
+                button(self.label(name))
+                    .padding(Padding::from([3.0, 7.0]))
+                    .on_press(Message::GoTo(path))
+                    .style(move |_, status| button::Style {
+                        background: matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        )
+                        .then_some(Background::Color(hover)),
+                        text_color: ink,
+                        border: Border {
+                            radius: round.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }),
+            );
+        }
+        line.into()
+    }
+
+    /// Shown while choosing for another program: what is being asked for,
+    /// the file type on show, and the two ways out.
+    fn pick_bar<'a>(&'a self, pick: &'a Pick) -> Element<'a, Message> {
+        let style = &self.style;
+        let mut line = row![self.label(pick.title()).color(style.accent)]
+            .spacing(12)
+            .align_y(Alignment::Center);
+        if pick.kind == pick::Kind::Save && !pick.name.is_empty() {
+            line = line.push(self.label(pick.name.as_str()));
+        }
+        if let Some(filter) = pick.active_filter() {
+            let title = if pick.filters.len() > 1 {
+                format!(
+                    "{} ({} of {})",
+                    filter.name,
+                    pick.filter + 1,
+                    pick.filters.len()
+                )
+            } else {
+                filter.name.clone()
+            };
+            line = line.push(self.bar_button(title, false, Message::Run(Action::NextFilter)));
+        }
+        line = line
+            .push(Space::new().width(Length::Fill))
+            .push(self.label(self.pick_hint()).color(style.muted))
+            .push(self.bar_button("Cancel", false, Message::Run(Action::Quit)))
+            .push(self.bar_button(pick.accept(), true, Message::Run(Action::Choose)));
+        self.bar(line)
+    }
+
+    fn bar_button<'a>(
+        &self,
+        title: impl text::IntoFragment<'a>,
+        primary: bool,
+        on_press: Message,
+    ) -> Element<'a, Message> {
+        let style = &self.style;
+        let (plain, accent, edge) = (style.text, style.accent, style.border);
+        button(self.label(title))
+            .padding(Padding::from([1.0, 12.0]))
+            .on_press(on_press)
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: hovered.then_some(Background::Color(edge)),
+                    text_color: if primary { accent } else { plain },
+                    border: Border {
+                        color: if primary { accent } else { edge },
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..button::Style::default()
+                }
+            })
+            .into()
+    }
+
+    /// One label per tab, named after the folder its focused pane shows.
+    /// Click to switch, middle-click to close.
+    fn tab_bar(&self) -> Element<'_, Message> {
+        let round = self.style.radius;
+        let style = &self.style;
+        let mut tabs = Row::new()
+            .height(Length::Fill)
+            .spacing(2)
+            .padding(Padding::from([4.0, PILL_INSET]));
+
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let active = index == self.active;
+            let mut title = tab.browser().title();
+            if tab.is_split() {
+                title.push_str(" ⫽");
+            }
+            let background = style.background;
+            let label =
+                container(
+                    self.label(title)
+                        .color(if active { style.text } else { style.muted }),
+                )
+                .height(Length::Fill)
+                .max_width(TAB_MAX_WIDTH)
+                .padding(Padding::from([0.0, SIDE_PADDING]))
+                .align_y(Alignment::Center)
+                .clip(true)
+                .style(move |_| container::Style {
+                    background: active.then_some(Background::Color(background)),
+                    border: Border {
+                        radius: round.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                });
+            let cell = container(label).height(Length::Fill);
+
+            tabs = tabs.push(
+                mouse_area(cell)
+                    .on_press(Message::TabPressed(index))
+                    .on_middle_press(Message::TabClosed(index)),
+            );
+        }
+
+        let color = style.surface;
+        container(tabs)
+            .width(Length::Fill)
+            .height(style.bar_height())
+            .clip(true)
+            .style(move |_| container::Style::default().background(color))
+            .into()
+    }
+
+    fn status_bar(&self) -> Element<'_, Message> {
+        let style = &self.style;
+
+        let left: Element<'_, Message> = match &self.prompt {
+            Some(Prompt::Rename { input, .. }) => self.text_prompt("Rename to:", input),
+            Some(Prompt::NewDir { input }) => self.text_prompt("New folder:", input),
+            Some(Prompt::NewFile { input }) => self.text_prompt("New file:", input),
+            Some(Prompt::Plugin { title, input, .. }) => self.text_prompt(title, input),
+            Some(Prompt::Compress { input, .. }) => self.text_prompt("Compress to:", input),
+            Some(Prompt::Connect { input }) => self.text_prompt("Connect to:", input),
+            Some(Prompt::GoTo { input }) => self.text_prompt("Go to:", input),
+            Some(Prompt::ExtractTo { input, .. }) => self.text_prompt("Extract to:", input),
+            Some(Prompt::SaveAs { input }) => self.text_prompt("Save as:", input),
+            Some(Prompt::ConfirmOverwrite { path }) => self
+                .label(format!(
+                    "{} is already here. Replace it? (y/n)",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ))
+                .color(style.danger)
+                .into(),
+            Some(Prompt::Search { input, .. }) => self.text_prompt("Search:", input),
+            Some(Prompt::BulkRename(bulk)) => self
+                .label(format!(
+                    "Renaming {}",
+                    format::count(bulk.paths.len(), "item")
+                ))
+                .color(self.style.accent)
+                .into(),
+            Some(Prompt::ConfirmDelete { paths }) => self
+                .label(format!(
+                    "Permanently delete {}? This cannot be undone. (y/n)",
+                    format::count(paths.len(), "item")
+                ))
+                .color(style.danger)
+                .into(),
+            None => match self.job_status() {
+                // An error stays up even while something is running.
+                Some(progress) if !self.status.is_error => {
+                    self.label(progress).color(style.accent).into()
+                }
+                _ => self
+                    .label(self.status.text.as_str())
+                    .color(if self.status.is_error {
+                        style.danger
+                    } else {
+                        style.muted
+                    })
+                    .into(),
+            },
+        };
+
+        let browser = self.browser();
+        // What plugins have to say comes first, in the order of its names.
+        let mut facts: Vec<String> = self.segments.values().cloned().collect();
+        facts.push(format::count(browser.entries.len(), "item"));
+        if !browser.marked.is_empty() {
+            // With the size of the marked files; folders count for nothing,
+            // their contents not having been added up.
+            let bytes: u64 = browser
+                .entries
+                .iter()
+                .filter(|entry| !entry.is_dir && browser.marked.contains(&entry.path))
+                .map(|entry| entry.size)
+                .sum();
+            facts.push(if bytes > 0 {
+                format!("{} marked ({})", browser.marked.len(), format::size(bytes))
+            } else {
+                format!("{} marked", browser.marked.len())
+            });
+        }
+        if let Some(yank) = &self.yanked {
+            facts.push(format!(
+                "{} {}",
+                yank.paths.len(),
+                if yank.cut { "cut" } else { "yanked" }
+            ));
+        }
+        if self.show_hidden {
+            facts.push("hidden shown".to_string());
+        }
+        if let Some(free) = self.free_space.get(&browser.cwd) {
+            facts.push(format!("{} free", format::size(*free)));
+        }
+        if let Some(query) = self.active_query() {
+            facts.push(format!("/{query}"));
+        }
+        let mut right = Row::new().spacing(SIDE_PADDING).align_y(Alignment::Center);
+        if !self.pending.is_empty() {
+            right = right.push(self.label(self.pending_keys()).color(style.accent));
+        }
+        right = right.push(self.label(facts.join(" · ")).color(style.muted));
+
+        // The last bar: its lower corners are the window's.
+        let radius = self.inner_radius();
+        self.bar_rounded(
+            row![container(left).width(Length::Fill).clip(true), right]
+                .spacing(SIDE_PADDING)
+                .align_y(Alignment::Center),
+            border::Radius {
+                bottom_left: radius,
+                bottom_right: radius,
+                ..border::Radius::default()
+            },
+        )
+    }
+
+    fn text_prompt<'a>(&'a self, title: &'a str, value: &'a str) -> Element<'a, Message> {
+        // What is wrong with the text, or what Tab found, shows beside it.
+        let note = self
+            .label(self.status.text.as_str())
+            .color(if self.status.is_error {
+                self.style.danger
+            } else {
+                self.style.muted
+            });
+        row![
+            self.label(title).color(self.style.accent),
+            text_input("", value)
+                .id(PROMPT_ID)
+                .on_input(Message::PromptInput)
+                .on_submit(Message::PromptSubmit)
+                .size(self.style.font_size)
+                .font(self.style.font)
+                .padding(Padding::from([2.0, 6.0]))
+                .width(Length::Fill),
+            note,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    // --- Sidebar ------------------------------------------------------------
+
+    /// One clickable line of the sidebar: an icon and a name on a rounded
+    /// highlight.
+    fn sidebar_entry<'a>(
+        &'a self,
+        icon: Icon,
+        name: &'a str,
+        active: bool,
+        dimmed: bool,
+        on_press: Message,
+    ) -> iced::widget::Button<'a, Message> {
+        let round = self.style.radius;
+        let style = &self.style;
+        let (selection, hover) = (style.selection, style.border);
+        let text_color = if dimmed { style.muted } else { style.text };
+        let icon_color = if active { style.accent } else { style.muted };
+        button(
+            row![
+                self.place_icon(icon, icon_color),
+                container(self.label(name)).clip(true)
+            ]
+            .spacing(ICON_GAP)
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(style.row_height)
+        .padding(Padding::from([0.0, SIDE_PADDING - PILL_INSET]))
+        .on_press(on_press)
+        .style(move |_, status| button::Style {
+            background: match (active, status) {
+                (true, _) => Some(Background::Color(selection)),
+                (false, button::Status::Hovered | button::Status::Pressed) => {
+                    Some(Background::Color(hover))
+                }
+                _ => None,
+            },
+            text_color,
+            border: Border {
+                radius: round.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        })
+    }
+
+    /// The small title over a group of sidebar entries.
+    fn sidebar_heading<'a>(&'a self, title: &'a str) -> Element<'a, Message> {
+        let style = &self.style;
+        container(
+            self.label(title)
+                .size(style.font_size - 2.0)
+                .color(style.muted),
+        )
+        .height(style.row_height)
+        .padding(Padding {
+            left: SIDE_PADDING - PILL_INSET,
+            bottom: 4.0,
+            ..Padding::ZERO
+        })
+        .align_y(Alignment::End)
+        .into()
+    }
+
+    fn eject_button(&self, on_press: Message) -> Element<'_, Message> {
+        self.icon_button(Icon::Eject, false, on_press)
+    }
+
+    fn sidebar(&self) -> Element<'_, Message> {
+        let cwd = &self.browser().cwd;
+        let mut entries = Column::new()
+            .spacing(2)
+            .padding(Padding::from([PILL_INSET, PILL_INSET]));
+
+        for place in &self.places {
+            entries = entries.push(self.sidebar_entry(
+                Icon::for_place(&place.name),
+                &place.name,
+                place.path == *cwd,
+                false,
+                Message::GoTo(place.path.clone()),
+            ));
+        }
+
+        if !self.bookmarks.is_empty() {
+            entries = entries.push(self.sidebar_heading("Bookmarks"));
+        }
+        for mark in &self.bookmarks {
+            entries = entries.push(self.sidebar_entry(
+                Icon::Folder,
+                &mark.name,
+                mark.path == *cwd,
+                false,
+                Message::GoTo(mark.path.clone()),
+            ));
+        }
+
+        // Drives: the mounted ones in full colour with a button to eject,
+        // the rest dimmed until a click mounts them.
+        if !self.devices.is_empty() {
+            entries = entries.push(self.sidebar_heading("Drives"));
+        }
+        for volume in &self.devices {
+            let mounted = volume.mount_point.is_some();
+            let active = volume
+                .mount_point
+                .as_ref()
+                .is_some_and(|mount_point| cwd.starts_with(mount_point));
+            let entry = self.sidebar_entry(
+                Icon::Drive,
+                &volume.name,
+                active,
+                !mounted,
+                Message::VolumePressed(volume.device.clone()),
+            );
+            let mut line = row![entry].align_y(Alignment::Center);
+            if volume.ejectable() {
+                line = line.push(self.eject_button(Message::VolumeEject(volume.device.clone())));
+            }
+            entries = entries.push(line);
+        }
+
+        if !self.remotes.is_empty() {
+            entries = entries.push(self.sidebar_heading("Network"));
+        }
+        for remote in &self.remotes {
+            let entry = self.sidebar_entry(
+                Icon::Network,
+                &remote.name,
+                cwd.starts_with(&remote.path),
+                false,
+                Message::GoTo(remote.path.clone()),
+            );
+            let mut line = row![entry].align_y(Alignment::Center);
+            // Only mounts DHD can take down get the button.
+            if remote.via == dhd_core::remote::Via::Gvfs {
+                line = line.push(self.eject_button(Message::RemoteEject(remote.path.clone())));
+            }
+            entries = entries.push(line);
+        }
+
+        self.side_pane(entries.into(), self.config.layout.sidebar_width)
+    }
+
+    fn side_pane<'a>(&self, content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
+        let color = self.style.surface;
+        container(content)
+            .width(width)
+            .height(Length::Fill)
+            .clip(true)
+            .style(move |_| container::Style::default().background(color))
+            .into()
+    }
+
+    // --- File lists ---------------------------------------------------------
+
+    /// The files pane: one list, two side by side when the tab is split, or
+    /// one with its parent folder beside it in the Miller layout.
+    fn files_area(&self) -> Element<'_, Message> {
+        let tab = self.tab();
+
+        if tab.is_split() {
+            let mut lists = Row::new().width(Length::Fill).height(Length::Fill);
+            for (index, browser) in tab.panes.iter().enumerate() {
+                if index > 0 {
+                    lists = lists.push(self.vertical_line());
+                }
+                lists = lists.push(self.file_list(browser, index == tab.focus, true));
+            }
+            return lists.into();
+        }
+
+        let list = self.file_list(tab.browser(), true, false);
+        if self.config.layout.mode == Mode::Miller {
+            row![
+                self.parent_column(tab.browser()),
+                self.vertical_line(),
+                list
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        } else {
+            list
+        }
+    }
+
+    /// One file list with its column header. `focused` lists have the
+    /// keyboard; `titled` lists show their own path, for split tabs.
+    fn file_list<'a>(
+        &'a self,
+        browser: &'a Browser,
+        focused: bool,
+        titled: bool,
+    ) -> Element<'a, Message> {
+        let style = &self.style;
+
+        let columns = self.columns();
+        // The titles are a size smaller, and "Name" stands over the names,
+        // past their icons.
+        // The column sorted by carries an arrow, and a click on a title
+        // sorts by it.
+        let (sorted_by, reversed) = self.sort_for(&browser.cwd);
+        let title = |name: &'static str, sort: dhd_config::Sort| {
+            let sorted = sorted_by == sort;
+            let text = match (sorted, reversed) {
+                (false, _) => name.to_string(),
+                (true, false) => format!("{name} ↑"),
+                (true, true) => format!("{name} ↓"),
+            };
+            self.label(text)
+                .size(style.font_size - 1.0)
+                .color(if sorted { style.text } else { style.muted })
+        };
+        let click = |content: Element<'a, Message>, sort| {
+            mouse_area(content)
+                .interaction(mouse::Interaction::Pointer)
+                .on_press(Message::SortBy(sort))
+        };
+        let mut titles = row![click(
+            container(title("Name", dhd_config::Sort::Name))
+                .padding(Padding {
+                    left: self.icon_size() + ICON_GAP,
+                    ..Padding::ZERO
+                })
+                .width(Length::Fill)
+                .into(),
+            dhd_config::Sort::Name
+        )]
+        .spacing(SIDE_PADDING)
+        .align_y(Alignment::Center);
+        if columns.size {
+            titles = titles.push(click(
+                title("Size", dhd_config::Sort::Size)
+                    .width(self.size_column())
+                    .align_x(Alignment::End)
+                    .into(),
+                dhd_config::Sort::Size,
+            ));
+        }
+        if columns.date {
+            titles = titles.push(click(
+                title("Modified", dhd_config::Sort::Modified)
+                    .width(self.date_column())
+                    .into(),
+                dhd_config::Sort::Modified,
+            ));
+        }
+        let header = container(titles)
+            .height(style.row_height)
+            .padding(self.list_padding())
+            .align_y(Alignment::Center);
+
+        let body: Element<'_, Message> = if browser.entries.is_empty() {
+            container(self.label("Empty folder").color(style.muted))
+                .center(Length::Fill)
+                .into()
+        } else {
+            let id = browser.id;
+            scrollable(self.visible_rows(browser, focused))
+                .id(browser.scroll_id())
+                .on_scroll(move |viewport| Message::Scrolled {
+                    browser: id,
+                    y: viewport.absolute_offset().y,
+                    height: viewport.bounds().height,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+
+        let mut list = Column::new().width(Length::Fill).height(Length::Fill);
+        if titled {
+            let home = dirs::home_dir();
+            let color = style.surface;
+            list = list.push(
+                container(
+                    self.label(format::tilde(&browser.cwd, home.as_deref()))
+                        .color(if focused { style.accent } else { style.muted }),
+                )
+                .width(Length::Fill)
+                .height(style.row_height)
+                .padding(self.list_padding())
+                .align_y(Alignment::Center)
+                .clip(true)
+                .style(move |_| container::Style::default().background(color)),
+            );
+        }
+        list.push(header).push(body).into()
+    }
+
+    /// Only the rows near the visible part of the list are built; spacers
+    /// stand in for the rest so the scrollbar still reflects the whole
+    /// directory.
+    fn visible_rows<'a>(&'a self, browser: &'a Browser, focused: bool) -> Column<'a, Message> {
+        let row_height = self.style.row_height;
+        let total = browser.entries.len();
+
+        let first = ((browser.scroll_y / row_height) as usize).saturating_sub(OVERSCAN);
+        let first = first.min(total);
+        let visible = (self.viewport_height(browser) / row_height).ceil() as usize + 2 * OVERSCAN;
+        let last = (first + visible).min(total);
+
+        let mut rows = Column::new().width(Length::Fill);
+        rows = rows.push(Space::new().height(first as f32 * row_height));
+        for (index, entry) in browser.entries[first..last].iter().enumerate() {
+            rows = rows.push(self.file_row(browser, focused, first + index, entry));
+        }
+        rows.push(Space::new().height((total - last) as f32 * row_height))
+    }
+
+    /// The Miller column: the names in the parent folder, with the current
+    /// folder picked out. It does not scroll; it shows the stretch of the
+    /// parent around the current folder. Click a folder to go there.
+    fn parent_column<'a>(&'a self, browser: &'a Browser) -> Element<'a, Message> {
+        let style = &self.style;
+        let width = self.config.layout.parent_width;
+
+        let Some(peek) = browser
+            .parent
+            .as_ref()
+            .filter(|peek| browser.cwd.parent() == Some(peek.path.as_path()))
+        else {
+            return self.side_pane(Space::new().into(), width);
+        };
+
+        let current = browser.cwd.file_name().and_then(|name| name.to_str());
+        let here = peek
+            .names
+            .iter()
+            .position(|name| Some(name.name.as_str()) == current);
+
+        // The header row of the list beside it is left empty here too, so
+        // the two line up.
+        let fits = ((self.viewport_height(browser) / style.row_height) as usize).max(1);
+        let first = here
+            .unwrap_or(0)
+            .saturating_sub(fits / 2)
+            .min(peek.names.len().saturating_sub(fits));
+
+        let mut rows = Column::new().push(Space::new().height(style.row_height));
+        for (index, name) in peek.names.iter().enumerate().skip(first).take(fits) {
+            let is_here = Some(index) == here;
+            let (selection, hover) = (style.selection, style.border);
+            let text_color = match (is_here, name.is_dir) {
+                (true, _) => style.accent,
+                (false, true) => style.text,
+                (false, false) => style.muted,
+            };
+            let suffix = if name.is_dir { "/" } else { "" };
+            let cell = container(
+                self.label(format!("{}{suffix}", name.name))
+                    .color(text_color),
+            )
+            .height(Length::Fill)
+            .align_y(Alignment::Center)
+            .clip(true);
+
+            let mut item = button(cell)
+                .width(Length::Fill)
+                .height(style.row_height)
+                .padding(Padding::from([0.0, SIDE_PADDING]))
+                .style(move |_, status| button::Style {
+                    background: match (is_here, status) {
+                        (true, _) => Some(Background::Color(selection)),
+                        (false, button::Status::Hovered | button::Status::Pressed) => {
+                            Some(Background::Color(hover))
+                        }
+                        _ => None,
+                    },
+                    text_color,
+                    border: Border::default(),
+                    ..button::Style::default()
+                });
+            if name.is_dir && !is_here {
+                item = item.on_press(Message::GoTo(peek.path.join(&name.name)));
+            }
+            rows = rows.push(item);
+        }
+
+        self.side_pane(rows.into(), width)
+    }
+
+    fn file_row<'a>(
+        &'a self,
+        browser: &'a Browser,
+        focused: bool,
+        index: usize,
+        entry: &'a Entry,
+    ) -> Element<'a, Message> {
+        let round = self.style.radius;
+        let style = &self.style;
+        let under_cursor = index == browser.cursor;
+        let marked = browser.marked.contains(&entry.path);
+
+        let mut suffix = String::new();
+        if let Some(target) = &entry.link_target {
+            suffix.push_str(&format!(" → {}", target.display()));
+        }
+
+        // The icon says what the entry is; a tick stands in once it is
+        // marked.
+        let name_color = if marked { style.marked } else { style.text };
+        let icon = if marked {
+            self.icon(Icon::Check, style.marked)
+        } else {
+            self.entry_icon(entry)
+        };
+
+        let found = self
+            .active_query()
+            .and_then(|query| search::find(&entry.name, query));
+        let name: Element<'a, Message> = match found {
+            // Draw the matching part of the name on the search colour.
+            Some(range) => {
+                let spans: Vec<text::Span<'a, (), iced::Font>> = vec![
+                    span(&entry.name[..range.start]),
+                    span(&entry.name[range.clone()]).background(style.search),
+                    span(format!("{}{suffix}", &entry.name[range.end..])),
+                ];
+                rich_text(spans)
+                    .size(style.font_size)
+                    .font(style.font)
+                    .color(name_color)
+                    .wrapping(text::Wrapping::None)
+                    .into()
+            }
+            None => self
+                .label(format!("{}{suffix}", entry.name))
+                .color(name_color)
+                .into(),
+        };
+        let size = if entry.is_dir {
+            "—".to_string()
+        } else {
+            format::size(entry.size)
+        };
+
+        let columns = self.columns();
+        let mut line = row![
+            row![icon, container(name).width(Length::Fill).clip(true)]
+                .spacing(ICON_GAP)
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+        ]
+        .spacing(SIDE_PADDING)
+        .align_y(Alignment::Center);
+        if columns.size {
+            line = line.push(
+                self.label(size)
+                    .color(style.muted)
+                    .width(self.size_column())
+                    .align_x(Alignment::End),
+            );
+        }
+        if columns.date {
+            line = line.push(
+                self.label(format::date(entry.modified))
+                    .color(style.muted)
+                    .width(self.date_column()),
+            );
+        }
+
+        // The row the mouse is over is tinted, fainter than either cursor.
+        let hovered = self.hover == Some(Hover::Row(browser.id, index));
+        let hover = faint(style.background, style.selection);
+        // The cursor of a pane without the keyboard is drawn fainter.
+        let selection = if focused {
+            style.selection
+        } else {
+            style.border
+        };
+        // The highlight is a rounded shape that stops short of the pane's
+        // edges; the padding inside and outside it adds up to the list's.
+        let pill = container(line)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding::from([0.0, SIDE_PADDING - PILL_INSET]))
+            .align_y(Alignment::Center)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: match (under_cursor, hovered) {
+                    (true, _) => Some(Background::Color(selection)),
+                    (false, true) => Some(Background::Color(hover)),
+                    (false, false) => None,
+                },
+                border: Border {
+                    radius: round.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            });
+        let cell = container(pill)
+            .width(Length::Fill)
+            .height(style.row_height)
+            .padding(Padding {
+                top: 1.0,
+                bottom: 1.0,
+                left: PILL_INSET,
+                right: PILL_INSET + SCROLLBAR_GUTTER,
+            });
+
+        let browser = browser.id;
+        // Told on every move, not only on entering: the rows shift under a
+        // still mouse when the list scrolls.
+        mouse_area(cell)
+            .on_press(Message::RowPressed { browser, index })
+            .on_double_click(Message::RowOpened { browser, index })
+            .on_move(move |_| Message::Hovered(Hover::Row(browser, index)))
+            .on_exit(Message::Unhovered(Hover::Row(browser, index)))
+            .into()
+    }
+
+    // --- Preview ------------------------------------------------------------
+
+    /// The entry under the cursor: its details, then what is inside it.
+    fn preview(&self) -> Element<'_, Message> {
+        let style = &self.style;
+        let width = self.config.layout.preview_width;
+
+        let Some(entry) = self.browser().current() else {
+            return self.side_pane(Space::new().into(), width);
+        };
+        let content = self.previews.content_for(entry);
+
+        let kind = match (entry.is_symlink, entry.is_dir) {
+            (true, true) => "Link to folder",
+            (true, false) => "Link",
+            (false, true) => "Folder",
+            (false, false) => "File",
+        };
+        let mut facts: Vec<(&str, String)> = vec![("Kind", kind.to_string())];
+        match content {
+            Some(Content::Directory { total, .. }) => {
+                facts.push(("Contains", format::count(*total, "item")));
+            }
+            _ if !entry.is_dir => facts.push(("Size", format::size(entry.size))),
+            _ => {}
+        }
+        if let Some(Content::Picture {
+            original: Some((width, height)),
+            ..
+        }) = content
+        {
+            facts.push(("Picture", format!("{width} × {height}")));
+        }
+        facts.push(("Modified", format::date(entry.modified)));
+        facts.push((
+            "Mode",
+            format::permissions(entry.mode, entry.is_dir, entry.is_symlink),
+        ));
+        if let Some(target) = &entry.link_target {
+            facts.push(("Target", target.display().to_string()));
+        }
+
+        let mut details = Column::new().spacing(4).padding(SIDE_PADDING);
+        details = details.push(
+            text(entry.name.as_str())
+                .size(style.font_size + 2.0)
+                .font(style.font)
+                .color(if entry.is_dir {
+                    style.accent
+                } else {
+                    style.text
+                })
+                .wrapping(text::Wrapping::WordOrGlyph),
+        );
+        details = details.push(Space::new().height(4));
+        for (title, value) in facts {
+            details = details.push(
+                row![
+                    self.label(title)
+                        .color(style.muted)
+                        .width(style.font_size * 5.0),
+                    text(value)
+                        .size(style.font_size)
+                        .font(style.font)
+                        .width(Length::Fill)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(SIDE_PADDING),
+            );
+        }
+
+        let body: Element<'_, Message> = match content {
+            // Still being worked out.
+            None => Space::new().into(),
+            Some(Content::Nothing(reason)) => container(
+                text(reason.as_str())
+                    .size(style.font_size)
+                    .font(style.font)
+                    .color(style.muted)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .padding(SIDE_PADDING)
+            .into(),
+            Some(Content::Code { lines, truncated }) => {
+                let mut spans: Vec<text::Span<'_, (), iced::Font>> = Vec::new();
+                for line in lines {
+                    for part in line {
+                        let [r, g, b] = part.color;
+                        spans.push(span(part.text.as_str()).color(Color::from_rgb8(r, g, b)));
+                    }
+                    spans.push(span("\n"));
+                }
+                if *truncated {
+                    spans.push(span("…").color(style.muted));
+                }
+                scrollable(
+                    container(
+                        rich_text(spans)
+                            .size(style.font_size - 1.0)
+                            .font(iced::Font::MONOSPACE)
+                            .color(style.text)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding(SIDE_PADDING),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            }
+            Some(Content::Text(lines)) => scrollable(
+                container(
+                    text(lines.as_str())
+                        .size(style.font_size - 1.0)
+                        .font(iced::Font::MONOSPACE)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding(SIDE_PADDING),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+            // As wide as the pane, or as tall, whichever it reaches first,
+            // and kept at the top.
+            Some(Content::Picture { handle, .. }) => {
+                container(iced::widget::image(handle.clone()).width(Length::Fill))
+                    .padding(SIDE_PADDING)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+            Some(Content::Directory { names, total }) => {
+                let mut rows = Column::new();
+                if names.is_empty() {
+                    rows = rows.push(self.label("Empty folder").color(style.muted));
+                }
+                for name in names {
+                    let suffix = if name.is_dir { "/" } else { "" };
+                    rows = rows.push(
+                        container(self.label(format!("{}{suffix}", name.name)).color(
+                            if name.is_dir {
+                                style.accent
+                            } else {
+                                style.text
+                            },
+                        ))
+                        .height(style.row_height)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                if *total > names.len() {
+                    rows = rows.push(
+                        self.label(format!("… and {} more", total - names.len()))
+                            .color(style.muted),
+                    );
+                }
+                scrollable(container(rows).padding(Padding::from([4.0, SIDE_PADDING])))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+        };
+
+        self.side_pane(
+            column![
+                details,
+                self.horizontal_line(),
+                container(body).clip(true).height(Length::Fill)
+            ]
+            .into(),
+            width,
+        )
+    }
+}
+
+/// A tint for the row under the mouse: part of the way from what is behind
+/// it to the colour of the cursor's row.
+fn faint(behind: Color, selection: Color) -> Color {
+    let mix = |from: f32, to: f32| from + (to - from) * 0.45;
+    Color {
+        r: mix(behind.r, selection.r),
+        g: mix(behind.g, selection.g),
+        b: mix(behind.b, selection.b),
+        a: 1.0,
+    }
+}

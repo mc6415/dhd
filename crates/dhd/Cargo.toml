@@ -1,0 +1,21 @@
+[package]
+name = "dhd"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+chrono = "0.4"
+dhd-config.workspace = true
+dhd-core.workspace = true
+dhd-plugin.workspace = true
+dirs.workspace = true
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "wayland", "tokio", "image-without-codecs", "svg"] }
+open = "5"
+tokio = { version = "1", features = ["rt"] }
+
+[dev-dependencies]
+iced_runtime = "0.14"
+iced_test = "0.14"
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread"] }

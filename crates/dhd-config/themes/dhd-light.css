@@ -1,0 +1,14 @@
+/* DHD Light: the built-in look for daytime. */
+:root {
+  --background: #fbfcfd;
+  --surface: #f0f2f5;
+  --text: #1f2328;
+  --muted: #6b7480;
+  --accent: #0b7fab;
+  --selection: #d3e7f3;
+  --marked: #9a6700;
+  --search: #f5e3a3;
+  --border: #d8dde3;
+  --danger: #c62f3a;
+  --syntax: "auto";
+}

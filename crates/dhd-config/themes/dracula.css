@@ -1,0 +1,14 @@
+/* Dracula (draculatheme.com, MIT). */
+:root {
+  --background: #282a36;
+  --surface: #21222c;
+  --text: #f8f8f2;
+  --muted: #6272a4;
+  --accent: #bd93f9;
+  --selection: #44475a;
+  --marked: #f1fa8c;
+  --search: #5d6038;
+  --border: #44475a;
+  --danger: #ff5555;
+  --syntax: "Dracula";
+}

@@ -1,0 +1,14 @@
+/* Gruvbox Dark (github.com/morhetz/gruvbox, MIT). */
+:root {
+  --background: #282828;
+  --surface: #1d2021;
+  --text: #ebdbb2;
+  --muted: #928374;
+  --accent: #83a598;
+  --selection: #3c3836;
+  --marked: #fabd2f;
+  --search: #665c2a;
+  --border: #3c3836;
+  --danger: #fb4934;
+  --syntax: "gruvbox-dark";
+}

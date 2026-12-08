@@ -1,0 +1,14 @@
+/* Rose Pine (rosepinetheme.com, MIT). */
+:root {
+  --background: #191724;
+  --surface: #1f1d2e;
+  --text: #e0def4;
+  --muted: #6e6a86;
+  --accent: #c4a7e7;
+  --selection: #403d52;
+  --marked: #f6c177;
+  --search: #5a4a36;
+  --border: #26233a;
+  --danger: #eb6f92;
+  --syntax: "auto";
+}

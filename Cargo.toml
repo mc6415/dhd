@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/dhd-core", "crates/dhd-config", "crates/dhd-plugin",
+    "crates/dhd-portal", "crates/dhd"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+dhd-core = { path = "crates/dhd-core" }
+dhd-config = { path = "crates/dhd-config" }
+dhd-plugin = { path = "crates/dhd-plugin" }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+dirs = "7"
+thiserror = "2"
+tempfile = "3"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,14 @@
+/* Gruvbox Light (github.com/morhetz/gruvbox, MIT). */
+:root {
+  --background: #fbf1c7;
+  --surface: #f2e5bc;
+  --text: #3c3836;
+  --muted: #928374;
+  --accent: #076678;
+  --selection: #ebdbb2;
+  --marked: #b57614;
+  --search: #f0d68a;
+  --border: #d5c4a1;
+  --danger: #9d0006;
+  --syntax: "gruvbox-light";
+}

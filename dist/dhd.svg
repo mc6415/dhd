@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- A dial: a ring of seven keys round a lit centre, on a dark tile. -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="#14181d"/>
+  <rect x="8.500" y="8.500" width="111" height="111" rx="25.500" fill="none" stroke="#2a323c"/>
+  <circle cx="64" cy="64" r="38" fill="none" stroke="#24384a" stroke-width="16"/>
+  <g fill="none" stroke="#4fb3d9" stroke-width="16" stroke-dasharray="26.100 8" stroke-dashoffset="13">
+    <circle cx="64" cy="64" r="38"/>
+  </g>
+  <circle cx="64" cy="64" r="17" fill="#e0af68"/>
+  <circle cx="64" cy="64" r="17" fill="none" stroke="#14181d" stroke-opacity="0.250" stroke-width="3"/>
+</svg>
