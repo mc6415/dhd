@@ -13,7 +13,8 @@
 # file as a copy of the system's one with the file chooser given to DHD;
 # "disable" removes it again. A file you wrote yourself is never touched.
 #
-# Run dist/install.sh first. Programs ask the portal in their own time:
+# Run dist/install.sh first, or install the package (dist/PKGBUILD).
+# Programs ask the portal in their own time:
 # Firefox and Chromium do; GTK programs do with GTK_USE_PORTAL=1 (GTK 3) or
 # GDK_DEBUG=portals (GTK 4); KDE's own programs keep KDE's dialog.
 set -eu
@@ -48,7 +49,9 @@ action=${1:-status}
 
 case $action in
 enable)
-    if [ ! -e "$data/xdg-desktop-portal/portals/dhd.portal" ]; then
+    # Installed for this user by install.sh, or for everyone by the package.
+    if [ ! -e "$data/xdg-desktop-portal/portals/dhd.portal" ] &&
+        [ ! -e "$system/portals/dhd.portal" ]; then
         echo "portal.sh: DHD is not installed yet; run dist/install.sh first" >&2
         exit 1
     fi

@@ -10,9 +10,10 @@
 //! }
 //! ```
 //!
-//! Only declarations are read; selectors and braces are there so the file
-//! is ordinary CSS to an editor. Background, text and accent are needed, and
-//! what else is left out is worked out from those three. `var(--other)` and
+//! Background, text and accent are needed, and what else is left out is
+//! worked out from those three. A theme may go on to restyle parts of the
+//! window with rules of its own (`.sidebar { background: … }`): see
+//! [`crate::look`]. `var(--other)` and
 //! `@import` work. So do GTK's `@define-color` lines under libadwaita's
 //! names, which makes the colours Matugen and the like write for GTK
 //! programs a theme as they stand.
@@ -26,6 +27,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::look::{Look, RawRule};
 use crate::{Color, Theme};
 
 /// The names of the colours, as written in `[theme]` and, with two dashes
@@ -105,19 +107,44 @@ pub struct Sheet {
     pub row_height: Option<f32>,
     pub radius: Option<f32>,
     pub syntax: Option<String>,
+    /// The icons to use: `dhd`, `desktop` or an icon theme's name.
+    pub icons: Option<String>,
+    /// The rules for parts of the window, as written.
+    pub(crate) rules: Vec<RawRule>,
+    /// Every custom property, as written, for the rules to draw on.
+    pub(crate) defined: HashMap<String, String>,
 }
 
 /// A colour as CSS writes it: `#hex`, `rgb(…)`, `rgba(…)`, `hsl(…)`, or
 /// `black`, `white`.
-fn css_color(value: &str) -> Option<Color> {
+pub(crate) fn css_color(value: &str) -> Option<Color> {
     let value = value.trim();
     if value.starts_with('#') {
         return Color::parse(value).ok();
     }
-    match value.to_ascii_lowercase().as_str() {
-        "black" => return Some(Color::rgb(0, 0, 0)),
-        "white" => return Some(Color::rgb(255, 255, 255)),
-        _ => {}
+    // The colours CSS has had names for longest.
+    let named = match value.to_ascii_lowercase().as_str() {
+        "black" => Some((0, 0, 0)),
+        "white" => Some((255, 255, 255)),
+        "red" => Some((255, 0, 0)),
+        "lime" => Some((0, 255, 0)),
+        "blue" => Some((0, 0, 255)),
+        "yellow" => Some((255, 255, 0)),
+        "aqua" | "cyan" => Some((0, 255, 255)),
+        "fuchsia" | "magenta" => Some((255, 0, 255)),
+        "gray" | "grey" => Some((128, 128, 128)),
+        "silver" => Some((192, 192, 192)),
+        "maroon" => Some((128, 0, 0)),
+        "green" => Some((0, 128, 0)),
+        "navy" => Some((0, 0, 128)),
+        "olive" => Some((128, 128, 0)),
+        "teal" => Some((0, 128, 128)),
+        "purple" => Some((128, 0, 128)),
+        "orange" => Some((255, 165, 0)),
+        _ => None,
+    };
+    if let Some((r, g, b)) = named {
+        return Some(Color::rgb(r, g, b));
     }
     let (function, inner) = value.strip_suffix(')')?.split_once('(')?;
     let function = function.trim().to_ascii_lowercase();
@@ -183,15 +210,114 @@ fn without_comments(css: &str) -> String {
     out
 }
 
+/// The rules of a stylesheet: each selector with what it sets, bar the
+/// custom properties, which are read apart. `file` is what complaints
+/// call the sheet. At-rules and what is inside them are passed over.
+pub(crate) fn rules_of(css: &str, file: &str) -> Vec<RawRule> {
+    // Comments go, their line breaks stay, so that lines keep their numbers.
+    let mut text = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        text.push_str(&rest[..start]);
+        let end = rest[start + 2..]
+            .find("*/")
+            .map_or(rest.len(), |end| start + 2 + end + 2);
+        text.extend(rest[start..end].chars().filter(|c| *c == '\n'));
+        rest = &rest[end..];
+    }
+    text.push_str(rest);
+
+    let mut rules = Vec::new();
+    let mut line = 1;
+    let mut depth = 0usize;
+    // The piece being read, and the line its first word is on.
+    let mut piece = String::new();
+    let mut piece_line = 1;
+    let mut open: Option<RawRule> = None;
+    let declare = |open: &mut Option<RawRule>, piece: &str, at: usize| {
+        let Some(rule) = open else {
+            return;
+        };
+        let Some((property, value)) = piece.split_once(':') else {
+            return;
+        };
+        let property = property.trim().to_ascii_lowercase();
+        let value = value.trim().trim_end_matches("!important").trim();
+        if !property.is_empty() && !property.starts_with("--") {
+            rule.declarations
+                .push((property, value.to_string(), format!("{file}:{at}")));
+        }
+    };
+    for c in text.chars() {
+        if piece.trim().is_empty() {
+            piece_line = line;
+        }
+        match c {
+            '{' => {
+                depth += 1;
+                if depth == 1 {
+                    let selectors = piece.trim().to_string();
+                    // An at-rule's block is not a rule.
+                    if !selectors.starts_with('@') {
+                        open = Some(RawRule {
+                            selectors,
+                            at: format!("{file}:{piece_line}"),
+                            declarations: Vec::new(),
+                        });
+                    }
+                }
+                piece.clear();
+            }
+            '}' => {
+                if depth == 1 {
+                    declare(&mut open, &piece, piece_line);
+                    if let Some(rule) = open.take()
+                        && !rule.declarations.is_empty()
+                    {
+                        rules.push(rule);
+                    }
+                }
+                depth = depth.saturating_sub(1);
+                piece.clear();
+            }
+            ';' => {
+                if depth == 1 {
+                    declare(&mut open, &piece, piece_line);
+                }
+                piece.clear();
+            }
+            _ => piece.push(c),
+        }
+        if c == '\n' {
+            line += 1;
+        }
+    }
+    rules
+}
+
 /// Everything a stylesheet defines, by name and as written: custom
-/// properties without their dashes, and GTK's `@define-color` names.
+/// properties without their dashes, and GTK's `@define-color` names. And,
+/// for a sheet written as a DHD theme, its rules.
 #[derive(Debug, Default)]
-struct Defined(HashMap<String, String>);
+struct Defined {
+    values: HashMap<String, String>,
+    /// Whether rules are wanted: GTK's own sheets are full of rules for
+    /// GTK's widgets, which are nothing to DHD.
+    with_rules: bool,
+    rules: Vec<RawRule>,
+}
 
 impl Defined {
     /// Reads the declarations out of a stylesheet. Imports are handed to
-    /// `import`, which reads the sheet they name, if it can.
-    fn read(&mut self, css: &str, import: &mut dyn FnMut(&mut Defined, &str)) {
+    /// `import`, which reads the sheet they name, if it can. `file` is what
+    /// complaints call the sheet.
+    fn read(&mut self, css: &str, file: &str, import: &mut dyn FnMut(&mut Defined, &str)) {
+        // After the loop, so that what a sheet imports comes before its own.
+        let own_rules = if self.with_rules {
+            rules_of(css, file)
+        } else {
+            Vec::new()
+        };
         for piece in without_comments(css).split([';', '{', '}']) {
             let piece = piece.trim();
             if let Some(target) = piece.strip_prefix("@import") {
@@ -207,15 +333,17 @@ impl Defined {
                 }
             } else if let Some(rest) = piece.strip_prefix("@define-color") {
                 if let Some((name, value)) = rest.trim().split_once(char::is_whitespace) {
-                    self.0.insert(name.to_string(), value.trim().to_string());
+                    self.values
+                        .insert(name.to_string(), value.trim().to_string());
                 }
             } else if let Some(rest) = piece.strip_prefix("--")
                 && let Some((name, value)) = rest.split_once(':')
             {
-                self.0
+                self.values
                     .insert(name.trim().to_string(), value.trim().to_string());
             }
         }
+        self.rules.extend(own_rules);
     }
 
     /// Reads a stylesheet file and the ones it imports, later lines winning.
@@ -231,17 +359,22 @@ impl Defined {
         };
         let folder = path.parent().unwrap_or(Path::new("/")).to_path_buf();
         // An import is read where it stands, so the order of lines decides.
-        self.read(&css, &mut |defined, target| {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.read(&css, &name, &mut |defined, target| {
             defined.read_file(&folder.join(target), depth + 1, files);
         });
     }
 
     /// What a name stands for, following `var(--other)` and GTK's `@other`.
     fn value(&self, name: &str) -> Option<&str> {
-        let mut value = self.0.get(name)?.trim();
+        let mut value = self.values.get(name)?.trim();
         for _ in 0..8 {
             if let Some(other) = value.strip_prefix('@') {
-                value = self.0.get(other.trim())?.trim();
+                value = self.values.get(other.trim())?.trim();
             } else if let Some(inner) = value
                 .strip_prefix("var(")
                 .and_then(|rest| rest.strip_suffix(')'))
@@ -250,7 +383,7 @@ impl Defined {
                     Some((other, fallback)) => (other, Some(fallback)),
                     None => (inner, None),
                 };
-                value = match self.0.get(other.trim().strip_prefix("--")?) {
+                value = match self.values.get(other.trim().strip_prefix("--")?) {
                     Some(found) => found.trim(),
                     None => fallback?.trim(),
                 };
@@ -324,10 +457,13 @@ impl Defined {
                     }
                     None => {}
                 }
-            } else if self.0.contains_key(name) && strict {
+            } else if self.values.contains_key(name) && strict {
                 return Err(format!(
                     "--{name}: {:?} leads nowhere",
-                    self.0.get(name).map(String::as_str).unwrap_or_default()
+                    self.values
+                        .get(name)
+                        .map(String::as_str)
+                        .unwrap_or_default()
                 ));
             }
         }
@@ -385,14 +521,25 @@ impl Defined {
             row_height: self.number(&["row-height"])?,
             radius: self.number(&["radius"])?,
             syntax: self.string(&["syntax"]),
+            icons: self.string(&["icons"]),
+            rules: self.rules.clone(),
+            defined: self.values.clone(),
         }))
     }
 }
 
 /// Reads a theme from CSS text. Imports are not followed.
 pub fn parse(css: &str) -> Result<Sheet, String> {
-    let mut defined = Defined::default();
-    defined.read(css, &mut |_, _| {});
+    parse_named(css, "theme")
+}
+
+/// The same, with what complaints about its rules are to call it.
+fn parse_named(css: &str, file: &str) -> Result<Sheet, String> {
+    let mut defined = Defined {
+        with_rules: true,
+        ..Defined::default()
+    };
+    defined.read(css, file, &mut |_, _| {});
     defined
         .sheet(true)
         .map(|sheet| sheet.expect("a strict sheet is there or an error"))
@@ -401,7 +548,10 @@ pub fn parse(css: &str) -> Result<Sheet, String> {
 /// Reads a theme file and what it imports. `files` gets every file looked
 /// at. `Ok(None)` is a lenient read that found no colours.
 fn load(path: &Path, strict: bool, files: &mut Vec<PathBuf>) -> Result<Option<Sheet>, String> {
-    let mut defined = Defined::default();
+    let mut defined = Defined {
+        with_rules: strict,
+        ..Defined::default()
+    };
     defined.read_file(path, 0, files);
     defined
         .sheet(strict)
@@ -480,6 +630,11 @@ pub struct Resolved {
     /// What is wrong with the theme, if anything. The built-in look is used
     /// in its place.
     pub complaint: Option<String>,
+    /// The look of each part of the window: the usual one, as far as the
+    /// theme's rules leave it.
+    pub look: Look,
+    /// What is wrong with the theme's rules. The rest of the theme stands.
+    pub warnings: Vec<String>,
 }
 
 /// Works out the look. `chosen` is a theme picked while running, which
@@ -524,7 +679,7 @@ pub fn resolve(theme: &Theme, chosen: Option<&str>, sources: Sources<'_>) -> Res
                 // Should a file of this name appear, it takes over.
                 files.extend(own);
                 from = "built in".to_string();
-                parse(css).map(Some)
+                parse_named(css, &format!("{name}.css")).map(Some)
             }
             (own, None) => {
                 files.extend(own);
@@ -541,6 +696,7 @@ pub fn resolve(theme: &Theme, chosen: Option<&str>, sources: Sources<'_>) -> Res
     };
 
     let mut resolved = theme.clone();
+    let mut applied: Option<Sheet> = None;
     let complaint = match sheet {
         Ok(Some(sheet)) => {
             let mut candidate = theme.clone();
@@ -548,6 +704,7 @@ pub fn resolve(theme: &Theme, chosen: Option<&str>, sources: Sources<'_>) -> Res
             match candidate.validate() {
                 Ok(()) => {
                     resolved = candidate;
+                    applied = Some(sheet);
                     None
                 }
                 Err(e) => Some(format!("{from}: {e}")),
@@ -559,16 +716,58 @@ pub fn resolve(theme: &Theme, chosen: Option<&str>, sources: Sources<'_>) -> Res
     if complaint.is_some() {
         from = "the built-in look".to_string();
     }
+    let mut warnings = Vec::new();
+    let look = look_for(&resolved, applied.as_ref(), &mut warnings);
     Resolved {
         theme: resolved,
         name,
         from,
         files,
         complaint,
+        look,
+        warnings,
     }
 }
 
+/// The look a theme gives the parts of the window: the base rules over
+/// its colours as they ended up, and then the rules of its own sheet.
+fn look_for(theme: &Theme, sheet: Option<&Sheet>, warnings: &mut Vec<String>) -> Look {
+    let colors = [
+        theme.background,
+        theme.surface,
+        theme.text,
+        theme.muted,
+        theme.accent,
+        theme.selection,
+        theme.marked,
+        theme.search,
+        theme.border,
+        theme.danger,
+    ];
+    // The colours and sizes as the config and the theme left them win
+    // over what the sheet wrote under those names.
+    let var = |name: &str| -> Option<String> {
+        if let Some(position) = COLORS.iter().position(|known| *known == name) {
+            return Some(colors[position].to_string());
+        }
+        match name {
+            "radius" => Some(format!("{}px", theme.radius)),
+            "font-size" => Some(format!("{}px", theme.font_size)),
+            "row-height" => Some(format!("{}px", theme.row_height)),
+            _ => sheet.and_then(|sheet| sheet.defined.get(name).cloned()),
+        }
+    };
+    let rules = sheet.map_or(&[][..], |sheet| sheet.rules.as_slice());
+    Look::build(rules, &var, warnings)
+}
+
 impl Theme {
+    /// The look of this theme as it stands, with no rules but the base
+    /// ones: for where no theme file is in play.
+    pub fn look(&self) -> Look {
+        look_for(self, None, &mut Vec::new())
+    }
+
     /// Takes on a theme file's look, except where `[theme]` wrote its own.
     fn apply(&mut self, sheet: &Sheet) {
         let wrote = |written: &[String], key: &str| written.iter().any(|name| name == key);
@@ -614,6 +813,11 @@ impl Theme {
             && !wrote(&written, "syntax")
         {
             self.syntax = syntax.clone();
+        }
+        if let Some(icons) = &sheet.icons
+            && !wrote(&written, "icons")
+        {
+            self.icons = icons.clone();
         }
     }
 }

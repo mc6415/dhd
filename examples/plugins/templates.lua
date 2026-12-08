@@ -1,12 +1,13 @@
 -- New file from a template, on `g n`: choose a file from ~/Templates, give
 -- the copy a name, and it appears in the folder being shown.
 --
--- Shows the two ways a command can ask the user something:
---   dhd.pick   { title, items, run = function(value, ctx) ... end }
---   dhd.prompt { title, default, run = function(text, ctx) ... end }
--- Each `run` is called once the user has answered, with the answer and a
--- fresh ctx. Escape leaves it uncalled. One question at a time: ask the next
--- from inside `run`, as here.
+-- Shows how a command asks the user something and waits for the answer:
+--   local value, ctx = dhd.pick("Title", items)
+--   local text, ctx  = dhd.prompt("Title", "default")
+-- Each gives back the answer and a fresh ctx, or nil when the user pressed
+-- escape. (There is a second form that takes a function to call with the
+-- answer instead of waiting: dhd.prompt { title, default, run = function(text,
+-- ctx) ... end }, and the same for dhd.pick.)
 
 local folder = os.getenv("XDG_TEMPLATES_DIR") or ((os.getenv("HOME") or "") .. "/Templates")
 
@@ -35,31 +36,24 @@ dhd.command {
             return
         end
 
-        dhd.pick {
-            title = "New file from which template?",
-            items = items,
-            run = function(template)
-                dhd.prompt {
-                    title = "Name:",
-                    default = template:match("[^/]+$"),
-                    run = function(name, ctx)
-                        if name == "" then
-                            return
-                        end
-                        local target = ctx.cwd .. "/" .. name
-                        if exists(target) then
-                            dhd.error(name .. " is here already")
-                            return
-                        end
-                        local out, problem = dhd.exec { "cp", "--", template, target }
-                        if not out or out.code ~= 0 then
-                            dhd.error("Could not copy: " .. (problem or out.stderr))
-                            return
-                        end
-                        dhd.reveal(target)
-                    end,
-                }
-            end,
-        }
+        local template = dhd.pick("New file from which template?", items)
+        if not template then
+            return
+        end
+        local name, ctx = dhd.prompt("Name:", template:match("[^/]+$"))
+        if not name or name == "" then
+            return
+        end
+        local target = ctx.cwd .. "/" .. name
+        if exists(target) then
+            dhd.error(name .. " is here already")
+            return
+        end
+        local out, problem = dhd.exec { "cp", "--", template, target }
+        if not out or out.code ~= 0 then
+            dhd.error("Could not copy: " .. (problem or out.stderr))
+            return
+        end
+        dhd.reveal(target)
     end,
 }

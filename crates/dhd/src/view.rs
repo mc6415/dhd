@@ -9,6 +9,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, border, mouse, window};
 
+use dhd_config::look::Node;
+
 use crate::app::{
     App, BULK_FIND_ID, BULK_REPLACE_ID, BulkRename, Frame, Hover, Message, PROMPT_ID, Prompt,
 };
@@ -18,6 +20,7 @@ use crate::icons::Icon;
 use crate::pick::{self, Pick};
 use crate::picker::{self, Picker};
 use crate::previewer::Content;
+use crate::style::Part;
 
 /// Rows rendered beyond each edge of the visible part of the file list.
 const OVERSCAN: usize = 4;
@@ -51,8 +54,6 @@ const PICKER_TOP: f32 = 96.0;
 
 impl App {
     pub fn view(&self) -> Element<'_, Message> {
-        let style = &self.style;
-
         let mut panes = Row::new().height(Length::Fill);
         for (index, pane) in self.config.layout.panes.iter().enumerate() {
             if index > 0 {
@@ -86,16 +87,16 @@ impl App {
         // corners are rounded where the desktop leaves that to the window.
         let framed = self.framed();
         let radius = self.window_radius();
-        let (background, text_color, edge) = (style.background, style.text, style.border);
+        let frame = self.part(&[("window", &[])]);
         let base = container(window)
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(if framed { 1.0 } else { 0.0 })
             .style(move |_| container::Style {
-                background: Some(Background::Color(background)),
-                text_color: Some(text_color),
+                background: frame.fill(),
+                text_color: Some(frame.color),
                 border: Border {
-                    color: edge,
+                    color: frame.border.color,
                     width: if framed { 1.0 } else { 0.0 },
                     radius: radius.into(),
                 },
@@ -142,38 +143,31 @@ impl App {
         } else {
             hints.len()
         };
+        let key = self.part(&[("hints", &[]), ("key", &[])]);
+        let what = self.part(&[("hints", &[]), ("title", &[])]);
         let mut columns = Row::new().spacing(28);
         for chunk in hints.chunks(per_column) {
             let mut column = Column::new().spacing(5);
             for (keys, title) in chunk {
                 column = column.push(
                     row![
-                        self.label(keys.clone())
-                            .color(style.accent)
-                            .width(key_width),
-                        self.label(title.clone()),
+                        self.words(&key, keys.clone()).width(key_width),
+                        self.words(&what, title.clone()),
                     ]
                     .align_y(Alignment::Center),
                 );
             }
             columns = columns.push(column);
         }
+        let heading = self.part(&[("hints", &[]), ("heading", &[])]);
         let heading = self
-            .label(format!("{} …", self.pending_keys()))
-            .size(style.font_size - 1.0)
-            .color(style.muted);
+            .shaped(&heading, self.hint_heading(), -1.0)
+            .color(heading.color);
 
-        let (surface, border, text_color) = (style.surface, style.border, style.text);
+        let look = self.part(&[("hints", &[])]);
         let panel = container(column![heading, columns].spacing(9))
             .padding(Padding::from([12.0, 16.0]))
             .style(move |_| container::Style {
-                background: Some(Background::Color(surface)),
-                text_color: Some(text_color),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: 12.0.into(),
-                },
                 shadow: iced::Shadow {
                     color: Color {
                         a: 0.35,
@@ -182,7 +176,7 @@ impl App {
                     offset: iced::Vector::new(0.0, 4.0),
                     blur_radius: 18.0,
                 },
-                ..container::Style::default()
+                ..panel(&look)
             });
         Some(
             container(panel)
@@ -241,6 +235,9 @@ impl App {
     fn bulk_rename_overlay<'a>(&'a self, bulk: &'a BulkRename) -> Element<'a, Message> {
         let style = &self.style;
 
+        let dialog: [Node<'_>; 1] = [("dialog", &[])];
+        let inside = |leaf: &'static str, states: &[&str]| self.part(&[dialog[0], (leaf, states)]);
+        let label = inside("label", &[]);
         let field = |title: &'a str, hint: &'a str, value: &'a str, id: &'static str| {
             let input = text_input(hint, value)
                 .id(id)
@@ -255,7 +252,7 @@ impl App {
                 input.on_input(Message::BulkReplace)
             };
             row![
-                container(self.label(title).color(style.accent)).width(BULK_LABEL_WIDTH),
+                container(self.words(&label, title)).width(BULK_LABEL_WIDTH),
                 input
             ]
             .align_y(Alignment::Center)
@@ -277,32 +274,34 @@ impl App {
         .spacing(6)
         .padding(SIDE_PADDING);
 
-        let note = |content: String, color: Color| {
-            container(self.label(content).color(color))
+        let note = |content: String, wrong: bool| {
+            let look = inside("note", when(wrong, &["problem"]));
+            container(self.words(&look, content))
                 .height(style.row_height)
                 .padding(Padding::from([0.0, SIDE_PADDING]))
                 .align_y(Alignment::Center)
         };
 
+        let old = inside("old", &[]);
         let mut rows = Column::new();
         let summary = match &bulk.plan {
-            Err(error) => note(format!("Find: {error}"), style.danger),
+            Err(error) => note(format!("Find: {error}"), true),
             Ok(plan) => {
                 for item in plan.iter().take(BULK_ROWS) {
-                    let (new_text, new_color) = match &item.problem {
+                    let (new_text, new) = match &item.problem {
                         Some(problem) => (
                             format!("{}  ({})", item.new, problem.describe()),
-                            style.danger,
+                            inside("new", &["problem"]),
                         ),
-                        None if item.changes() => (item.new.clone(), style.text),
-                        None => ("unchanged".to_string(), style.muted),
+                        None if item.changes() => (item.new.clone(), inside("new", &[])),
+                        None => ("unchanged".to_string(), inside("new", &["unchanged"])),
                     };
                     let line = row![
-                        container(self.label(item.old.as_str()).color(style.muted))
+                        container(self.words(&old, item.old.as_str()))
                             .width(Length::FillPortion(1))
                             .clip(true),
-                        self.label("→").color(style.muted),
-                        container(self.label(new_text).color(new_color))
+                        self.words(&old, "→"),
+                        container(self.words(&new, new_text))
                             .width(Length::FillPortion(1))
                             .clip(true),
                     ]
@@ -318,7 +317,7 @@ impl App {
                 if plan.len() > BULK_ROWS {
                     rows = rows.push(note(
                         format!("… and {} more", plan.len() - BULK_ROWS),
-                        style.muted,
+                        false,
                     ));
                 }
                 let (changing, problems) = bulk.counts();
@@ -327,18 +326,11 @@ impl App {
                     summary.push_str(&format!(", {problems} cannot be"));
                 }
                 summary.push_str("  ·  enter to rename, tab to switch field, esc to cancel");
-                note(
-                    summary,
-                    if problems > 0 {
-                        style.danger
-                    } else {
-                        style.muted
-                    },
-                )
+                note(summary, problems > 0)
             }
         };
 
-        let (surface, border, text_color) = (style.surface, style.border, style.text);
+        let look = self.part(&dialog);
         let panel = container(column![
             fields,
             self.horizontal_line(),
@@ -348,16 +340,7 @@ impl App {
         ])
         .width(PICKER_WIDTH)
         .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(surface)),
-            text_color: Some(text_color),
-            border: Border {
-                color: border,
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            ..container::Style::default()
-        });
+        .style(move |_| panel(&look));
 
         let backdrop = container(opaque(panel))
             .center_x(Length::Fill)
@@ -400,8 +383,9 @@ impl App {
             .padding(Padding::from([8.0, SIDE_PADDING]))
             .width(Length::Fill);
 
+        let note = self.part(&[("picker", &[]), ("note", &[])]);
         let note = |content: String| {
-            container(self.label(content).color(style.muted))
+            container(self.words(&note, content))
                 .height(style.row_height)
                 .padding(Padding::from([0.0, SIDE_PADDING]))
                 .align_y(Alignment::Center)
@@ -434,20 +418,11 @@ impl App {
             rows = rows.push(note(summary));
         }
 
-        let (surface, border, text_color) = (style.surface, style.border, style.text);
+        let look = self.part(&[("picker", &[])]);
         let panel = container(column![input, rows])
             .width(PICKER_WIDTH)
             .clip(true)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(surface)),
-                text_color: Some(text_color),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: 12.0.into(),
-                },
-                ..container::Style::default()
-            });
+            .style(move |_| panel(&look));
 
         let backdrop = container(opaque(panel))
             .center_x(Length::Fill)
@@ -482,35 +457,43 @@ impl App {
         found: &fuzzy::Match,
         selected: bool,
     ) -> Element<'a, Message> {
-        let round = self.style.radius;
         let style = &self.style;
+        let hovered = self.hover == Some(Hover::Pick(position));
+        let mut states: Vec<&str> = Vec::new();
+        if selected {
+            states.push("selected");
+        }
+        if hovered {
+            states.push("hover");
+        }
+        let row: [Node<'_>; 2] = [("picker", &[]), ("row", &states)];
+        let look = self.part(&row);
+        let found_look = self.part(&[row[0], row[1], ("match", &[])]);
+        let detail = self.part(&[row[0], row[1], ("detail", &[])]);
 
         // Draw the letters the query matched on the search colour.
         let mut spans: Vec<text::Span<'a, (), iced::Font>> = Vec::new();
         let mut cursor = 0;
         for range in fuzzy::highlight_ranges(&item.label, &found.positions) {
             spans.push(span(&item.label[cursor..range.start]));
-            spans.push(span(&item.label[range.clone()]).background(style.search));
+            spans.push(marked_span(&item.label[range.clone()], &found_look));
             cursor = range.end;
         }
         spans.push(span(&item.label[cursor..]));
 
         let label = rich_text(spans)
-            .size(style.font_size)
-            .font(style.font)
-            .color(style.text)
+            .size(look.sized(0.0))
+            .font(look.font)
+            .color(look.color)
             .wrapping(text::Wrapping::None);
 
         let line = row![
             container(label).width(Length::Fill).clip(true),
-            self.label(item.detail.as_str()).color(style.muted),
+            self.words(&detail, item.detail.as_str()),
         ]
         .spacing(SIDE_PADDING)
         .align_y(Alignment::Center);
 
-        let selection = style.selection;
-        let hovered = self.hover == Some(Hover::Pick(position));
-        let hover = faint(style.surface, style.selection);
         let pill = container(line)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -518,15 +501,8 @@ impl App {
             .align_y(Alignment::Center)
             .clip(true)
             .style(move |_| container::Style {
-                background: match (selected, hovered) {
-                    (true, _) => Some(Background::Color(selection)),
-                    (false, true) => Some(Background::Color(hover)),
-                    (false, false) => None,
-                },
-                border: Border {
-                    radius: round.into(),
-                    ..Border::default()
-                },
+                background: look.fill(),
+                border: look.border,
                 ..container::Style::default()
             });
         let cell = container(pill)
@@ -597,45 +573,86 @@ impl App {
         }
     }
 
-    /// Text in the configured font and size.
-    fn label<'a>(&self, content: impl text::IntoFragment<'a>) -> Text<'a> {
+    /// The look of a part of the window: each part on the way in, with the
+    /// states it is in. See [`crate::style::Style::part`].
+    fn part(&self, path: &[Node<'_>]) -> Part {
+        self.style.part(path)
+    }
+
+    /// A part as it is, and as it is with the pointer over it: for buttons,
+    /// which know of the pointer only as they are drawn.
+    fn pressable(&self, outer: &[Node<'_>], leaf: &str, states: &[&str]) -> (Part, Part) {
+        let mut hovered: Vec<&str> = states.to_vec();
+        hovered.push("hover");
+        let mut path: Vec<Node<'_>> = outer.to_vec();
+        path.push((leaf, states));
+        let idle = self.part(&path);
+        path.pop();
+        path.push((leaf, &hovered));
+        (idle, self.part(&path))
+    }
+
+    /// Text in a part's font and size, taking its colour from what it is
+    /// in. `offset` is how much larger than the text around it it is drawn
+    /// unless a rule sizes it.
+    fn shaped<'a>(
+        &self,
+        part: &Part,
+        content: impl text::IntoFragment<'a>,
+        offset: f32,
+    ) -> Text<'a> {
         text(content)
-            .size(self.style.font_size)
-            .font(self.style.font)
+            .size(part.sized(offset))
+            .font(part.font)
             .wrapping(text::Wrapping::None)
     }
 
+    /// Text as a part has it: colour, font and size.
+    fn words<'a>(&self, part: &Part, content: impl text::IntoFragment<'a>) -> Text<'a> {
+        self.shaped(part, content, 0.0).color(part.color)
+    }
+
     fn horizontal_line(&self) -> Element<'_, Message> {
-        let color = self.style.border;
+        let look = self.part(&[("separator", &[])]);
         container(Space::new())
             .width(Length::Fill)
             .height(1)
-            .style(move |_| container::Style::default().background(color))
+            .style(move |_| container::Style {
+                background: look.fill(),
+                ..container::Style::default()
+            })
             .into()
     }
 
     fn vertical_line(&self) -> Element<'_, Message> {
-        let color = self.style.border;
+        let look = self.part(&[("separator", &[])]);
         container(Space::new())
             .width(1)
             .height(Length::Fill)
-            .style(move |_| container::Style::default().background(color))
+            .style(move |_| container::Style {
+                background: look.fill(),
+                ..container::Style::default()
+            })
             .into()
     }
 
-    /// A full-width strip in the surface colour with vertically centred
-    /// content.
-    fn bar<'a>(&self, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-        self.bar_rounded(content, border::Radius::default())
+    /// A full-width strip, as the part given has it, with vertically
+    /// centred content.
+    fn bar<'a>(
+        &self,
+        look: Part,
+        content: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        self.bar_rounded(look, content, border::Radius::default())
     }
 
     /// A bar at an edge of the window, which shares its rounded corners.
     fn bar_rounded<'a>(
         &self,
+        look: Part,
         content: impl Into<Element<'a, Message>>,
         radius: border::Radius,
     ) -> Element<'a, Message> {
-        let color = self.style.surface;
         container(content)
             .width(Length::Fill)
             .height(self.style.bar_height())
@@ -643,10 +660,11 @@ impl App {
             .align_y(Alignment::Center)
             .clip(true)
             .style(move |_| container::Style {
-                background: Some(Background::Color(color)),
+                background: look.fill(),
+                text_color: Some(look.color),
                 border: Border {
                     radius,
-                    ..Border::default()
+                    ..look.border
                 },
                 ..container::Style::default()
             })
@@ -698,7 +716,7 @@ impl App {
     }
 
     /// The icon for an entry of a file list, chosen the same way.
-    fn entry_icon<'a>(&self, entry: &Entry) -> Element<'a, Message> {
+    fn entry_icon<'a>(&self, entry: &Entry, color: Color) -> Element<'a, Message> {
         let size = self.icon_size() as u32;
         let themed = self.desktop_icons.as_ref().and_then(|desktop| {
             if entry.is_dir {
@@ -709,38 +727,35 @@ impl App {
         });
         match (themed, entry.is_dir) {
             (Some(shown), _) => self.shown(shown),
-            (None, true) => self.icon(Icon::Folder, self.style.accent),
-            (None, false) => self.icon(Icon::for_file(&entry.name), self.style.muted),
+            (None, true) => self.icon(Icon::Folder, color),
+            (None, false) => self.icon(Icon::for_file(&entry.name), color),
         }
     }
 
-    /// A square button holding an icon. `danger` reddens it under the
-    /// pointer, for closing.
-    fn icon_button<'a>(&self, icon: Icon, danger: bool, on_press: Message) -> Element<'a, Message> {
-        let round = self.style.radius;
-        let style = &self.style;
-        let hover = if danger {
-            Color {
-                a: 0.85,
-                ..style.danger
-            }
-        } else {
-            style.border
-        };
-        let size = style.row_height;
-        button(container(self.icon(icon, style.text)).center(Length::Fill))
+    /// A square button holding an icon. `looks` is how it is drawn, and how
+    /// with the pointer over it.
+    fn icon_button<'a>(
+        &self,
+        icon: Icon,
+        (idle, hover): (Part, Part),
+        on_press: Message,
+    ) -> Element<'a, Message> {
+        let size = self.style.row_height;
+        button(container(self.icon(icon, idle.color)).center(Length::Fill))
             .width(size)
             .height(size)
             .padding(0)
             .on_press(on_press)
-            .style(move |_, status| button::Style {
-                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                    .then_some(Background::Color(hover)),
-                border: Border {
-                    radius: round.into(),
-                    ..Border::default()
-                },
-                ..button::Style::default()
+            .style(move |_, status| {
+                let look = match status {
+                    button::Status::Hovered | button::Status::Pressed => hover,
+                    _ => idle,
+                };
+                button::Style {
+                    background: look.fill(),
+                    border: look.border,
+                    ..button::Style::default()
+                }
             })
             .into()
     }
@@ -752,10 +767,12 @@ impl App {
     /// dragged by.
     fn header_bar(&self) -> Element<'_, Message> {
         let style = &self.style;
+        let header: [Node<'_>; 1] = [("header", &[])];
+        let plain = self.pressable(&header, "button", &[]);
         let nav = row![
-            self.icon_button(Icon::Back, false, Message::Run(Action::Back)),
-            self.icon_button(Icon::Forward, false, Message::Run(Action::Forward)),
-            self.icon_button(Icon::Up, false, Message::Run(Action::ParentDir)),
+            self.icon_button(Icon::Back, plain, Message::Run(Action::Back)),
+            self.icon_button(Icon::Forward, plain, Message::Run(Action::Forward)),
+            self.icon_button(Icon::Up, plain, Message::Run(Action::ParentDir)),
         ]
         .spacing(2);
         let mut line = row![
@@ -769,34 +786,38 @@ impl App {
         let mut buttons = Row::new().spacing(2);
         if sizing {
             buttons = buttons
-                .push(self.icon_button(Icon::Minimize, false, Message::Window(Frame::Minimize)))
+                .push(self.icon_button(Icon::Minimize, plain, Message::Window(Frame::Minimize)))
                 .push(self.icon_button(
                     Icon::Maximize,
-                    false,
+                    plain,
                     Message::Window(Frame::ToggleMaximize),
                 ));
         }
         if close {
-            buttons =
-                buttons.push(self.icon_button(Icon::Close, true, Message::Window(Frame::Close)));
+            buttons = buttons.push(self.icon_button(
+                Icon::Close,
+                self.pressable(&header, "close", &[]),
+                Message::Window(Frame::Close),
+            ));
         }
         line = line.push(buttons);
 
-        let (color, radius) = (style.surface, self.inner_radius());
+        let (look, radius) = (self.part(&header), self.inner_radius());
         let bar = container(line)
             .width(Length::Fill)
             .height(style.header_height())
             .padding(Padding::from([0.0, 8.0]))
             .align_y(Alignment::Center)
             .style(move |_| container::Style {
-                background: Some(Background::Color(color)),
+                background: look.fill(),
+                text_color: Some(look.color),
                 border: Border {
                     radius: border::Radius {
                         top_left: radius,
                         top_right: radius,
                         ..border::Radius::default()
                     },
-                    ..Border::default()
+                    ..look.border
                 },
                 ..container::Style::default()
             });
@@ -814,7 +835,6 @@ impl App {
     /// folder stands for everything above it, and the nearest steps are the
     /// ones kept when the window is too narrow for all of them.
     fn breadcrumbs(&self) -> Element<'_, Message> {
-        let round = self.style.radius;
         let style = &self.style;
         let cwd = &self.browser().cwd;
         let home = dirs::home_dir();
@@ -846,42 +866,36 @@ impl App {
             shortened = true;
         }
 
+        let trail: [Node<'_>; 2] = [("header", &[]), ("path", &[])];
+        let between = self.part(&trail);
         let mut line = Row::new().align_y(Alignment::Center);
         if shortened {
-            line = line.push(self.label("…").color(style.muted));
+            line = line.push(self.words(&between, "…"));
         }
         let last = steps.len().saturating_sub(1);
         let mut after_root = false;
         for (index, (name, path)) in steps.into_iter().enumerate() {
             // The root is itself a slash, so none follows it.
             if (index > 0 || shortened) && !after_root {
-                line = line.push(self.label("/").color(style.muted));
+                line = line.push(self.words(&between, "/"));
             }
             after_root = name == "/";
-            let (ink, hover) = (
-                if index == last {
-                    style.text
-                } else {
-                    style.muted
-                },
-                style.border,
-            );
+            let (idle, hover) = self.pressable(&trail, "step", when(index == last, &["current"]));
             line = line.push(
-                button(self.label(name))
+                button(self.shaped(&idle, name, 0.0))
                     .padding(Padding::from([3.0, 7.0]))
                     .on_press(Message::GoTo(path))
-                    .style(move |_, status| button::Style {
-                        background: matches!(
-                            status,
-                            button::Status::Hovered | button::Status::Pressed
-                        )
-                        .then_some(Background::Color(hover)),
-                        text_color: ink,
-                        border: Border {
-                            radius: round.into(),
-                            ..Border::default()
-                        },
-                        ..button::Style::default()
+                    .style(move |_, status| {
+                        let look = match status {
+                            button::Status::Hovered | button::Status::Pressed => hover,
+                            _ => idle,
+                        };
+                        button::Style {
+                            background: look.fill(),
+                            text_color: look.color,
+                            border: look.border,
+                            ..button::Style::default()
+                        }
                     }),
             );
         }
@@ -891,12 +905,13 @@ impl App {
     /// Shown while choosing for another program: what is being asked for,
     /// the file type on show, and the two ways out.
     fn pick_bar<'a>(&'a self, pick: &'a Pick) -> Element<'a, Message> {
-        let style = &self.style;
-        let mut line = row![self.label(pick.title()).color(style.accent)]
+        let bar: [Node<'_>; 1] = [("pick", &[])];
+        let inside = |leaf: &'static str| self.part(&[bar[0], (leaf, &[])]);
+        let mut line = row![self.words(&inside("title"), pick.title())]
             .spacing(12)
             .align_y(Alignment::Center);
         if pick.kind == pick::Kind::Save && !pick.name.is_empty() {
-            line = line.push(self.label(pick.name.as_str()));
+            line = line.push(self.words(&inside("name"), pick.name.as_str()));
         }
         if let Some(filter) = pick.active_filter() {
             let title = if pick.filters.len() > 1 {
@@ -913,10 +928,10 @@ impl App {
         }
         line = line
             .push(Space::new().width(Length::Fill))
-            .push(self.label(self.pick_hint()).color(style.muted))
+            .push(self.words(&inside("note"), self.pick_hint()))
             .push(self.bar_button("Cancel", false, Message::Run(Action::Quit)))
             .push(self.bar_button(pick.accept(), true, Message::Run(Action::Choose)));
-        self.bar(line)
+        self.bar(self.part(&bar), line)
     }
 
     fn bar_button<'a>(
@@ -925,21 +940,19 @@ impl App {
         primary: bool,
         on_press: Message,
     ) -> Element<'a, Message> {
-        let style = &self.style;
-        let (plain, accent, edge) = (style.text, style.accent, style.border);
-        button(self.label(title))
+        let (idle, hover) = self.pressable(&[("pick", &[])], "button", when(primary, &["primary"]));
+        button(self.shaped(&idle, title, 0.0))
             .padding(Padding::from([1.0, 12.0]))
             .on_press(on_press)
             .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                let look = match status {
+                    button::Status::Hovered | button::Status::Pressed => hover,
+                    _ => idle,
+                };
                 button::Style {
-                    background: hovered.then_some(Background::Color(edge)),
-                    text_color: if primary { accent } else { plain },
-                    border: Border {
-                        color: if primary { accent } else { edge },
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
+                    background: look.fill(),
+                    text_color: look.color,
+                    border: look.border,
                     ..button::Style::default()
                 }
             })
@@ -949,8 +962,8 @@ impl App {
     /// One label per tab, named after the folder its focused pane shows.
     /// Click to switch, middle-click to close.
     fn tab_bar(&self) -> Element<'_, Message> {
-        let round = self.style.radius;
         let style = &self.style;
+        let bar: [Node<'_>; 1] = [("tabs", &[])];
         let mut tabs = Row::new()
             .height(Length::Fill)
             .spacing(2)
@@ -962,23 +975,16 @@ impl App {
             if tab.is_split() {
                 title.push_str(" ⫽");
             }
-            let background = style.background;
-            let label =
-                container(
-                    self.label(title)
-                        .color(if active { style.text } else { style.muted }),
-                )
+            let look = self.part(&[bar[0], ("tab", when(active, &["active"]))]);
+            let label = container(self.words(&look, title))
                 .height(Length::Fill)
                 .max_width(TAB_MAX_WIDTH)
                 .padding(Padding::from([0.0, SIDE_PADDING]))
                 .align_y(Alignment::Center)
                 .clip(true)
                 .style(move |_| container::Style {
-                    background: active.then_some(Background::Color(background)),
-                    border: Border {
-                        radius: round.into(),
-                        ..Border::default()
-                    },
+                    background: look.fill(),
+                    border: look.border,
                     ..container::Style::default()
                 });
             let cell = container(label).height(Length::Fill);
@@ -990,17 +996,23 @@ impl App {
             );
         }
 
-        let color = style.surface;
+        let look = self.part(&bar);
         container(tabs)
             .width(Length::Fill)
             .height(style.bar_height())
             .clip(true)
-            .style(move |_| container::Style::default().background(color))
+            .style(move |_| container::Style {
+                background: look.fill(),
+                border: look.border,
+                ..container::Style::default()
+            })
             .into()
     }
 
     fn status_bar(&self) -> Element<'_, Message> {
-        let style = &self.style;
+        let bar: [Node<'_>; 1] = [("status", &[])];
+        let inside = |leaf: &'static str, states: &[&str]| self.part(&[bar[0], (leaf, states)]);
+        let (asking, warning) = (inside("prompt", &[]), inside("prompt", &["danger"]));
 
         let left: Element<'_, Message> = match &self.prompt {
             Some(Prompt::Rename { input, .. }) => self.text_prompt("Rename to:", input),
@@ -1013,39 +1025,47 @@ impl App {
             Some(Prompt::ExtractTo { input, .. }) => self.text_prompt("Extract to:", input),
             Some(Prompt::SaveAs { input }) => self.text_prompt("Save as:", input),
             Some(Prompt::ConfirmOverwrite { path }) => self
-                .label(format!(
-                    "{} is already here. Replace it? (y/n)",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ))
-                .color(style.danger)
+                .words(
+                    &warning,
+                    format!(
+                        "{} is already here. Replace it? (y/n)",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                )
                 .into(),
             Some(Prompt::Search { input, .. }) => self.text_prompt("Search:", input),
             Some(Prompt::BulkRename(bulk)) => self
-                .label(format!(
-                    "Renaming {}",
-                    format::count(bulk.paths.len(), "item")
-                ))
-                .color(self.style.accent)
+                .words(
+                    &asking,
+                    format!("Renaming {}", format::count(bulk.paths.len(), "item")),
+                )
+                .into(),
+            Some(Prompt::Letter { jump }) => self
+                .words(
+                    &asking,
+                    if *jump {
+                        "Go to which letter?"
+                    } else {
+                        "Which letter for this folder? Its own letter again takes it away."
+                    },
+                )
                 .into(),
             Some(Prompt::ConfirmDelete { paths }) => self
-                .label(format!(
-                    "Permanently delete {}? This cannot be undone. (y/n)",
-                    format::count(paths.len(), "item")
-                ))
-                .color(style.danger)
+                .words(
+                    &warning,
+                    format!(
+                        "Permanently delete {}? This cannot be undone. (y/n)",
+                        format::count(paths.len(), "item")
+                    ),
+                )
                 .into(),
             None => match self.job_status() {
                 // An error stays up even while something is running.
                 Some(progress) if !self.status.is_error => {
-                    self.label(progress).color(style.accent).into()
+                    self.words(&inside("progress", &[]), progress).into()
                 }
                 _ => self
-                    .label(self.status.text.as_str())
-                    .color(if self.status.is_error {
-                        style.danger
-                    } else {
-                        style.muted
-                    })
+                    .words(&self.status_message(), self.status.text.as_str())
                     .into(),
             },
         };
@@ -1087,13 +1107,14 @@ impl App {
         }
         let mut right = Row::new().spacing(SIDE_PADDING).align_y(Alignment::Center);
         if !self.pending.is_empty() {
-            right = right.push(self.label(self.pending_keys()).color(style.accent));
+            right = right.push(self.words(&inside("keys", &[]), self.pending_keys()));
         }
-        right = right.push(self.label(facts.join(" · ")).color(style.muted));
+        right = right.push(self.words(&inside("facts", &[]), facts.join(" · ")));
 
         // The last bar: its lower corners are the window's.
         let radius = self.inner_radius();
         self.bar_rounded(
+            self.part(&bar),
             row![container(left).width(Length::Fill).clip(true), right]
                 .spacing(SIDE_PADDING)
                 .align_y(Alignment::Center),
@@ -1105,17 +1126,21 @@ impl App {
         )
     }
 
+    /// How what the status bar has to say is drawn: plainly, or as an
+    /// error.
+    fn status_message(&self) -> Part {
+        self.part(&[
+            ("status", &[]),
+            ("message", when(self.status.is_error, &["error"])),
+        ])
+    }
+
     fn text_prompt<'a>(&'a self, title: &'a str, value: &'a str) -> Element<'a, Message> {
         // What is wrong with the text, or what Tab found, shows beside it.
-        let note = self
-            .label(self.status.text.as_str())
-            .color(if self.status.is_error {
-                self.style.danger
-            } else {
-                self.style.muted
-            });
+        let note = self.words(&self.status_message(), self.status.text.as_str());
+        let asking = self.part(&[("status", &[]), ("prompt", &[])]);
         row![
-            self.label(title).color(self.style.accent),
+            self.words(&asking, title),
             text_input("", value)
                 .id(PROMPT_ID)
                 .on_input(Message::PromptInput)
@@ -1143,15 +1168,21 @@ impl App {
         dimmed: bool,
         on_press: Message,
     ) -> iced::widget::Button<'a, Message> {
-        let round = self.style.radius;
         let style = &self.style;
-        let (selection, hover) = (style.selection, style.border);
-        let text_color = if dimmed { style.muted } else { style.text };
-        let icon_color = if active { style.accent } else { style.muted };
+        let mut states: Vec<&str> = Vec::new();
+        if active {
+            states.push("active");
+        }
+        if dimmed {
+            states.push("dimmed");
+        }
+        let sidebar: [Node<'_>; 1] = [("sidebar", &[])];
+        let (idle, hover) = self.pressable(&sidebar, "row", &states);
+        let picture = self.part(&[sidebar[0], ("row", &states), ("icon", &[])]);
         button(
             row![
-                self.place_icon(icon, icon_color),
-                container(self.label(name)).clip(true)
+                self.place_icon(icon, picture.color),
+                container(self.shaped(&idle, name, 0.0)).clip(true)
             ]
             .spacing(ICON_GAP)
             .height(Length::Fill)
@@ -1161,43 +1192,41 @@ impl App {
         .height(style.row_height)
         .padding(Padding::from([0.0, SIDE_PADDING - PILL_INSET]))
         .on_press(on_press)
-        .style(move |_, status| button::Style {
-            background: match (active, status) {
-                (true, _) => Some(Background::Color(selection)),
-                (false, button::Status::Hovered | button::Status::Pressed) => {
-                    Some(Background::Color(hover))
-                }
-                _ => None,
-            },
-            text_color,
-            border: Border {
-                radius: round.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
+        .style(move |_, status| {
+            let look = match status {
+                button::Status::Hovered | button::Status::Pressed => hover,
+                _ => idle,
+            };
+            button::Style {
+                background: look.fill(),
+                text_color: look.color,
+                border: look.border,
+                ..button::Style::default()
+            }
         })
     }
 
     /// The small title over a group of sidebar entries.
     fn sidebar_heading<'a>(&'a self, title: &'a str) -> Element<'a, Message> {
         let style = &self.style;
-        container(
-            self.label(title)
-                .size(style.font_size - 2.0)
-                .color(style.muted),
-        )
-        .height(style.row_height)
-        .padding(Padding {
-            left: SIDE_PADDING - PILL_INSET,
-            bottom: 4.0,
-            ..Padding::ZERO
-        })
-        .align_y(Alignment::End)
-        .into()
+        let look = self.part(&[("sidebar", &[]), ("heading", &[])]);
+        container(self.shaped(&look, title, -2.0).color(look.color))
+            .height(style.row_height)
+            .padding(Padding {
+                left: SIDE_PADDING - PILL_INSET,
+                bottom: 4.0,
+                ..Padding::ZERO
+            })
+            .align_y(Alignment::End)
+            .into()
     }
 
     fn eject_button(&self, on_press: Message) -> Element<'_, Message> {
-        self.icon_button(Icon::Eject, false, on_press)
+        self.icon_button(
+            Icon::Eject,
+            self.pressable(&[("sidebar", &[])], "button", &[]),
+            on_press,
+        )
     }
 
     fn sidebar(&self) -> Element<'_, Message> {
@@ -1227,6 +1256,19 @@ impl App {
                 false,
                 Message::GoTo(mark.path.clone()),
             ));
+        }
+
+        for (group, places) in &self.place_groups {
+            entries = entries.push(self.sidebar_heading(group));
+            for place in places {
+                entries = entries.push(self.sidebar_entry(
+                    Icon::Folder,
+                    &place.name,
+                    place.path == *cwd,
+                    false,
+                    Message::GoTo(place.path.clone()),
+                ));
+            }
         }
 
         // Drives: the mounted ones in full colour with a button to eject,
@@ -1273,16 +1315,22 @@ impl App {
             entries = entries.push(line);
         }
 
-        self.side_pane(entries.into(), self.config.layout.sidebar_width)
+        self.side_pane("sidebar", entries.into(), self.config.layout.sidebar_width)
     }
 
-    fn side_pane<'a>(&self, content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
-        let color = self.style.surface;
+    /// A pane beside the files: the sidebar, the parent column, the preview.
+    fn side_pane<'a>(
+        &self,
+        part: &'static str,
+        content: Element<'a, Message>,
+        width: f32,
+    ) -> Element<'a, Message> {
+        let look = self.part(&[(part, &[])]);
         container(content)
             .width(width)
             .height(Length::Fill)
             .clip(true)
-            .style(move |_| container::Style::default().background(color))
+            .style(move |_| panel(&look))
             .into()
     }
 
@@ -1335,6 +1383,7 @@ impl App {
         // The column sorted by carries an arrow, and a click on a title
         // sorts by it.
         let (sorted_by, reversed) = self.sort_for(&browser.cwd);
+        let files: [Node<'_>; 1] = [("files", &[])];
         let title = |name: &'static str, sort: dhd_config::Sort| {
             let sorted = sorted_by == sort;
             let text = match (sorted, reversed) {
@@ -1342,9 +1391,8 @@ impl App {
                 (true, false) => format!("{name} ↑"),
                 (true, true) => format!("{name} ↓"),
             };
-            self.label(text)
-                .size(style.font_size - 1.0)
-                .color(if sorted { style.text } else { style.muted })
+            let look = self.part(&[files[0], ("heading", when(sorted, &["sorted"]))]);
+            self.shaped(&look, text, -1.0).color(look.color)
         };
         let click = |content: Element<'a, Message>, sort| {
             mouse_area(content)
@@ -1386,7 +1434,8 @@ impl App {
             .align_y(Alignment::Center);
 
         let body: Element<'_, Message> = if browser.entries.is_empty() {
-            container(self.label("Empty folder").color(style.muted))
+            let note = self.part(&[files[0], ("note", &[])]);
+            container(self.words(&note, "Empty folder"))
                 .center(Length::Fill)
                 .into()
         } else {
@@ -1406,21 +1455,27 @@ impl App {
         let mut list = Column::new().width(Length::Fill).height(Length::Fill);
         if titled {
             let home = dirs::home_dir();
-            let color = style.surface;
+            let look = self.part(&[files[0], ("title", when(focused, &["focused"]))]);
             list = list.push(
-                container(
-                    self.label(format::tilde(&browser.cwd, home.as_deref()))
-                        .color(if focused { style.accent } else { style.muted }),
-                )
-                .width(Length::Fill)
-                .height(style.row_height)
-                .padding(self.list_padding())
-                .align_y(Alignment::Center)
-                .clip(true)
-                .style(move |_| container::Style::default().background(color)),
+                container(self.words(&look, format::tilde(&browser.cwd, home.as_deref())))
+                    .width(Length::Fill)
+                    .height(style.row_height)
+                    .padding(self.list_padding())
+                    .align_y(Alignment::Center)
+                    .clip(true)
+                    .style(move |_| container::Style {
+                        background: look.fill(),
+                        border: look.border,
+                        ..container::Style::default()
+                    }),
             );
         }
-        list.push(header).push(body).into()
+        let look = self.part(&files);
+        container(list.push(header).push(body))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| panel(&look))
+            .into()
     }
 
     /// Only the rows near the visible part of the list are built; spacers
@@ -1455,7 +1510,7 @@ impl App {
             .as_ref()
             .filter(|peek| browser.cwd.parent() == Some(peek.path.as_path()))
         else {
-            return self.side_pane(Space::new().into(), width);
+            return self.side_pane("parent", Space::new().into(), width);
         };
 
         let current = browser.cwd.file_name().and_then(|name| name.to_str());
@@ -1475,36 +1530,35 @@ impl App {
         let mut rows = Column::new().push(Space::new().height(style.row_height));
         for (index, name) in peek.names.iter().enumerate().skip(first).take(fits) {
             let is_here = Some(index) == here;
-            let (selection, hover) = (style.selection, style.border);
-            let text_color = match (is_here, name.is_dir) {
-                (true, _) => style.accent,
-                (false, true) => style.text,
-                (false, false) => style.muted,
-            };
+            let mut states: Vec<&str> = Vec::new();
+            if is_here {
+                states.push("current");
+            }
+            if name.is_dir {
+                states.push("folder");
+            }
+            let (idle, hover) = self.pressable(&[("parent", &[])], "row", &states);
             let suffix = if name.is_dir { "/" } else { "" };
-            let cell = container(
-                self.label(format!("{}{suffix}", name.name))
-                    .color(text_color),
-            )
-            .height(Length::Fill)
-            .align_y(Alignment::Center)
-            .clip(true);
+            let cell = container(self.shaped(&idle, format!("{}{suffix}", name.name), 0.0))
+                .height(Length::Fill)
+                .align_y(Alignment::Center)
+                .clip(true);
 
             let mut item = button(cell)
                 .width(Length::Fill)
                 .height(style.row_height)
                 .padding(Padding::from([0.0, SIDE_PADDING]))
-                .style(move |_, status| button::Style {
-                    background: match (is_here, status) {
-                        (true, _) => Some(Background::Color(selection)),
-                        (false, button::Status::Hovered | button::Status::Pressed) => {
-                            Some(Background::Color(hover))
-                        }
-                        _ => None,
-                    },
-                    text_color,
-                    border: Border::default(),
-                    ..button::Style::default()
+                .style(move |_, status| {
+                    let look = match status {
+                        button::Status::Hovered | button::Status::Pressed => hover,
+                        _ => idle,
+                    };
+                    button::Style {
+                        background: look.fill(),
+                        text_color: look.color,
+                        border: look.border,
+                        ..button::Style::default()
+                    }
                 });
             if name.is_dir && !is_here {
                 item = item.on_press(Message::GoTo(peek.path.join(&name.name)));
@@ -1512,7 +1566,7 @@ impl App {
             rows = rows.push(item);
         }
 
-        self.side_pane(rows.into(), width)
+        self.side_pane("parent", rows.into(), width)
     }
 
     fn file_row<'a>(
@@ -1522,10 +1576,32 @@ impl App {
         index: usize,
         entry: &'a Entry,
     ) -> Element<'a, Message> {
-        let round = self.style.radius;
         let style = &self.style;
-        let under_cursor = index == browser.cursor;
         let marked = browser.marked.contains(&entry.path);
+
+        // What the row is, for the theme's rules: under the cursor, in a
+        // pane without the keyboard, marked, a folder, under the mouse.
+        // Told of the mouse on every move, not only on entering, since the
+        // rows shift under a still mouse when the list scrolls.
+        let mut states: Vec<&str> = Vec::with_capacity(5);
+        if index == browser.cursor {
+            states.push("selected");
+        }
+        if !focused {
+            states.push("unfocused");
+        }
+        if marked {
+            states.push("marked");
+        }
+        if entry.is_dir {
+            states.push("folder");
+        }
+        if self.hover == Some(Hover::Row(browser.id, index)) {
+            states.push("hover");
+        }
+        let row: [Node<'_>; 2] = [("files", &[]), ("row", &states)];
+        let look = self.part(&row);
+        let inside = |leaf: &'static str| self.part(&[row[0], row[1], (leaf, &[])]);
 
         let mut suffix = String::new();
         if let Some(target) = &entry.link_target {
@@ -1534,13 +1610,14 @@ impl App {
 
         // The icon says what the entry is; a tick stands in once it is
         // marked.
-        let name_color = if marked { style.marked } else { style.text };
+        let picture = inside("icon");
         let icon = if marked {
-            self.icon(Icon::Check, style.marked)
+            self.icon(Icon::Check, picture.color)
         } else {
-            self.entry_icon(entry)
+            self.entry_icon(entry, picture.color)
         };
 
+        let name_look = inside("name");
         let found = self
             .active_query()
             .and_then(|query| search::find(&entry.name, query));
@@ -1549,19 +1626,18 @@ impl App {
             Some(range) => {
                 let spans: Vec<text::Span<'a, (), iced::Font>> = vec![
                     span(&entry.name[..range.start]),
-                    span(&entry.name[range.clone()]).background(style.search),
+                    marked_span(&entry.name[range.clone()], &inside("match")),
                     span(format!("{}{suffix}", &entry.name[range.end..])),
                 ];
                 rich_text(spans)
-                    .size(style.font_size)
-                    .font(style.font)
-                    .color(name_color)
+                    .size(name_look.sized(0.0))
+                    .font(name_look.font)
+                    .color(name_look.color)
                     .wrapping(text::Wrapping::None)
                     .into()
             }
             None => self
-                .label(format!("{}{suffix}", entry.name))
-                .color(name_color)
+                .words(&name_look, format!("{}{suffix}", entry.name))
                 .into(),
         };
         let size = if entry.is_dir {
@@ -1581,29 +1657,18 @@ impl App {
         .align_y(Alignment::Center);
         if columns.size {
             line = line.push(
-                self.label(size)
-                    .color(style.muted)
+                self.words(&inside("size"), size)
                     .width(self.size_column())
                     .align_x(Alignment::End),
             );
         }
         if columns.date {
             line = line.push(
-                self.label(format::date(entry.modified))
-                    .color(style.muted)
+                self.words(&inside("date"), format::date(entry.modified))
                     .width(self.date_column()),
             );
         }
 
-        // The row the mouse is over is tinted, fainter than either cursor.
-        let hovered = self.hover == Some(Hover::Row(browser.id, index));
-        let hover = faint(style.background, style.selection);
-        // The cursor of a pane without the keyboard is drawn fainter.
-        let selection = if focused {
-            style.selection
-        } else {
-            style.border
-        };
         // The highlight is a rounded shape that stops short of the pane's
         // edges; the padding inside and outside it adds up to the list's.
         let pill = container(line)
@@ -1613,15 +1678,8 @@ impl App {
             .align_y(Alignment::Center)
             .clip(true)
             .style(move |_| container::Style {
-                background: match (under_cursor, hovered) {
-                    (true, _) => Some(Background::Color(selection)),
-                    (false, true) => Some(Background::Color(hover)),
-                    (false, false) => None,
-                },
-                border: Border {
-                    radius: round.into(),
-                    ..Border::default()
-                },
+                background: look.fill(),
+                border: look.border,
                 ..container::Style::default()
             });
         let cell = container(pill)
@@ -1635,8 +1693,6 @@ impl App {
             });
 
         let browser = browser.id;
-        // Told on every move, not only on entering: the rows shift under a
-        // still mouse when the list scrolls.
         mouse_area(cell)
             .on_press(Message::RowPressed { browser, index })
             .on_double_click(Message::RowOpened { browser, index })
@@ -1653,9 +1709,16 @@ impl App {
         let width = self.config.layout.preview_width;
 
         let Some(entry) = self.browser().current() else {
-            return self.side_pane(Space::new().into(), width);
+            return self.side_pane("preview", Space::new().into(), width);
         };
         let content = self.previews.content_for(entry);
+        let pane: [Node<'_>; 1] = [("preview", &[])];
+        let inside = |leaf: &'static str, states: &[&str]| self.part(&[pane[0], (leaf, states)]);
+        let (label, value, note) = (
+            inside("label", &[]),
+            inside("value", &[]),
+            inside("note", &[]),
+        );
 
         let kind = match (entry.is_symlink, entry.is_dir) {
             (true, true) => "Link to folder",
@@ -1688,27 +1751,20 @@ impl App {
         }
 
         let mut details = Column::new().spacing(4).padding(SIDE_PADDING);
+        let title = inside("title", when(entry.is_dir, &["folder"]));
         details = details.push(
             text(entry.name.as_str())
-                .size(style.font_size + 2.0)
-                .font(style.font)
-                .color(if entry.is_dir {
-                    style.accent
-                } else {
-                    style.text
-                })
+                .size(title.sized(2.0))
+                .font(title.font)
+                .color(title.color)
                 .wrapping(text::Wrapping::WordOrGlyph),
         );
         details = details.push(Space::new().height(4));
-        for (title, value) in facts {
+        for (title, fact) in facts {
             details = details.push(
                 row![
-                    self.label(title)
-                        .color(style.muted)
-                        .width(style.font_size * 5.0),
-                    text(value)
-                        .size(style.font_size)
-                        .font(style.font)
+                    self.words(&label, title).width(style.font_size * 5.0),
+                    self.words(&value, fact)
                         .width(Length::Fill)
                         .wrapping(text::Wrapping::WordOrGlyph),
                 ]
@@ -1720,10 +1776,7 @@ impl App {
             // Still being worked out.
             None => Space::new().into(),
             Some(Content::Nothing(reason)) => container(
-                text(reason.as_str())
-                    .size(style.font_size)
-                    .font(style.font)
-                    .color(style.muted)
+                self.words(&note, reason.as_str())
                     .wrapping(text::Wrapping::WordOrGlyph),
             )
             .padding(SIDE_PADDING)
@@ -1738,14 +1791,15 @@ impl App {
                     spans.push(span("\n"));
                 }
                 if *truncated {
-                    spans.push(span("…").color(style.muted));
+                    spans.push(span("…").color(note.color));
                 }
+                let look = inside("text", &[]);
                 scrollable(
                     container(
                         rich_text(spans)
-                            .size(style.font_size - 1.0)
+                            .size(look.sized(-1.0))
                             .font(iced::Font::MONOSPACE)
-                            .color(style.text)
+                            .color(look.color)
                             .wrapping(text::Wrapping::None),
                     )
                     .padding(SIDE_PADDING),
@@ -1754,18 +1808,22 @@ impl App {
                 .height(Length::Fill)
                 .into()
             }
-            Some(Content::Text(lines)) => scrollable(
-                container(
-                    text(lines.as_str())
-                        .size(style.font_size - 1.0)
-                        .font(iced::Font::MONOSPACE)
-                        .wrapping(text::Wrapping::None),
+            Some(Content::Text(lines)) => {
+                let look = inside("text", &[]);
+                scrollable(
+                    container(
+                        text(lines.as_str())
+                            .size(look.sized(-1.0))
+                            .font(iced::Font::MONOSPACE)
+                            .color(look.color)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding(SIDE_PADDING),
                 )
-                .padding(SIDE_PADDING),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            }
             // As wide as the pane, or as tall, whichever it reaches first,
             // and kept at the top.
             Some(Content::Picture { handle, .. }) => {
@@ -1778,27 +1836,21 @@ impl App {
             Some(Content::Directory { names, total }) => {
                 let mut rows = Column::new();
                 if names.is_empty() {
-                    rows = rows.push(self.label("Empty folder").color(style.muted));
+                    rows = rows.push(self.words(&note, "Empty folder"));
                 }
+                let (file, folder) = (inside("entry", &[]), inside("entry", &["folder"]));
                 for name in names {
                     let suffix = if name.is_dir { "/" } else { "" };
+                    let look = if name.is_dir { &folder } else { &file };
                     rows = rows.push(
-                        container(self.label(format!("{}{suffix}", name.name)).color(
-                            if name.is_dir {
-                                style.accent
-                            } else {
-                                style.text
-                            },
-                        ))
-                        .height(style.row_height)
-                        .align_y(Alignment::Center),
+                        container(self.words(look, format!("{}{suffix}", name.name)))
+                            .height(style.row_height)
+                            .align_y(Alignment::Center),
                     );
                 }
                 if *total > names.len() {
-                    rows = rows.push(
-                        self.label(format!("… and {} more", total - names.len()))
-                            .color(style.muted),
-                    );
+                    rows =
+                        rows.push(self.words(&note, format!("… and {} more", total - names.len())));
                 }
                 scrollable(container(rows).padding(Padding::from([4.0, SIDE_PADDING])))
                     .width(Length::Fill)
@@ -1808,6 +1860,7 @@ impl App {
         };
 
         self.side_pane(
+            "preview",
             column![
                 details,
                 self.horizontal_line(),
@@ -1819,14 +1872,27 @@ impl App {
     }
 }
 
-/// A tint for the row under the mouse: part of the way from what is behind
-/// it to the colour of the cursor's row.
-fn faint(behind: Color, selection: Color) -> Color {
-    let mix = |from: f32, to: f32| from + (to - from) * 0.45;
-    Color {
-        r: mix(behind.r, selection.r),
-        g: mix(behind.g, selection.g),
-        b: mix(behind.b, selection.b),
-        a: 1.0,
+/// The states a part is in when it has one or none: `when(sorted,
+/// &["sorted"])`.
+fn when<'a>(on: bool, states: &'a [&'a str]) -> &'a [&'a str] {
+    if on { states } else { &[] }
+}
+
+/// A part that holds others, as a container draws it.
+fn panel(look: &Part) -> container::Style {
+    container::Style {
+        background: look.fill(),
+        text_color: Some(look.color),
+        border: look.border,
+        ..container::Style::default()
     }
+}
+
+/// The letters a search matched, picked out as the theme has it.
+fn marked_span<'a>(content: &'a str, look: &Part) -> text::Span<'a, (), iced::Font> {
+    let mut found = span(content).color(look.color).border(look.border);
+    if let Some(fill) = look.background {
+        found = found.background(fill);
+    }
+    found
 }

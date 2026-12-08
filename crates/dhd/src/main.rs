@@ -32,6 +32,8 @@ Options:
       --print-theme <NAME>
                        Print a built-in theme's CSS, to start one of your own
                        from: dhd --print-theme nord > ~/.config/dhd/themes/mine.css
+                       The name base prints the rules every theme starts from: each
+                       part of the window a theme can restyle, and how
   -h, --help           Print help
   -V, --version        Print version
 
@@ -119,8 +121,12 @@ impl Args {
                 }
                 "--print-theme" => {
                     let name = raw.next().ok_or("--print-theme needs a theme's name")?;
-                    let css = dhd_config::themes::builtin(&name)
-                        .ok_or(format!("no built-in theme called {name}; see --themes"))?;
+                    let css = if name == "base" {
+                        dhd_config::look::BASE
+                    } else {
+                        dhd_config::themes::builtin(&name)
+                            .ok_or(format!("no built-in theme called {name}; see --themes"))?
+                    };
                     say(css);
                     std::process::exit(0);
                 }

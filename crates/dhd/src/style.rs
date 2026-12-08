@@ -1,36 +1,66 @@
 //! The resolved look of the app: iced colours, font and metrics built from
 //! the `[theme]` section of the config.
 
+use dhd_config::look::{Look, Node};
 use dhd_core::highlight;
 use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use iced::theme::Palette;
-use iced::{Color, Font};
+use iced::{Background, Border, Color, Font, font};
+
+/// The look of one part of the window, as the theme's rules leave it.
+#[derive(Debug, Clone, Copy)]
+pub struct Part {
+    /// What is behind it, if anything of its own.
+    pub background: Option<Color>,
+    /// The colour of its text and icons.
+    pub color: Color,
+    pub border: Border,
+    pub font: Font,
+    size: f32,
+    /// The size is a rule's word for this very part.
+    size_is_own: bool,
+}
+
+impl Part {
+    /// The size of its text. `offset` is how much larger than the text
+    /// around it this part is drawn (a heading a little smaller, a title a
+    /// little larger) for as long as no rule gives it a size of its own.
+    pub fn sized(&self, offset: f32) -> f32 {
+        if self.size_is_own {
+            self.size
+        } else {
+            (self.size + offset).max(6.0)
+        }
+    }
+
+    pub fn fill(&self) -> Option<Background> {
+        self.background.map(Background::Color)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Style {
     pub font: Font,
     pub font_size: f32,
     pub row_height: f32,
-    /// How round highlights and buttons are.
-    pub radius: f32,
 
+    // The colours the window as a whole is drawn in. Each part's own come
+    // from the theme's rules, through [`Style::part`].
     pub background: Color,
-    pub surface: Color,
     pub text: Color,
-    pub muted: Color,
     pub accent: Color,
-    pub selection: Color,
-    pub marked: Color,
-    pub search: Color,
     pub border: Color,
     pub danger: Color,
+    pub marked: Color,
 
     /// The colour theme for code previews, by name.
     pub syntax: String,
     /// Set when the configured syntax theme does not exist.
     pub syntax_warning: Option<String>,
+    /// The theme's rules for the parts of the window.
+    look: Arc<Look>,
 }
 
 /// Picks the code colour theme: the configured one, or one that suits the
@@ -66,25 +96,60 @@ fn syntax_theme(theme: &dhd_config::Theme) -> (String, Option<String>) {
 }
 
 impl Style {
+    /// The look of a theme with no rules of its own.
+    #[cfg(test)]
     pub fn new(theme: &dhd_config::Theme) -> Self {
+        Self::with_look(theme, theme.look())
+    }
+
+    pub fn with_look(theme: &dhd_config::Theme, look: Look) -> Self {
         let (syntax, syntax_warning) = syntax_theme(theme);
         Self {
+            look: Arc::new(look),
             font: font_named(&theme.font),
             font_size: theme.font_size,
             row_height: theme.row_height,
-            radius: theme.radius,
             background: color(theme.background),
-            surface: color(theme.surface),
             text: color(theme.text),
-            muted: color(theme.muted),
             accent: color(theme.accent),
-            selection: color(theme.selection),
-            marked: color(theme.marked),
-            search: color(theme.search),
             border: color(theme.border),
+            marked: color(theme.marked),
             danger: color(theme.danger),
             syntax,
             syntax_warning,
+        }
+    }
+
+    /// The look of the part at the end of `path`: each part on the way in,
+    /// with the states it is in. `themes/base.css` in dhd-config lists them.
+    pub fn part(&self, path: &[Node<'_>]) -> Part {
+        let props = self.look.props(path);
+        let mut font = self.font;
+        if let Some(bold) = props.bold {
+            font.weight = if bold {
+                font::Weight::Bold
+            } else {
+                font::Weight::Normal
+            };
+        }
+        if let Some(italic) = props.italic {
+            font.style = if italic {
+                font::Style::Italic
+            } else {
+                font::Style::Normal
+            };
+        }
+        Part {
+            background: props.background.filter(|fill| fill.a > 0).map(color),
+            color: props.color.map_or(self.text, color),
+            border: Border {
+                color: props.border_color.map_or(self.border, color),
+                width: props.border_width.unwrap_or(0.0),
+                radius: props.border_radius.unwrap_or(0.0).into(),
+            },
+            font,
+            size: props.font_size.unwrap_or(self.font_size),
+            size_is_own: props.font_size_is_own,
         }
     }
 

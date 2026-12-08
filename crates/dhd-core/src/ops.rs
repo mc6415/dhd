@@ -172,30 +172,90 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf> {
     Ok(dest)
 }
 
-/// Creates a directory called `name` in `parent`.
-pub fn create_dir(parent: &Path, name: &str) -> Result<PathBuf> {
-    validate_name(name)?;
-    let dest = parent.join(name);
+/// What [`create`] made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Created {
+    /// The file or folder asked for.
+    pub path: PathBuf,
+    /// The outermost thing that was not there before: `path` itself, or the
+    /// first of the folders made on the way to it. Taking this away takes
+    /// away everything that was made.
+    pub top: PathBuf,
+}
+
+/// Makes an empty file, or a folder, under `parent`. `input` is a name or a
+/// path of names (`notes/2026/plan.txt`): folders on the way that are not
+/// there are made too. A path ending in `/` asks for a folder whatever
+/// `folder` says. Never writes over something that is there.
+pub fn create(parent: &Path, input: &str, folder: bool) -> Result<Created> {
+    let folder = folder || input.ends_with('/');
+    let names: Vec<&str> = input.trim_end_matches('/').split('/').collect();
+    // An empty name is a doubled or a leading slash: paths start here.
+    if input.starts_with('/') {
+        return Err(Error::InvalidName(input.to_string()));
+    }
+    for name in &names {
+        validate_name(name)?;
+    }
+    let dest = names
+        .iter()
+        .fold(parent.to_path_buf(), |path, name| path.join(name));
     if fs::symlink_metadata(&dest).is_ok() {
         return Err(Error::AlreadyExists(dest));
     }
-    fs::create_dir(&dest).map_err(|e| Error::io(&dest, e))?;
-    Ok(dest)
+
+    let mut made: Vec<PathBuf> = Vec::new();
+    let result = (|| {
+        let mut at = parent.to_path_buf();
+        for name in &names[..names.len() - 1] {
+            at.push(name);
+            match fs::metadata(&at) {
+                Ok(found) if found.is_dir() => {}
+                // A file is in the way of the folder.
+                Ok(_) => return Err(Error::AlreadyExists(at)),
+                Err(_) => {
+                    fs::create_dir(&at).map_err(|e| Error::io(&at, e))?;
+                    made.push(at.clone());
+                }
+            }
+        }
+        if folder {
+            fs::create_dir(&dest).map_err(|e| Error::io(&dest, e))?;
+        } else {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dest)
+                .map_err(|e| Error::io(&dest, e))?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(Created {
+            top: made.first().cloned().unwrap_or_else(|| dest.clone()),
+            path: dest,
+        }),
+        Err(error) => {
+            // Leave nothing half made: the folders are empty, and only
+            // empty ones go.
+            for folder in made.iter().rev() {
+                let _ = fs::remove_dir(folder);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Creates a directory called `name` in `parent`.
+pub fn create_dir(parent: &Path, name: &str) -> Result<PathBuf> {
+    validate_name(name)?;
+    create(parent, name, true).map(|created| created.path)
 }
 
 /// Makes an empty file. Never writes over something that is there.
 pub fn create_file(parent: &Path, name: &str) -> Result<PathBuf> {
     validate_name(name)?;
-    let dest = parent.join(name);
-    if fs::symlink_metadata(&dest).is_ok() {
-        return Err(Error::AlreadyExists(dest));
-    }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest)
-        .map_err(|e| Error::io(&dest, e))?;
-    Ok(dest)
+    create(parent, name, false).map(|created| created.path)
 }
 
 /// A path in `dest_dir` that does not exist yet: `name` itself, or
@@ -593,6 +653,47 @@ mod tests {
             dir.path().join("c")
         );
         assert_eq!(fs::read_to_string(dir.path().join("b")).unwrap(), "b");
+    }
+
+    #[test]
+    fn files_and_folders_are_made_along_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        // A file in folders that are not there yet.
+        let made = create(root, "notes/2026/plan.txt", false).unwrap();
+        assert_eq!(made.path, root.join("notes/2026/plan.txt"));
+        assert_eq!(made.top, root.join("notes"));
+        assert!(made.path.is_file());
+
+        // Beside it, only the new part is new.
+        let made = create(root, "notes/2026/todo.txt", false).unwrap();
+        assert_eq!(made.top, made.path);
+        let made = create(root, "notes/2027/jan", true).unwrap();
+        assert_eq!(made.top, root.join("notes/2027"));
+        assert!(made.path.is_dir());
+
+        // A closing slash asks for a folder, from either key.
+        let made = create(root, "src/lib/", false).unwrap();
+        assert!(made.path.is_dir());
+        assert_eq!(made.path, root.join("src/lib"));
+
+        // Nothing is written over, and nothing is left half made.
+        assert!(matches!(
+            create(root, "notes/2026/plan.txt", false),
+            Err(Error::AlreadyExists(_))
+        ));
+        assert!(matches!(
+            create(root, "notes/2026/plan.txt/inside", false),
+            Err(Error::AlreadyExists(_))
+        ));
+        for bad in ["/etc/x", "a//b", "a/../b", "", "/", "a/./b"] {
+            assert!(
+                matches!(create(root, bad, false), Err(Error::InvalidName(_))),
+                "{bad:?}"
+            );
+        }
+        assert!(!root.join("a").exists());
     }
 
     #[test]

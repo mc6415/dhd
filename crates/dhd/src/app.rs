@@ -301,6 +301,11 @@ pub enum Prompt {
     ConfirmDelete {
         paths: Vec<PathBuf>,
     },
+    /// Waiting for a letter: to go to the folder that has it (`jump`), or
+    /// to give it to the folder being shown.
+    Letter {
+        jump: bool,
+    },
     /// Searching as you type. `origin` is where the cursor was when the
     /// prompt opened, so Escape can put it back.
     Search {
@@ -366,10 +371,12 @@ enum Op {
         sources: Vec<PathBuf>,
         archive: PathBuf,
     },
-    /// Takes back an earlier operation, named by `what`.
+    /// Takes back an earlier operation, named by `what`; or, for `redo`,
+    /// does again one that was taken back.
     Undo {
         what: &'static str,
         step: Undo,
+        redo: bool,
     },
 }
 
@@ -397,6 +404,19 @@ pub struct OpDone {
     consumed_cut: bool,
     /// How to take it back, and what to call it: "copy", "rename".
     undo: Option<(&'static str, Undo)>,
+    /// Whether it was something new, or an undo or a redo of something.
+    turn: Turn,
+}
+
+/// What an operation was, which decides where its way back is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// Something new: it can be undone, and nothing is left to redo.
+    Fresh,
+    /// An undo: what it did can be redone.
+    Undone,
+    /// A redo: what it did can be undone again.
+    Redone,
 }
 
 impl OpDone {
@@ -421,7 +441,8 @@ impl Op {
             Op::NewDir { .. } | Op::NewFile { .. } => "Creating",
             Op::Extract(_) | Op::ExtractTo { .. } => "Extracting",
             Op::Compress { .. } => "Compressing",
-            Op::Undo { .. } => "Undoing",
+            Op::Undo { redo: false, .. } => "Undoing",
+            Op::Undo { redo: true, .. } => "Redoing",
         }
     }
 
@@ -458,6 +479,7 @@ impl Op {
                 focus: report.done.first().filter(|p| p.exists()).cloned(),
                 consumed_cut: is_cut && report.is_clean() && !report.cancelled,
                 undo: None,
+                turn: Turn::Fresh,
             }
         };
         let single = |result: dhd_core::Result<PathBuf>, verb: &str| match result {
@@ -471,6 +493,7 @@ impl Op {
                 focus: Some(path),
                 consumed_cut: false,
                 undo: None,
+                turn: Turn::Fresh,
             },
             Err(error) => OpDone {
                 job: 0,
@@ -479,6 +502,7 @@ impl Op {
                 focus: None,
                 consumed_cut: false,
                 undo: None,
+                turn: Turn::Fresh,
             },
         };
         // What a single thing made is taken back by binning it.
@@ -488,6 +512,41 @@ impl Op {
                 .ok()
                 .map(|path| Undo::Discard(vec![path.clone()]))
         };
+
+        // A name, or a path of names: the folders on the way are made too.
+        let create =
+            |parent: &Path, name: &str, folder: bool| match ops::create(parent, name, folder) {
+                Ok(created) => {
+                    let shown = created.path.strip_prefix(parent).unwrap_or(&created.path);
+                    let folder = created.path.is_dir();
+                    OpDone {
+                        job: 0,
+                        message: format!(
+                            "Created {}{}",
+                            shown.display(),
+                            if folder && shown.components().count() > 1 {
+                                "/"
+                            } else {
+                                ""
+                            }
+                        ),
+                        is_error: false,
+                        // The part of it that is listed here.
+                        focus: shown
+                            .components()
+                            .next()
+                            .map(|first| parent.join(first.as_os_str())),
+                        consumed_cut: false,
+                        undo: None,
+                        turn: Turn::Fresh,
+                    }
+                    .undoable(
+                        if folder { "new folder" } else { "new file" },
+                        Some(Undo::Discard(vec![created.top])),
+                    )
+                }
+                Err(error) => single(Err(error), "Created"),
+            };
 
         match self {
             Op::Copy { sources, dest } => {
@@ -521,16 +580,8 @@ impl Op {
                 let undo = Undo::of_moves(&report);
                 batch("Renamed", report, false).undoable("rename", undo)
             }
-            Op::NewDir { parent, name } => {
-                let created = ops::create_dir(&parent, &name);
-                let undo = made(&created);
-                single(created, "Created").undoable("new folder", undo)
-            }
-            Op::NewFile { parent, name } => {
-                let created = ops::create_file(&parent, &name);
-                let undo = made(&created);
-                single(created, "Created").undoable("new file", undo)
-            }
+            Op::NewDir { parent, name } => create(&parent, &name, true),
+            Op::NewFile { parent, name } => create(&parent, &name, false),
             Op::Extract(archives) => {
                 let report = archive::extract_all(&archives, control);
                 let undo = Undo::Discard(report.done.clone());
@@ -558,22 +609,29 @@ impl Op {
                 let undo = made(&created);
                 single(created, "Created").undoable("archive", undo)
             }
-            Op::Undo { what, step } => {
-                let how = match step {
-                    Undo::Discard(_) => "moved to the trash",
-                    Undo::MoveBack(_) => "put back",
-                    Undo::Restore(_) => "restored from the trash",
+            Op::Undo { what, step, redo } => {
+                let how = match (&step, redo) {
+                    (Undo::Discard(_), _) => "moved to the trash",
+                    (Undo::MoveBack(_), false) => "put back",
+                    (Undo::MoveBack(_), true) => "moved again",
+                    (Undo::Restore(_), false) => "restored from the trash",
+                    (Undo::Restore(_), true) => "brought back",
+                };
+                let (did, to) = if redo {
+                    ("Redid", "redo")
+                } else {
+                    ("Undid", "undo")
                 };
                 let report = step.apply(bin, control);
                 let message = match (report.done.len(), report.failed.first()) {
-                    (0, Some((_, error))) => format!("Could not undo the {what}: {error}"),
-                    (0, None) => format!("Nothing was left of the {what} to undo"),
+                    (0, Some((_, error))) => format!("Could not {to} the {what}: {error}"),
+                    (0, None) => format!("Nothing was left of the {what} to {to}"),
                     (done, Some((_, error))) => format!(
-                        "Undid the {what}: {} {how}, {} failed: {error}",
+                        "{did} the {what}: {} {how}, {} failed: {error}",
                         count(done, "item"),
                         report.failed.len()
                     ),
-                    (done, None) => format!("Undid the {what}: {} {how}", count(done, "item")),
+                    (done, None) => format!("{did} the {what}: {} {how}", count(done, "item")),
                 };
                 OpDone {
                     job: 0,
@@ -584,7 +642,9 @@ impl Op {
                         _ => report.done.first().cloned(),
                     },
                     consumed_cut: false,
-                    undo: None,
+                    // The way back from this, for the other list.
+                    undo: step.inverse(&report).map(|back| (what, back)),
+                    turn: if redo { Turn::Redone } else { Turn::Undone },
                 }
             }
         }
@@ -633,6 +693,11 @@ pub struct App {
     bin: Arc<dyn Bin>,
     /// The operations that can be taken back, the newest last.
     undo_stack: Vec<(&'static str, Undo)>,
+    /// What was taken back and can be done again, the newest last.
+    redo_stack: Vec<(&'static str, Undo)>,
+    /// Folders given a letter to come back by, and where that is kept.
+    pub(crate) letters: std::collections::BTreeMap<char, PathBuf>,
+    letters_file: Option<PathBuf>,
     last_job_id: u64,
 
     /// Shared by every tab and pane, so files can be carried between them.
@@ -661,6 +726,10 @@ pub struct App {
     session_file: Option<PathBuf>,
     pub(crate) status: Status,
     pub(crate) places: Vec<Place>,
+    /// Folders plugins put in the sidebar under headings of their own.
+    pub(crate) place_groups: Vec<(String, Vec<Place>)>,
+    /// The list a plugin is asking the user to choose from, by its number.
+    plugin_pick: Option<u64>,
     /// Folders bookmarked while running, listed under the places.
     pub(crate) bookmarks: Vec<Place>,
     /// The row the mouse is over, if it was the last thing to move.
@@ -679,6 +748,9 @@ pub struct App {
     icon_sources: dhd_core::icontheme::Sources,
     /// The desktop's icons, when the config asks for them over DHD's own.
     pub(crate) desktop_icons: Option<crate::icons::Desktop>,
+    /// The icons asked for, by the config or else by the theme: `dhd`,
+    /// `desktop` or an icon theme's name.
+    icons_setting: String,
     /// The files "Open with" is choosing an application for.
     open_with: Vec<PathBuf>,
     /// The kind of file they are, as a MIME type.
@@ -743,7 +815,13 @@ impl App {
             .and_then(|file| std::fs::read_to_string(file).ok())
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
-        let (style, palette_stamp, complaint, theme_name) = styled(
+        let Styled {
+            style,
+            stamp: palette_stamp,
+            complaint,
+            name: theme_name,
+            icons: icons_setting,
+        } = styled(
             &config.theme,
             chosen_theme.as_deref(),
             config_dir.as_deref(),
@@ -755,8 +833,7 @@ impl App {
         if let (false, Some(error)) = (status.is_error, plugins.errors().first()) {
             status = Status::error(error.clone());
         }
-        let (desktop_icons, complaint) =
-            desktop_icons(&config.theme.icons, &args.icons, &args.apps);
+        let (desktop_icons, complaint) = desktop_icons(&icons_setting, &args.icons, &args.apps);
         if let (false, Some(complaint)) = (status.is_error, complaint) {
             status = Status::error(complaint);
         }
@@ -764,7 +841,9 @@ impl App {
         let bookmarks_file = args.state_dir.as_ref().map(|dir| dir.join("bookmarks"));
         let sorts_file = args.state_dir.as_ref().map(|dir| dir.join("sorts"));
         let recent_apps_file = args.state_dir.as_ref().map(|dir| dir.join("open-with"));
+        let letters_file = args.state_dir.as_ref().map(|dir| dir.join("letters"));
         let places = places_for(&config.sidebar, &plugins);
+        let place_groups = groups_for(&plugins);
 
         // One tab for each directory named on the command line.
         let mut last_browser_id = 0;
@@ -847,6 +926,12 @@ impl App {
             jobs: Vec::new(),
             bin: the_bin(args.state_dir.as_deref()),
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            letters: letters_file
+                .as_deref()
+                .map(read_letters)
+                .unwrap_or_default(),
+            letters_file,
             last_job_id: 0,
 
             yanked: None,
@@ -869,6 +954,8 @@ impl App {
             session_file,
             status,
             places,
+            place_groups,
+            plugin_pick: None,
             bookmarks: bookmarks_file
                 .as_deref()
                 .map(read_bookmarks)
@@ -882,6 +969,7 @@ impl App {
             free_space: std::collections::HashMap::new(),
             apps: args.apps.clone(),
             icon_sources: args.icons.clone(),
+            icons_setting,
             desktop_icons,
             open_with: Vec::new(),
             open_with_kind: String::new(),
@@ -1239,14 +1327,21 @@ impl App {
                 // last used first: asking again most likely means the same.
                 let recent = self.recent_apps.get(&kind).cloned().unwrap_or_default();
                 let used = |app: &dhd_core::apps::App| recent.iter().position(|id| *id == app.id);
-                apps.sort_by_key(|app| used(app).unwrap_or(usize::MAX));
+                // The desktop's default leads; then the ones chosen before
+                // for this kind of file, the last used first.
+                apps.sort_by_key(|app| match (app.is_default, used(app)) {
+                    (true, _) => 0,
+                    (false, Some(position)) => 1 + position,
+                    (false, None) => usize::MAX,
+                });
                 let items = apps
                     .into_iter()
                     .map(|app| picker::Item {
                         detail: match (used(&app), app.is_default, app.handles) {
+                            (Some(0), true, _) => "default  ·  last used".to_string(),
+                            (_, true, _) => "default".to_string(),
                             (Some(0), _, _) => "last used".to_string(),
                             (Some(_), _, _) => "used before".to_string(),
-                            (None, true, _) => "default".to_string(),
                             (None, false, true) => String::new(),
                             (None, false, false) => "other application".to_string(),
                         },
@@ -1299,10 +1394,20 @@ impl App {
                 if done.consumed_cut {
                     self.yanked = None;
                 }
+                // Something new leaves nothing to redo: what was undone
+                // may no longer fit what is there now.
+                let list = match done.turn {
+                    Turn::Fresh => {
+                        self.redo_stack.clear();
+                        &mut self.undo_stack
+                    }
+                    Turn::Redone => &mut self.undo_stack,
+                    Turn::Undone => &mut self.redo_stack,
+                };
                 if let Some(undo) = done.undo {
-                    self.undo_stack.push(undo);
-                    if self.undo_stack.len() > UNDO_DEPTH {
-                        self.undo_stack.remove(0);
+                    list.push(undo);
+                    if list.len() > UNDO_DEPTH {
+                        list.remove(0);
                     }
                 }
                 let told = self.tell(
@@ -1414,6 +1519,7 @@ impl App {
                 Some(
                     Prompt::ConfirmDelete { .. }
                     | Prompt::ConfirmOverwrite { .. }
+                    | Prompt::Letter { .. }
                     | Prompt::BulkRename(_),
                 )
                 | None => Task::none(),
@@ -1448,10 +1554,7 @@ impl App {
                 None => Task::none(),
             },
             Message::PickerChoose(position) => self.choose_from_picker(position),
-            Message::PickerClose => {
-                self.close_picker();
-                Task::none()
-            }
+            Message::PickerClose => self.dismiss_picker(),
             Message::Walked(root, walked) => {
                 self.on_walked(root, &walked);
                 Task::none()
@@ -1761,8 +1864,16 @@ impl App {
             })
     }
 
-    fn open_devices(&mut self) -> Task<Message> {
-        // The whole sidebar, in its order: places, bookmarks, drives, servers.
+    /// The places and bookmarks of the sidebar, to go to one by name.
+    fn open_places(&mut self) -> Task<Message> {
+        let items = self.place_items();
+        let mut picker = Picker::new(picker::Kind::Devices, items, &mut self.fuzzy);
+        picker.title = Some("Go to a place or bookmark".to_string());
+        self.picker = Some(picker);
+        operation::focus(picker::INPUT_ID)
+    }
+
+    fn place_items(&self) -> Vec<picker::Item> {
         let home = dirs::home_dir();
         let mut items: Vec<picker::Item> = self
             .places
@@ -1781,6 +1892,27 @@ impl App {
             ),
             target: Target::GoTo(mark.path.clone()),
         }));
+        for (group, places) in &self.place_groups {
+            items.extend(places.iter().map(|place| picker::Item {
+                label: place.name.clone(),
+                detail: format!(
+                    "{group}  ·  {}",
+                    format::tilde(&place.path, home.as_deref())
+                ),
+                target: Target::GoTo(place.path.clone()),
+            }));
+        }
+        items
+    }
+
+    /// The drives and servers; with `everything`, the whole sidebar in its
+    /// order: places, bookmarks, drives, servers.
+    fn open_devices(&mut self, everything: bool) -> Task<Message> {
+        let mut items = if everything {
+            self.place_items()
+        } else {
+            Vec::new()
+        };
         let volumes = self.devices.iter().map(|volume| picker::Item {
             label: volume.name.clone(),
             detail: format!(
@@ -1800,8 +1932,83 @@ impl App {
             detail: format!("network  ·  {}", remote.path.display()),
             target: Target::GoTo(remote.path.clone()),
         }));
-        self.picker = Some(Picker::new(picker::Kind::Devices, items, &mut self.fuzzy));
+        let mut picker = Picker::new(picker::Kind::Devices, items, &mut self.fuzzy);
+        if everything {
+            picker.title = Some("Go to a place or drive".to_string());
+        }
+        self.picker = Some(picker);
         operation::focus(picker::INPUT_ID)
+    }
+
+    // --- Letters ----------------------------------------------------------
+
+    /// Gives the folder being shown a letter to come back by; its own
+    /// letter again takes the letter away. Kept for the next run.
+    fn set_letter(&mut self, letter: char) {
+        let cwd = self.browser().cwd.clone();
+        let name = bookmark_name(&cwd);
+        if self.letters.get(&letter) == Some(&cwd) {
+            self.letters.remove(&letter);
+            self.status = Status::info(format!("{name} no longer has the letter {letter}"));
+        } else {
+            self.letters.insert(letter, cwd);
+            self.status = Status::info(format!("{name} is at {letter}"));
+        }
+        let Some(file) = &self.letters_file else {
+            return;
+        };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let lines: String = self
+            .letters
+            .iter()
+            .map(|(letter, folder)| format!("{letter}\t{}\n", folder.display()))
+            .collect();
+        if let Err(error) = std::fs::write(file, lines) {
+            self.status = Status::error(format!("Could not keep the letter: {error}"));
+        }
+    }
+
+    fn go_to_letter(&mut self, letter: char) -> Task<Message> {
+        match self.letters.get(&letter).cloned() {
+            Some(folder) if folder.is_dir() => self.list(folder, Focus::Top, History::Push),
+            Some(folder) => {
+                self.status = Status::error(format!("{} is no longer there", folder.display()));
+                Task::none()
+            }
+            None => {
+                self.status = Status::info(format!("No folder has the letter {letter}"));
+                Task::none()
+            }
+        }
+    }
+
+    // --- A terminal -------------------------------------------------------
+
+    /// Starts a terminal in the folder being shown: the config's, or the
+    /// first of the usual ones that is installed.
+    fn open_terminal(&mut self) {
+        let cwd = self.browser().cwd.clone();
+        // Tests keep to the config: the environment is the machine's.
+        let preferred = if cfg!(test) {
+            None
+        } else {
+            std::env::var("TERMINAL").ok()
+        };
+        let started = terminals(&self.config.general.terminal, preferred.as_deref())
+            .iter()
+            .any(|command| launch_in(command, Some(&cwd)).is_ok());
+        self.status = if started {
+            Status::default()
+        } else if self.config.general.terminal.trim().is_empty() {
+            Status::error("No terminal was found; name one as terminal under [general]")
+        } else {
+            Status::error(format!(
+                "Could not start the terminal {:?}",
+                self.config.general.terminal
+            ))
+        };
     }
 
     // --- Plugins ----------------------------------------------------------
@@ -1897,6 +2104,7 @@ impl App {
                     tasks.push(operation::focus(PROMPT_ID));
                 }
                 Effect::Pick { id, title, items } => {
+                    self.plugin_pick = Some(id);
                     let items = items
                         .into_iter()
                         .enumerate()
@@ -1937,6 +2145,7 @@ impl App {
         // What the plugins as they were put in the window goes with them,
         // and the ones there now are told where they are.
         self.places = places_for(&self.config.sidebar, &self.plugins);
+        self.place_groups = groups_for(&self.plugins);
         self.segments.clear();
         self.event_cwd = None;
         self.event_hovered = None;
@@ -2250,6 +2459,17 @@ impl App {
     /// What can follow the keys pressed so far, once the wait is over: the
     /// keys and what they do.
     pub(crate) fn key_hints(&self) -> Vec<(String, String)> {
+        // Waiting for a letter: the letters there are, and whose they are.
+        if let Some(Prompt::Letter { .. }) = &self.prompt {
+            let home = dirs::home_dir();
+            return self
+                .letters
+                .iter()
+                .map(|(letter, folder)| {
+                    (letter.to_string(), format::tilde(folder, home.as_deref()))
+                })
+                .collect();
+        }
         if self.pending.is_empty() || !self.hints_due || !self.config.general.key_hints {
             return Vec::new();
         }
@@ -2281,6 +2501,10 @@ impl App {
                 self.status = Status::default();
                 match self.prompt.take() {
                     Some(Prompt::Search { origin, .. }) => self.set_cursor(origin),
+                    // The plugin that asked is told nothing was given.
+                    Some(Prompt::Plugin { id, .. }) => {
+                        self.answer_plugin(id, dhd_plugin::Answer::Cancelled)
+                    }
                     _ => Task::none(),
                 }
             }
@@ -2323,6 +2547,18 @@ impl App {
                 Some(Prompt::ConfirmDelete { .. } | Prompt::ConfirmOverwrite { .. }),
                 KeyName::Char('y' | 'Y') | KeyName::Enter,
             ) if plain => self.submit_prompt(),
+            (Some(Prompt::Letter { jump }), KeyName::Char(letter))
+                if plain && letter.is_alphanumeric() =>
+            {
+                let jump = *jump;
+                self.prompt = None;
+                if jump {
+                    self.go_to_letter(letter)
+                } else {
+                    self.set_letter(letter);
+                    Task::none()
+                }
+            }
             // Text prompts get their keys through the focused text input.
             _ => Task::none(),
         }
@@ -2334,10 +2570,7 @@ impl App {
         use dhd_config::KeyName;
 
         let step: isize = match (chord.key, chord.ctrl, chord.shift) {
-            (KeyName::Escape, _, _) => {
-                self.close_picker();
-                return Task::none();
-            }
+            (KeyName::Escape, _, _) => return self.dismiss_picker(),
             (KeyName::Down, false, _) | (KeyName::Char('n'), true, _) => 1,
             (KeyName::Tab, false, false) => 1,
             (KeyName::Up, false, _) | (KeyName::Char('p'), true, _) => -1,
@@ -2352,6 +2585,20 @@ impl App {
     }
 
     /// Closes the picker without choosing. A theme tried on is taken off.
+    /// Puts the picker away unanswered. A plugin that asked is told so.
+    fn dismiss_picker(&mut self) -> Task<Message> {
+        let asked = self
+            .picker
+            .as_ref()
+            .filter(|picker| picker.kind == picker::Kind::Plugin)
+            .and(self.plugin_pick.take());
+        self.close_picker();
+        match asked {
+            Some(id) => self.answer_plugin(id, dhd_plugin::Answer::Cancelled),
+            None => Task::none(),
+        }
+    }
+
     fn close_picker(&mut self) {
         self.picker = None;
         if let Some(before) = self.theme_before.take() {
@@ -2688,7 +2935,8 @@ impl App {
                     None => Task::none(),
                 }
             }
-            Action::Devices => self.open_devices(),
+            Action::Devices => self.open_devices(self.config.general.all_destinations),
+            Action::Places => self.open_places(),
             Action::OpenWith => self.open_with(false),
             Action::OpenFolderWith => self.open_with(true),
             Action::Bookmark => {
@@ -2801,12 +3049,62 @@ impl App {
                 }
             }
             Action::Undo => match self.undo_stack.pop() {
-                Some((what, step)) => self.spawn(Op::Undo { what, step }),
+                Some((what, step)) => self.spawn(Op::Undo {
+                    what,
+                    step,
+                    redo: false,
+                }),
                 None => {
                     self.status = Status::info("Nothing to undo");
                     Task::none()
                 }
             },
+            Action::Redo => match self.redo_stack.pop() {
+                Some((what, step)) => self.spawn(Op::Undo {
+                    what,
+                    step,
+                    redo: true,
+                }),
+                None => {
+                    self.status = Status::info("Nothing to redo");
+                    Task::none()
+                }
+            },
+            Action::CopyPath => {
+                // What is marked, or under the cursor; in an empty folder,
+                // the folder itself.
+                let mut paths = self.browser().targets();
+                if paths.is_empty() {
+                    paths.push(self.browser().cwd.clone());
+                }
+                self.status = Status::info(match paths.as_slice() {
+                    [one] => format!("Copied the path {}", one.display()),
+                    several => format!("Copied {}", count(several.len(), "path")),
+                });
+                let text: Vec<String> = paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                copy_to_clipboard(text.join("\n"))
+            }
+            Action::Terminal => {
+                self.open_terminal();
+                Task::none()
+            }
+            Action::SetLetter => {
+                self.status = Status::default();
+                self.prompt = Some(Prompt::Letter { jump: false });
+                Task::none()
+            }
+            Action::GoToLetter => {
+                if self.letters.is_empty() {
+                    self.status = Status::info("No folder has a letter yet");
+                } else {
+                    self.status = Status::default();
+                    self.prompt = Some(Prompt::Letter { jump: true });
+                }
+                Task::none()
+            }
             Action::Trash => {
                 let paths = self.browser().targets();
                 if paths.is_empty() {
@@ -3007,6 +3305,11 @@ impl App {
 
     fn submit_prompt(&mut self) -> Task<Message> {
         match self.prompt.take() {
+            // Answered by a key, not by enter: still waiting.
+            Some(Prompt::Letter { jump }) => {
+                self.prompt = Some(Prompt::Letter { jump });
+                Task::none()
+            }
             Some(Prompt::Rename { path, input }) => self.spawn(Op::Rename { path, name: input }),
             Some(Prompt::BulkRename(bulk)) => {
                 let (changing, problems) = bulk.counts();
@@ -3391,6 +3694,7 @@ impl App {
                     focus: None,
                     consumed_cut: false,
                     undo: None,
+                    turn: Turn::Fresh,
                 })
             },
             Message::OpDone,
@@ -3677,10 +3981,17 @@ impl App {
         }))
     }
 
-    /// Works the look out again from the theme and the desktop's colours.
-    /// Returns what is wrong with either, if anything.
+    /// Works the look out again from the theme and the desktop's colours,
+    /// and the icons with it where the theme has a say in them. Returns
+    /// what is wrong with any of it, if anything.
     fn restyle(&mut self, theme: &dhd_config::Theme) -> Option<String> {
-        let (style, stamp, complaint, name) = styled(
+        let Styled {
+            style,
+            stamp,
+            mut complaint,
+            name,
+            icons,
+        } = styled(
             theme,
             self.chosen_theme.as_deref(),
             self.config_dir.as_deref(),
@@ -3690,6 +4001,12 @@ impl App {
         self.style = style;
         self.palette_stamp = stamp;
         self.theme_name = name;
+        if icons != self.icons_setting {
+            let (found, wrong) = desktop_icons(&icons, &self.icon_sources, &self.apps);
+            self.desktop_icons = found;
+            self.icons_setting = icons;
+            complaint = complaint.or(wrong);
+        }
         complaint
     }
 
@@ -3713,24 +4030,18 @@ impl App {
         if config.theme.name != self.config.theme.name {
             self.chosen_theme = None;
         }
+        let icons_before = self.icons_setting.clone();
         let complaint = self.restyle(&config.theme);
         if let (false, Some(complaint)) = (self.status.is_error, complaint) {
             self.status = Status::error(complaint);
         }
-        if config.theme.icons != self.config.theme.icons {
-            let (icons, complaint) =
-                desktop_icons(&config.theme.icons, &self.icon_sources, &self.apps);
-            self.desktop_icons = icons;
-            match (&self.desktop_icons, complaint) {
-                (_, Some(complaint)) if !self.status.is_error => {
-                    self.status = Status::error(complaint);
-                }
-                // Says which theme "desktop" turned out to be.
-                (Some(icons), None) if !self.status.is_error => {
-                    self.status = Status::info(format!("Icons from the {} theme", icons.name));
-                }
-                _ => {}
-            }
+        // Says which theme "desktop" turned out to be.
+        if let (false, true, Some(icons)) = (
+            self.status.is_error,
+            self.icons_setting != icons_before,
+            &self.desktop_icons,
+        ) {
+            self.status = Status::info(format!("Icons from the {} theme", icons.name));
         }
         if config.general.show_hidden != self.config.general.show_hidden {
             self.show_hidden = config.general.show_hidden;
@@ -3836,6 +4147,14 @@ impl App {
 
     pub(crate) fn pending_keys(&self) -> String {
         display_sequence(&self.pending)
+    }
+
+    /// What the panel of key hints is headed with.
+    pub(crate) fn hint_heading(&self) -> String {
+        match &self.prompt {
+            Some(Prompt::Letter { .. }) => "Folders with a letter".to_string(),
+            _ => format!("{} …", self.pending_keys()),
+        }
     }
 }
 
@@ -4005,7 +4324,11 @@ fn read_session(file: &Path) -> Session {
 /// any that plugins add.
 fn places_for(sidebar: &dhd_config::Sidebar, plugins: &dhd_plugin::Host) -> Vec<Place> {
     let mut places = config_places(sidebar);
-    for added in plugins.places() {
+    for added in plugins
+        .places()
+        .iter()
+        .filter(|added| added.group.is_none())
+    {
         if !places.iter().any(|place| place.path == added.path) {
             places.push(Place {
                 name: added.name.clone(),
@@ -4014,6 +4337,26 @@ fn places_for(sidebar: &dhd_config::Sidebar, plugins: &dhd_plugin::Host) -> Vec<
         }
     }
     places
+}
+
+/// The folders plugins asked to have under headings of their own, in the
+/// order the headings were first named.
+fn groups_for(plugins: &dhd_plugin::Host) -> Vec<(String, Vec<Place>)> {
+    let mut groups: Vec<(String, Vec<Place>)> = Vec::new();
+    for added in plugins.places() {
+        let Some(group) = &added.group else {
+            continue;
+        };
+        let place = Place {
+            name: added.name.clone(),
+            path: added.path.clone(),
+        };
+        match groups.iter_mut().find(|(name, _)| name == group) {
+            Some((_, places)) => places.push(place),
+            None => groups.push((group.clone(), vec![place])),
+        }
+    }
+    groups
 }
 
 fn config_places(sidebar: &dhd_config::Sidebar) -> Vec<Place> {
@@ -4064,15 +4407,27 @@ fn read_bookmarks(file: &Path) -> Vec<Place> {
 /// changed, so a change to them is noticed.
 type Stamp = Vec<(PathBuf, Option<SystemTime>)>;
 
-/// The look for a theme, with the colours the desktop gives filled in; the
-/// files those came from, stamped, so a change to them is noticed; and what
-/// is wrong with the colours or the theme, if anything.
+/// A theme worked out.
+struct Styled {
+    style: Style,
+    /// The files the look came from, stamped, so a change to them is
+    /// noticed.
+    stamp: Stamp,
+    /// What is wrong with the colours, the theme or its rules, if anything.
+    complaint: Option<String>,
+    /// The name asked for: `auto` or a theme's.
+    name: String,
+    /// The icons that go with it: the config's word, or else the theme's.
+    icons: String,
+}
+
+/// The look for a theme, with the colours the desktop gives filled in.
 fn styled(
     theme: &dhd_config::Theme,
     chosen: Option<&str>,
     config_dir: Option<&Path>,
     gtk_css: Option<&Path>,
-) -> (Style, Stamp, Option<String>, String) {
+) -> Styled {
     use dhd_config::themes;
 
     let found = themes::resolve(
@@ -4083,7 +4438,8 @@ fn styled(
             gtk_css,
         },
     );
-    let style = Style::new(&found.theme);
+    let icons = found.theme.icons.clone();
+    let style = Style::with_look(&found.theme, found.look);
     let stamp = found
         .files
         .into_iter()
@@ -4092,8 +4448,27 @@ fn styled(
             (file, changed)
         })
         .collect();
-    let complaint = found.complaint.or_else(|| style.syntax_warning.clone());
-    (style, stamp, complaint, found.name)
+    // A rule that is wrong leaves the rest of the theme standing: the
+    // first is said, with how many more there are.
+    let rules = found
+        .warnings
+        .first()
+        .map(|first| match found.warnings.len() {
+            1 => first.clone(),
+            2 => format!("{first}  (and 1 more like it)"),
+            many => format!("{first}  (and {} more like it)", many - 1),
+        });
+    let complaint = found
+        .complaint
+        .or(rules)
+        .or_else(|| style.syntax_warning.clone());
+    Styled {
+        style,
+        stamp,
+        complaint,
+        name: found.name,
+        icons,
+    }
 }
 
 /// Does something to the window. Tests have no window, and a task that
@@ -4201,15 +4576,65 @@ fn the_bin(state_dir: Option<&Path>) -> Arc<dyn Bin> {
     Arc::new(dhd_core::undo::FolderBin::new(folder.join("bin")))
 }
 
+/// The commands to try for a terminal, the likeliest first. `setting` is
+/// the config's and stands alone when given; `preferred` is `$TERMINAL`.
+fn terminals(setting: &str, preferred: Option<&str>) -> Vec<Vec<std::ffi::OsString>> {
+    let words = |command: &str| -> Vec<std::ffi::OsString> {
+        command.split_whitespace().map(Into::into).collect()
+    };
+    if !setting.trim().is_empty() {
+        return vec![words(setting)];
+    }
+    preferred
+        .into_iter()
+        .chain([
+            "xdg-terminal-exec",
+            "kitty",
+            "foot",
+            "ghostty",
+            "alacritty",
+            "wezterm",
+            "konsole",
+            "gnome-terminal",
+        ])
+        .map(words)
+        .filter(|command| !command.is_empty())
+        .collect()
+}
+
+/// Reads what [`App::set_letter`] wrote: a letter, a tab, a folder.
+fn read_letters(file: &Path) -> std::collections::BTreeMap<char, PathBuf> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (letter, folder) = line.split_once('\t')?;
+            let mut letters = letter.chars();
+            let letter = letters.next().filter(|_| letters.next().is_none())?;
+            let folder = PathBuf::from(folder);
+            folder.is_absolute().then_some((letter, folder))
+        })
+        .collect()
+}
+
 /// Starts a program and leaves it running on its own.
-#[cfg(not(test))]
 fn launch(command: &[std::ffi::OsString]) -> std::io::Result<()> {
+    launch_in(command, None)
+}
+
+/// Starts a program in a folder, or in DHD's own, and leaves it running.
+#[cfg(not(test))]
+fn launch_in(command: &[std::ffi::OsString], folder: Option<&Path>) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
 
     let Some((program, arguments)) = command.split_first() else {
         return Ok(());
     };
-    let mut child = Command::new(program)
+    let mut starting = Command::new(program);
+    if let Some(folder) = folder {
+        starting.current_dir(folder);
+    }
+    let mut child = starting
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -4225,12 +4650,14 @@ fn launch(command: &[std::ffi::OsString]) -> std::io::Result<()> {
 /// Tests must never start real applications, so there the command is only
 /// written down.
 #[cfg(test)]
-fn launch(command: &[std::ffi::OsString]) -> std::io::Result<()> {
+fn launch_in(command: &[std::ffi::OsString], folder: Option<&Path>) -> std::io::Result<()> {
     tests::LAUNCHED.with_borrow_mut(|launched| {
         launched.push(
             command
                 .iter()
                 .map(|word| word.to_string_lossy().into_owned())
+                // The folder it would start in, where one was asked for.
+                .chain(folder.map(|folder| format!("in {}", folder.display())))
                 .collect(),
         )
     });

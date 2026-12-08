@@ -5,8 +5,9 @@ Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best
 
 - Every action has a key, and every key can be rebound. Vim-style keys by default, a
   conventional set (arrows, Ctrl+C/V, F2) one config line away.
-- Themes are small CSS files. Thirteen come built in, and by default DHD follows your desktop's
-  colours (Matugen and the like) with no setup.
+- Themes are small CSS files: a few colours to begin with, rules for any part of the window
+  when you want more. Thirteen come built in, and by default DHD follows your desktop's colours
+  (Matugen and the like) with no setup.
 - Lua plugins add commands and previewers.
 - Fuzzy file finding, frecency jumping, a command palette, tabs, split panes, Miller columns.
 - It can stand in for the system's Open and Save dialogs.
@@ -25,7 +26,7 @@ Preview extras, all optional: `ffmpegthumbnailer` (video), `pdftoppm` (PDF), `bs
 
 ## Install
 
-Everything goes under your home folder; nothing needs root.
+For yourself: everything goes under your home folder, and nothing needs root.
 
 ```sh
 dist/install.sh                        # programs, launcher entry, icon
@@ -36,6 +37,19 @@ dist/uninstall.sh                      # takes it all out again
 
 Each script says at the top exactly what it changes. `portal.sh status` and
 `default-file-manager.sh status` show where things stand.
+
+Or as a pacman package, for the whole system (Arch and its relatives). Use one way or the
+other, not both:
+
+```sh
+cd dist && makepkg -si                 # builds, runs the tests, installs with pacman
+/usr/share/dhd/portal.sh enable        # the same two switches, each for the user who runs it
+/usr/share/dhd/default-file-manager.sh enable
+```
+
+`dist/PKGBUILD` builds from the checkout it sits in; its first lines say how to point it at a
+published release instead, for a package repository or a distribution of your own. It names no
+licence yet: choose one before giving the package to anyone.
 
 ## Keys
 
@@ -49,13 +63,16 @@ Press `:` for the command palette: it lists every action with its keys. The vim 
 | `f` | find a file under this folder (fuzzy) |
 | `z` | jump to a folder you have visited |
 | `g l` or `ctrl+l` | go to a path you type (`tab` completes) |
-| `g h`, `g d`, `g c` | home, any place or drive in the sidebar, connect to a server |
+| `g h`, `g p`, `g d`, `g c` | home, a place or bookmark, a drive or server, connect to a server |
 | `b` | bookmark this folder, or remove its bookmark |
+| `m` + a letter, `'` + a letter | give this folder a letter; go to the folder with that letter |
+| `g s`, `c p` | open a terminal here; copy the path of what is marked or under the cursor |
 | `O`, `g o` | open with another application; open this folder with one (an IDE, say) |
 | `space`, `ctrl+a` | mark, mark all |
 | `y`, `x`, `p` | copy, cut, paste |
-| `d`, `D`, `u` | trash, delete for good, undo the last file operation |
-| `r`, `a`, `A` | rename (several marked: bulk rename), new folder, new file |
+| `d`, `D` | trash, delete for good |
+| `u`, `U` | undo the last file operation, and do it again |
+| `r`, `a`, `A` | rename (several marked: bulk rename), new folder, new file. Both take a path: `notes/todo.txt` makes the folder too, and a name ending in `/` is a folder |
 | `e`, `alt+e`, `E` | extract here, extract to…, compress |
 | `t`, `ctrl+w`, `]`, `[` | new tab, close tab, next, previous |
 | `w`, `tab` | split the view, switch pane |
@@ -105,7 +122,8 @@ Those three are enough. Everything a theme can set:
 
 Icons are DHD's own drawings, tinted by the theme. `icons = "desktop"` under `[theme]` in the
 config uses your desktop's icon theme for files, folders and places instead, and
-`icons = "Papirus"` any installed theme by name.
+`icons = "Papirus"` any installed theme by name. A theme can name the icons that go with it,
+`--icons: Papirus;`, which the config's word overrides.
 
 Colours left out are mixed from the three that are there. Colours may be `#rgb`, `#rrggbb`,
 `rgb()`, `rgba()` or `hsl()`. `var(--name)` works, so a file can define its own palette and
@@ -127,6 +145,37 @@ Built in: `dhd-dark`, `dhd-light`, `catppuccin-mocha`, `catppuccin-latte`, `gruv
 `gruvbox-light`, `nord`, `tokyo-night`, `dracula`, `rose-pine`, `solarized-dark`,
 `solarized-light`, `everforest`. `docs/themes.png` shows them side by side.
 
+### Rules for parts of the window
+
+The properties above set colours for the whole window. For more, a theme can restyle one part
+at a time with ordinary CSS rules:
+
+```css
+.sidebar { background: #1b2530; }
+.files .row:selected { background: transparent; border: 2px solid var(--accent); }
+.files .row:folder .name { font-weight: bold; }
+.files .row .date { font-style: italic; font-size: 11px; }
+.status { background: var(--accent); color: var(--background); }
+```
+
+- A selector is one or more of DHD's parts from the outside in, each with the states it must be
+  in: `.files .row:selected .size`. Several may share a rule, separated by commas.
+- A rule may set `background`, `color`, `border` (`2px solid <colour>`), `border-color`,
+  `border-width`, `border-radius`, `font-size`, `font-weight` (`normal`, `bold`) and
+  `font-style` (`normal`, `italic`). `color` and the font properties pass down to the parts
+  inside, as in CSS.
+- Colours are as above, and also the common names (`red`, `white`, …), `transparent`, and
+  `color-mix(in srgb, <colour> <percent>, <colour>)`. `var()` reaches the theme's ten colours
+  as they ended up (`var(--accent)`), `--radius`, `--font-size`, `--row-height`, and any
+  property of your own.
+- **`dhd --print-theme base`** prints the rules every theme starts from. It is the list of
+  every part and state there is, and the place to copy a rule from. A rule of yours always
+  wins over one of those for the same part.
+- A selector, state or property DHD does not have is said in the status bar, with the file and
+  line; the rest of the theme still applies. Spare custom properties are never complained of.
+- Sizes and spacing are not a theme's to set: this is DHD's parts restyled, not a layout
+  engine. Text fields (the prompt, the picker's search) keep the look the colours give them.
+
 ### Matugen
 
 Out of the box DHD follows the colours Matugen's GTK template writes. For exact control, use the
@@ -136,12 +185,21 @@ top of that file.
 ## Plugins
 
 Lua files in `~/.config/dhd/plugins/`. They add commands (bound to keys by name, and listed in
-the palette) and previewers, and a command can ask for a line of text or for a choice from a
-list. A plugin can also be told when the folder in front changes, put text in the status bar,
-mark files and add folders to the sidebar. `examples/plugins/` has four to copy: `example.lua`
-(copy path, a database previewer, and the whole API in a comment), `terminal.lua` (a terminal
-here, on `g s`), `templates.lua` (a new file from `~/Templates`, on `g n`) and `git-branch.lua`
-(the git branch in the status bar).
+the palette) and previewers. A command can ask for a line of text or for a choice from a list,
+and simply wait for the answer:
+
+```lua
+local name = dhd.prompt("Name:", "untitled")   -- nil if escape was pressed
+local kind = dhd.pick("Kind:", { "note", "script" })
+```
+
+A plugin can also be told when the folder in front changes, when the cursor moves, a file is
+opened or an operation ends; put text in the status bar; mark files; and add folders to the
+sidebar, among your places or under a heading of its own (`dhd.place { group = "Work", … }`).
+`examples/plugins/` has four to copy: `example.lua` (copy a name, a database previewer, and the
+whole API in a comment), `terminal.lua` (a terminal here, as a plugin: DHD has its own on
+`g s`), `templates.lua` (a new file from `~/Templates`, on `g n`) and `git-branch.lua` (the git
+branch in the status bar).
 
 ## Picking files for other programs
 

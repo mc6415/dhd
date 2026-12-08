@@ -2149,9 +2149,9 @@ fn drives_are_opened_mounted_and_ejected() {
     // From the keyboard: the picker lists them with their details.
     pretend_drives(&mut h);
     h.keys("g d");
-    // After the places, which are this machine's.
-    let places = h.app.places.len();
-    assert_eq!(h.palette_titles()[places..], ["STICK", "CAMERA", "Windows"]);
+    // The drives alone: places have a picker of their own.
+    let places = 0;
+    assert_eq!(h.palette_titles(), ["STICK", "CAMERA", "Windows"]);
     let detail = &h.palette().items[places].detail;
     assert!(detail.starts_with("57.7 GiB  ·  exfat  ·  "), "{detail}");
     assert!(
@@ -2250,11 +2250,7 @@ fn servers_are_connected_to_and_left() {
     h.send(Message::Remotes(remotes.clone()));
     let _ = h.app.view();
     h.keys("g d");
-    let places = h.app.places.len();
-    assert_eq!(
-        h.palette_titles()[places..],
-        ["me@build (sftp)", "//nas/films"]
-    );
+    assert_eq!(h.palette_titles(), ["me@build (sftp)", "//nas/films"]);
     h.send(Message::PickerInput("nas".to_string()));
     h.send(Message::PickerSubmit);
     assert_eq!(h.app.browser().cwd, h.root.join("beta"));
@@ -2714,7 +2710,8 @@ fn the_desktop_colours_are_followed_and_the_blue_is_the_fallback() {
     h.send(Message::Watch);
     assert_eq!(rgb(h.app.style.accent), [0xb2, 0xc5, 0xff, 0xff]);
     assert_eq!(rgb(h.app.style.background), [0x16, 0x1f, 0x32, 0xff]);
-    assert_eq!(rgb(h.app.style.surface), [0x23, 0x2c, 0x3f, 0xff]);
+    let sidebar = h.app.style.part(&[("sidebar", &[])]);
+    assert_eq!(rgb(sidebar.background.unwrap()), [0x23, 0x2c, 0x3f, 0xff]);
     assert!(!h.app.status.is_error);
     let _ = h.app.view();
 
@@ -2806,7 +2803,11 @@ fn themes_are_css_files_tried_on_and_kept() {
     h.keys("T");
     h.send(Message::PickerInput("mine".to_string()));
     assert_eq!(rgb(h.app.style.accent), [0xff, 0x88, 0x00, 0xff]);
-    assert_eq!((h.app.style.radius, h.app.style.row_height), (0.0, 40.0));
+    let row = h.app.style.part(&[("files", &[]), ("row", &[])]);
+    assert_eq!(
+        (row.border.radius.top_left, h.app.style.row_height),
+        (0.0, 40.0)
+    );
     let _ = h.app.view();
     h.send(Message::PickerInput("nor".to_string()));
     h.send(Message::PickerSubmit);
@@ -3024,7 +3025,7 @@ fn a_prefix_key_shows_what_can_follow() {
     let hints = h.app.key_hints();
     assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
     assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
-    assert_eq!(hints.len(), 9);
+    assert_eq!(hints.len(), 11);
     let _ = h.app.view();
     // Finishing the binding, or leaving it, puts them away.
     h.keys("g");
@@ -3144,13 +3145,28 @@ fn folders_are_bookmarked_and_the_sidebar_is_set_in_the_config() {
     );
     let _ = h.app.view();
 
-    // It is reachable from the keyboard with the rest of the sidebar.
+    // It is reachable from the keyboard with the places; the drives have
+    // a picker to themselves.
     h.keys("h g d");
+    assert!(h.palette_titles().is_empty());
+    h.keys("esc g p");
     let picker = h.app.picker.as_ref().unwrap();
+    assert_eq!(picker.placeholder(), "Go to a place or bookmark");
     assert!(picker.items.iter().any(|item| item.label == "Home"));
     h.send(Message::PickerInput("alpha".to_string()));
     h.send(Message::PickerSubmit);
     assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+
+    // Unless the config asks for one list of everywhere there is to go.
+    h.write_config("[general]\nall_destinations = true\n");
+    pretend_drives(&mut h);
+    h.keys("g d");
+    let titles = h.palette_titles();
+    assert_eq!(titles[0], "Home");
+    assert!(titles.contains(&"alpha") && titles.contains(&"STICK"));
+    assert_eq!(h.palette().placeholder(), "Go to a place or drive");
+    h.keys("esc");
+    h.write_config("");
 
     // The same key takes the bookmark away again.
     h.keys("b");
@@ -3291,10 +3307,11 @@ fn a_file_is_opened_with_an_application_of_ones_choosing() {
     h.keys("space");
     h.cursor_to("two.txt");
     h.keys("space O");
-    // The one used last for this kind of file leads now, and says so.
-    assert_eq!(h.palette_titles(), ["Pager", "Editor", "Paint"]);
-    assert_eq!(h.palette().items[0].detail, "last used");
-    assert_eq!(h.palette().items[1].detail, "default");
+    // The desktop's default still leads; the one used last for this kind
+    // of file is next, and says so.
+    assert_eq!(h.palette_titles(), ["Editor", "Pager", "Paint"]);
+    assert_eq!(h.palette().items[0].detail, "default");
+    assert_eq!(h.palette().items[1].detail, "last used");
     h.send(Message::PickerInput("editor".to_string()));
     h.send(Message::PickerSubmit);
     assert_eq!(
@@ -3823,4 +3840,429 @@ fn renders_screenshots_of_desktop_icons() {
     h.cursor_to("one.txt");
     h.keys("space k");
     shoot(&h, "desktop-icons");
+}
+
+#[test]
+fn files_and_folders_are_made_along_a_path_and_taken_back_whole() {
+    let mut h = Harness::new();
+    h.keys("A");
+    h.send(Message::PromptInput("sub/deep/note.txt".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.status.text, "Created sub/deep/note.txt");
+    assert!(h.root.join("sub/deep/note.txt").is_file());
+    // The cursor is on the part of it that is listed here.
+    assert_eq!(h.under_cursor(), "sub");
+
+    // A closing slash makes a folder from the file key too.
+    h.keys("A");
+    h.send(Message::PromptInput("sub/more/".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.status.text, "Created sub/more/");
+    assert!(h.root.join("sub/more").is_dir());
+    h.keys("a");
+    h.send(Message::PromptInput("x/y".to_string()));
+    h.send(Message::PromptSubmit);
+    assert!(h.root.join("x/y").is_dir());
+
+    // Paths start here: none leads out.
+    for bad in ["/tmp/dhd-never", "../never", "a//b"] {
+        h.keys("A");
+        h.send(Message::PromptInput(bad.to_string()));
+        h.send(Message::PromptSubmit);
+        assert!(h.app.status.is_error, "{bad}");
+    }
+
+    // Undo takes back all that one of them made, and no more.
+    h.keys("u");
+    assert!(!h.root.join("x").exists());
+    h.keys("u");
+    assert!(!h.root.join("sub/more").exists());
+    assert!(h.root.join("sub/deep/note.txt").is_file());
+    h.keys("u");
+    assert!(!h.root.join("sub").exists());
+}
+
+#[test]
+fn what_was_undone_is_done_again_until_something_new_happens() {
+    let mut h = Harness::new();
+    h.keys("U");
+    assert_eq!(h.app.status.text, "Nothing to redo");
+
+    h.cursor_to("one.txt");
+    h.keys("r");
+    h.send(Message::PromptInput("uno.txt".to_string()));
+    h.send(Message::PromptSubmit);
+    h.cursor_to("two.txt");
+    h.keys("d");
+    assert!(!h.root.join("two.txt").exists());
+
+    h.keys("u u");
+    assert!(h.root.join("one.txt").exists() && h.root.join("two.txt").exists());
+    h.keys("U");
+    assert_eq!(h.app.status.text, "Redid the rename: 1 item moved again");
+    assert!(h.root.join("uno.txt").exists() && !h.root.join("one.txt").exists());
+    assert_eq!(h.under_cursor(), "uno.txt");
+    h.keys("U");
+    assert_eq!(
+        h.app.status.text,
+        "Redid the trash: 1 item moved to the trash"
+    );
+    assert!(!h.root.join("two.txt").exists());
+    h.keys("U");
+    assert_eq!(h.app.status.text, "Nothing to redo");
+
+    // And what was redone is undone like anything else.
+    h.keys("u");
+    assert_eq!(
+        h.app.status.text,
+        "Undid the trash: 1 item restored from the trash"
+    );
+    assert_eq!(fs::read_to_string(h.root.join("two.txt")).unwrap(), "2");
+    h.keys("u");
+    assert!(h.root.join("one.txt").exists());
+
+    // Something new in between leaves nothing to redo.
+    h.keys("a");
+    h.send(Message::PromptInput("fresh".to_string()));
+    h.send(Message::PromptSubmit);
+    h.keys("U");
+    assert_eq!(h.app.status.text, "Nothing to redo");
+    assert!(h.root.join("one.txt").exists());
+}
+
+#[test]
+fn paths_are_copied_and_a_terminal_is_opened_here() {
+    let mut h = Harness::new();
+    COPIED.with_borrow_mut(Vec::clear);
+    LAUNCHED.with_borrow_mut(Vec::clear);
+
+    h.cursor_to("one.txt");
+    h.keys("c p");
+    let one = h.root.join("one.txt").display().to_string();
+    assert_eq!(COPIED.with_borrow(Vec::clone), std::slice::from_ref(&one));
+    assert_eq!(h.app.status.text, format!("Copied the path {one}"));
+    // Marked entries go together, a line each.
+    h.keys("space");
+    h.cursor_to("two.txt");
+    h.keys("space c p");
+    let two = h.root.join("two.txt").display().to_string();
+    assert_eq!(COPIED.with_borrow(Vec::clone)[1], format!("{one}\n{two}"));
+    assert_eq!(h.app.status.text, "Copied 2 paths");
+
+    // A terminal starts in the folder being shown. Nothing is started for
+    // real here, and the machine's $TERMINAL is not looked at.
+    h.cursor_to("alpha");
+    h.keys("l g s");
+    let alpha = format!("in {}", h.root.join("alpha").display());
+    assert_eq!(
+        LAUNCHED.with_borrow(Vec::clone),
+        [vec!["xdg-terminal-exec".to_string(), alpha.clone()]]
+    );
+    assert!(h.app.status.text.is_empty());
+    h.write_config("[general]\nterminal = \"kitty --single-instance\"\n");
+    h.keys("g s");
+    assert_eq!(
+        LAUNCHED.with_borrow(Vec::clone)[1],
+        ["kitty", "--single-instance", alpha.as_str()]
+    );
+
+    // The order of what is tried: the config's alone, else the
+    // environment's first.
+    let names = |setting: &str, preferred: Option<&str>| -> Vec<String> {
+        super::terminals(setting, preferred)
+            .iter()
+            .map(|command| command[0].to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(names("foot", Some("kitty")), ["foot"]);
+    assert_eq!(
+        names("", Some("ghostty"))[..2],
+        ["ghostty", "xdg-terminal-exec"]
+    );
+    assert_eq!(names(" ", None)[0], "xdg-terminal-exec");
+}
+
+#[test]
+fn folders_are_given_letters_to_come_back_by() {
+    let mut h = Harness::new();
+    h.keys("'");
+    assert_eq!(h.app.status.text, "No folder has a letter yet");
+    assert!(h.app.prompt.is_none());
+
+    h.cursor_to("alpha");
+    h.keys("l m a");
+    assert_eq!(h.app.status.text, "alpha is at a");
+    assert!(h.app.prompt.is_none());
+    h.keys("h");
+    h.cursor_to("beta");
+    h.keys("l m B h");
+    assert_eq!(
+        fs::read_to_string(h.state.join("letters")).unwrap(),
+        format!(
+            "B\t{}\na\t{}\n",
+            h.root.join("beta").display(),
+            h.root.join("alpha").display()
+        )
+    );
+
+    // Waiting for the letter, the ones there are are listed.
+    h.keys("'");
+    let hints = h.app.key_hints();
+    assert_eq!(hints.len(), 2);
+    assert_eq!(hints[1].0, "a");
+    assert!(hints[1].1.ends_with("alpha"), "{}", hints[1].1);
+    assert_eq!(h.app.hint_heading(), "Folders with a letter");
+    let _ = h.app.view();
+    h.keys("a");
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    assert!(h.app.prompt.is_none());
+    h.keys("' B");
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+
+    // A letter nobody has, a key that is no letter, and escape.
+    h.keys("' z");
+    assert_eq!(h.app.status.text, "No folder has the letter z");
+    h.keys("' enter");
+    assert!(h.app.prompt.is_some(), "still waiting");
+    h.keys("esc");
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+
+    // They are there in the next run; a folder's own letter again takes
+    // it away, and a letter moves to the folder it is given to next.
+    h.reopen();
+    assert_eq!(h.app.letters.len(), 2);
+    h.keys("' a m a");
+    assert_eq!(h.app.status.text, "alpha no longer has the letter a");
+    h.keys("m B");
+    assert_eq!(h.app.letters[&'B'], h.root.join("alpha"));
+    assert_eq!(h.app.letters.len(), 1);
+
+    // A folder that has gone since is said to be gone.
+    h.keys("h");
+    fs::remove_dir_all(h.root.join("alpha")).unwrap();
+    h.keys("' B");
+    assert!(h.app.status.is_error);
+    assert!(h.app.status.text.ends_with("is no longer there"));
+}
+
+#[test]
+fn a_plugin_command_waits_for_answers_and_hears_of_escape() {
+    let mut h = Harness::new();
+    h.write_plugin(
+        "wait.lua",
+        r#"
+        dhd.place { name = "Build", path = "/srv/build", group = "Work" }
+        dhd.place { name = "Logs", path = "/srv/logs", group = "Work" }
+        dhd.command { name = "ask", key = "B", run = function()
+            local name = dhd.prompt("Name:", "new")
+            if not name then
+                dhd.notify("no name")
+                return
+            end
+            local kind = dhd.pick("Kind of " .. name .. "?", { "file", "folder" })
+            dhd.notify(kind and (name .. " as a " .. kind) or "no kind")
+        end }
+        "#,
+    );
+    assert!(!h.app.status.is_error, "{}", h.app.status.text);
+
+    h.keys("B");
+    assert!(
+        matches!(&h.app.prompt, Some(Prompt::Plugin { title, input, .. }) if title == "Name:" && input == "new")
+    );
+    h.send(Message::PromptInput("plan".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.palette().placeholder(), "Kind of plan?");
+    h.send(Message::PickerInput("fold".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.status.text, "plan as a folder");
+    assert!(h.app.picker.is_none() && h.app.prompt.is_none());
+
+    // Escape at either question is an answer too: none.
+    h.keys("B esc");
+    assert_eq!(h.app.status.text, "no name");
+    h.keys("B");
+    h.send(Message::PromptSubmit);
+    assert!(h.app.picker.is_some());
+    h.keys("esc");
+    assert!(h.app.picker.is_none());
+    assert_eq!(h.app.status.text, "no kind");
+
+    // Places a plugin gives a heading to are listed under it, apart from
+    // the places at the top, and are gone to by name like the rest.
+    assert_eq!(h.app.place_groups.len(), 1);
+    assert_eq!(h.app.place_groups[0].0, "Work");
+    assert_eq!(h.app.place_groups[0].1.len(), 2);
+    assert!(h.app.places.iter().all(|place| place.name != "Build"));
+    let _ = h.app.view();
+    h.keys("g p");
+    let logs = h
+        .palette()
+        .items
+        .iter()
+        .find(|item| item.label == "Logs")
+        .expect("listed with the places");
+    assert!(logs.detail.starts_with("Work  ·  "), "{}", logs.detail);
+}
+
+/// A theme with rules of its own: a sidebar of another colour, square
+/// rows with a line around the cursor's, bold folders, a header that
+/// stands out.
+const RULED_THEME: &str = "\
+:root {
+  --background: #101418; --text: #e6e6e6; --accent: #ffb000;
+  --ink: #0b0d10;
+}
+.header { background: var(--ink); }
+.header .path .step:current { color: var(--accent); font-weight: bold; }
+.sidebar { background: #1b2530; }
+.sidebar .row:active { background: var(--accent); color: var(--ink); }
+.sidebar .row:active .icon { color: var(--ink); }
+.files .row { border-radius: 0; }
+.files .row:selected { background: transparent; border: 2px solid var(--accent); }
+.files .row:folder .name { font-weight: bold; }
+.files .row .date { font-style: italic; font-size: 11px; }
+.status { background: var(--accent); color: var(--ink); }
+.preview { background: color-mix(in srgb, var(--accent) 12%, var(--background)); }
+";
+
+#[test]
+fn a_theme_restyles_parts_of_the_window_and_picks_its_icons() {
+    let mut h = Harness::new();
+    let rgb = |color: iced::Color| color.into_rgba8();
+    let themes = h.config.parent().unwrap().join("themes");
+    fs::create_dir(&themes).unwrap();
+    fs::write(themes.join("mine.css"), RULED_THEME).unwrap();
+
+    let usual = h.app.style.part(&[("sidebar", &[])]).background.unwrap();
+    h.write_config("[theme]\nname = \"mine\"\n");
+    assert!(!h.app.status.is_error, "{}", h.app.status.text);
+    let part = |h: &Harness, path: &[dhd_config::look::Node<'_>]| h.app.style.part(path);
+
+    // The parts the theme has rules for are as it says.
+    let sidebar = part(&h, &[("sidebar", &[])]);
+    assert_ne!(sidebar.background.unwrap(), usual);
+    assert_eq!(rgb(sidebar.background.unwrap()), [0x1b, 0x25, 0x30, 0xff]);
+    let cursor = part(&h, &[("files", &[]), ("row", &["selected"])]);
+    assert_eq!(cursor.background, None, "transparent is nothing drawn");
+    assert_eq!(cursor.border.width, 2.0);
+    assert_eq!(rgb(cursor.border.color), [0xff, 0xb0, 0x00, 0xff]);
+    assert_eq!(cursor.border.radius.top_left, 0.0);
+    let folder = part(&h, &[("files", &[]), ("row", &["folder"]), ("name", &[])]);
+    assert_eq!(folder.font.weight, iced::font::Weight::Bold);
+    let file = part(&h, &[("files", &[]), ("row", &[]), ("name", &[])]);
+    assert_eq!(file.font.weight, iced::font::Weight::Normal);
+    let date = part(&h, &[("files", &[]), ("row", &[]), ("date", &[])]);
+    assert_eq!(date.font.style, iced::font::Style::Italic);
+    assert_eq!(date.sized(0.0), 11.0);
+    // What it has no rule for is as ever, in its colours.
+    let hover = part(&h, &[("header", &[]), ("button", &["hover"])]);
+    assert_eq!(hover.background, Some(h.app.style.border));
+    let facts = part(&h, &[("status", &[]), ("facts", &[])]);
+    assert_eq!(rgb(facts.color), [0x0b, 0x0d, 0x10, 0xff], "passed down");
+    // And it draws: every pane, a split, the picker, a prompt.
+    h.cursor_to("one.txt");
+    h.keys("space");
+    let _ = h.app.view();
+    h.keys("ctrl+w v");
+    let _ = h.app.view();
+    h.keys(":");
+    let _ = h.app.view();
+    h.keys("esc");
+    h.keys("a");
+    let _ = h.app.view();
+    h.keys("esc");
+
+    // A rule that is wrong is said, with where it is, and costs the theme
+    // nothing else.
+    fs::write(
+        themes.join("mine.css"),
+        format!("{RULED_THEME}.sidebar .row {{ colr: red; }}\n.footer {{ color: red; }}\n"),
+    )
+    .unwrap();
+    h.send(Message::Watch);
+    assert!(h.app.status.is_error);
+    assert!(
+        h.app
+            .status
+            .text
+            .starts_with("mine.css:16: colr is not something a rule can set"),
+        "{}",
+        h.app.status.text
+    );
+    assert!(
+        h.app.status.text.ends_with("(and 1 more like it)"),
+        "{}",
+        h.app.status.text
+    );
+    let sidebar = part(&h, &[("sidebar", &[])]);
+    assert_eq!(rgb(sidebar.background.unwrap()), [0x1b, 0x25, 0x30, 0xff]);
+
+    // A theme may name the icons that go with it.
+    let dir = h.config.parent().unwrap().to_path_buf();
+    let icons = dir.join("icons/Mine");
+    fs::create_dir_all(icons.join("places/16")).unwrap();
+    fs::write(
+        icons.join("places/16/folder.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>"#,
+    )
+    .unwrap();
+    fs::write(
+        icons.join("index.theme"),
+        "[Icon Theme]\nName=Mine\nDirectories=places/16\n\n[places/16]\nSize=16\nContext=Places\n",
+    )
+    .unwrap();
+    assert!(h.app.desktop_icons.is_none());
+    fs::write(
+        themes.join("mine.css"),
+        format!("{RULED_THEME}:root {{ --icons: Mine; }}\n"),
+    )
+    .unwrap();
+    h.send(Message::Watch);
+    assert_eq!(h.app.desktop_icons.as_ref().unwrap().name, "Mine");
+    let _ = h.app.view();
+    // Trying another theme on takes its icons off, and coming back puts
+    // them on again.
+    h.keys("T");
+    h.send(Message::PickerInput("nord".to_string()));
+    assert!(h.app.desktop_icons.is_none());
+    h.keys("esc");
+    assert!(h.app.desktop_icons.is_some());
+    // The config's own word on icons wins over the theme's.
+    h.write_config("[theme]\nname = \"mine\"\nicons = \"dhd\"\n");
+    assert!(h.app.desktop_icons.is_none());
+    h.write_config("[theme]\nname = \"mine\"\n");
+    assert!(h.app.desktop_icons.is_some());
+    // Icons that are not installed are said, and DHD's own are used.
+    fs::write(
+        themes.join("mine.css"),
+        format!("{RULED_THEME}:root {{ --icons: Absent; }}\n"),
+    )
+    .unwrap();
+    h.send(Message::Watch);
+    assert!(h.app.desktop_icons.is_none());
+    assert_eq!(
+        h.app.status.text,
+        "There is no icon theme called \"Absent\"; using DHD's own icons"
+    );
+}
+
+/// A theme that restyles parts of the window, to look at.
+#[test]
+#[ignore = "writes images to target/screenshots"]
+fn renders_screenshots_of_a_theme_with_rules() {
+    let mut h = Harness::new();
+    let themes = h.config.parent().unwrap().join("themes");
+    fs::create_dir(&themes).unwrap();
+    fs::write(themes.join("mine.css"), RULED_THEME).unwrap();
+    fs::create_dir_all(h.root.join("Projects/dhd")).unwrap();
+    fs::write(h.root.join("notes.md"), "# Notes\n\nSome *text*.\n").unwrap();
+    pretend_drives(&mut h);
+    h.write_config("[theme]\nname = \"mine\"\n");
+    h.send(Message::GoTo(h.root.clone()));
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("beta");
+    shoot(&h, "theme-with-rules");
 }

@@ -1,1 +1,6 @@
 target/
+
+# What makepkg leaves beside dist/PKGBUILD.
+/dist/src/
+/dist/pkg/
+/dist/*.pkg.tar.*

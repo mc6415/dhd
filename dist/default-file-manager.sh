@@ -12,7 +12,7 @@
 # "disable" hands "Show in folder" back, and gives folders back to the file
 # manager that had them before.
 #
-# Run dist/install.sh first.
+# Run dist/install.sh first, or install the package (dist/PKGBUILD).
 set -eu
 
 prefix=${PREFIX:-$HOME/.local}
@@ -21,9 +21,15 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}/dhd
 service=$data/dbus-1/services/org.freedesktop.FileManager1.service
 before=$state/file-manager-before
 
+# Installed for this user by install.sh, or for everyone by the package.
+portal=$prefix/bin/dhd-portal
+[ -x "$portal" ] || portal=$(command -v dhd-portal 2>/dev/null || true)
+entry=$data/applications/dhd.desktop
+[ -e "$entry" ] || entry=${DHD_SYSTEM_DATA:-/usr/share}/applications/dhd.desktop
+
 case ${1:-status} in
 enable)
-    if [ ! -x "$prefix/bin/dhd-portal" ] || [ ! -e "$data/applications/dhd.desktop" ]; then
+    if [ -z "$portal" ] || [ ! -e "$entry" ]; then
         echo "default-file-manager.sh: DHD is not installed yet; run dist/install.sh first" >&2
         exit 1
     fi
@@ -36,7 +42,7 @@ enable)
     cat > "$service" <<SERVICE
 [D-BUS Service]
 Name=org.freedesktop.FileManager1
-Exec=$prefix/bin/dhd-portal --file-manager
+Exec=$portal --file-manager
 SERVICE
     echo "Folders and \"Show in folder\" now open DHD."
     echo "A file manager that is already running keeps answering until it is closed"

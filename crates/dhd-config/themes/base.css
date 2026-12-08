@@ -1,0 +1,98 @@
+/* The look of every part of DHD's window, in terms of a theme's colours.
+ *
+ * This is not a theme: it is what every theme starts from, and the list of
+ * what a theme can restyle. A rule in your theme wins over the one here
+ * for the same part, however either is written.
+ *
+ * A selector is one or more parts from the outside in, each with the
+ * states it must be in:   .files .row:selected .size
+ * A rule may set:
+ *   background  color  border-color  border-width  border-radius  border
+ *   font-size  font-weight (normal, bold)  font-style (normal, italic)
+ * color and the font properties pass down to the parts inside, as in CSS.
+ * Colours may be var(--name), #hex, rgb(), hsl(), transparent, or
+ * color-mix(in srgb, <colour> <percent>, <colour>).
+ */
+
+.window { background: var(--background); color: var(--text); border-color: var(--border); }
+/* The hairlines between the parts. */
+.separator { background: var(--border); }
+
+/* The header: the arrows, the path, the window's buttons. */
+.header { background: var(--surface); }
+.header .button, .header .close, .sidebar .button { color: var(--text); border-radius: var(--radius); }
+.header .button:hover, .sidebar .button:hover { background: var(--border); }
+.header .close:hover { background: color-mix(in srgb, var(--danger) 85%, transparent); }
+.header .path { color: var(--muted); }
+.header .path .step { border-radius: var(--radius); }
+.header .path .step:hover { background: var(--border); }
+.header .path .step:current { color: var(--text); }
+
+.tabs { background: var(--surface); }
+.tabs .tab { color: var(--muted); border-radius: var(--radius); }
+.tabs .tab:active { background: var(--background); color: var(--text); }
+
+.sidebar { background: var(--surface); }
+.sidebar .heading { color: var(--muted); }
+.sidebar .row { border-radius: var(--radius); }
+.sidebar .row:hover { background: var(--border); }
+.sidebar .row:active { background: var(--selection); }
+.sidebar .row:dimmed { color: var(--muted); }
+.sidebar .row .icon { color: var(--muted); }
+.sidebar .row:active .icon { color: var(--accent); }
+
+/* A file list. .title is the folder's path over each list of a split tab;
+ * .heading is a column title; .note is "Empty folder". */
+.files .title { background: var(--surface); color: var(--muted); }
+.files .title:focused { color: var(--accent); }
+.files .heading { color: var(--muted); }
+.files .heading:sorted { color: var(--text); }
+.files .note { color: var(--muted); }
+.files .row { border-radius: var(--radius); }
+.files .row:hover { background: color-mix(in srgb, var(--selection) 45%, var(--background)); }
+.files .row:selected { background: var(--selection); }
+.files .row:selected:unfocused { background: var(--border); }
+.files .row:marked { color: var(--marked); }
+.files .row .icon { color: var(--muted); }
+.files .row:folder .icon { color: var(--accent); }
+.files .row:marked .icon { color: var(--marked); }
+.files .row .size, .files .row .date { color: var(--muted); }
+.files .row .match { background: var(--search); }
+
+/* The parent folder's column in the "miller" layout. */
+.parent { background: var(--surface); }
+.parent .row { color: var(--muted); }
+.parent .row:folder { color: var(--text); }
+.parent .row:hover { background: var(--border); }
+.parent .row:current { background: var(--selection); color: var(--accent); }
+
+.preview { background: var(--surface); }
+.preview .title:folder, .preview .entry:folder { color: var(--accent); }
+.preview .label, .preview .note { color: var(--muted); }
+
+.status { background: var(--surface); color: var(--muted); }
+.status .message:error, .status .prompt:danger { color: var(--danger); }
+.status .progress, .status .prompt, .status .keys { color: var(--accent); }
+
+/* The bar shown while choosing a file for another program. */
+.pick { background: var(--surface); }
+.pick .title { color: var(--accent); }
+.pick .note { color: var(--muted); }
+.pick .button { border: 1px solid var(--border); border-radius: 4px; }
+.pick .button:hover { background: var(--border); }
+.pick .button:primary { color: var(--accent); border-color: var(--accent); }
+
+/* What floats over the window: the picker (command palette, finders),
+ * the bulk-rename dialog and the key hints. */
+.picker, .dialog, .hints { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.dialog { border-radius: 8px; }
+.picker .row { border-radius: var(--radius); }
+.picker .row:hover { background: color-mix(in srgb, var(--selection) 45%, var(--surface)); }
+.picker .row:selected { background: var(--selection); }
+.picker .row .detail, .picker .note { color: var(--muted); }
+.picker .row .match { background: var(--search); }
+.dialog .label { color: var(--accent); }
+.dialog .old, .dialog .note, .dialog .new:unchanged { color: var(--muted); }
+.dialog .new:problem, .dialog .note:problem { color: var(--danger); }
+.hints .key { color: var(--accent); }
+.hints .heading { color: var(--muted); }

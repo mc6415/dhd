@@ -2,6 +2,7 @@
 //! from a TOML file. UI-free, like the core.
 
 pub mod keymap;
+pub mod look;
 pub mod themes;
 
 use std::fmt;
@@ -116,6 +117,12 @@ pub struct General {
     pub restore_tabs: bool,
     /// What sorting with the keys or the column titles applies to.
     pub sort_scope: SortScope,
+    /// Whether the drives picker lists the places and bookmarks too, as
+    /// one list of everywhere there is to go.
+    pub all_destinations: bool,
+    /// The terminal "open a terminal here" starts, with any arguments.
+    /// Empty looks for one: `$TERMINAL`, then the usual ones.
+    pub terminal: String,
 }
 
 /// The archive kinds `general.archive_format` accepts.
@@ -148,6 +155,8 @@ impl Default for General {
             key_hint_delay: 350,
             restore_tabs: false,
             sort_scope: SortScope::Folder,
+            all_destinations: false,
+            terminal: String::new(),
         }
     }
 }

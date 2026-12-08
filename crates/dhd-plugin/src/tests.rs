@@ -414,8 +414,112 @@ fn the_example_plugin_loads() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
     let host = Host::start(&examples, &[]);
     assert_eq!(host.errors(), &[] as &[String]);
-    assert_eq!(host.commands()[0].name, "copy-path");
+    assert_eq!(host.commands()[0].name, "copy-name");
     assert_eq!(host.previewer_for(Path::new("/x/library.sqlite")), Some(0));
+}
+
+#[test]
+fn commands_wait_for_answers_where_they_ask() {
+    let (host, _dir) = host(&[(
+        "wait.lua",
+        r#"
+        dhd.command { name = "note", run = function(ctx)
+            local text, later = dhd.prompt("Note:", "todo")
+            if not text then
+                dhd.notify("no note")
+                return
+            end
+            dhd.notify(text .. " from " .. ctx.cwd .. " in " .. later.cwd)
+            local where = dhd.pick("Where?", { "here", { label = "There", value = { 4, 2 } } })
+            if type(where) == "table" then where = where[1] + where[2] end
+            dhd.notify("picked " .. tostring(where))
+            -- The table form waits too when it is given no function.
+            local last = dhd.prompt { title = "Last:" }
+            dhd.notify("last " .. last)
+        end }
+        dhd.command { name = "mixed", run = function()
+            dhd.pick { title = "Then", items = { "a" }, run = function(value)
+                local more = dhd.prompt("More of " .. value .. "?")
+                dhd.notify(value .. more)
+            end }
+        end }
+        dhd.command { name = "broken", run = function()
+            local text = dhd.prompt("Go on")
+            error("after " .. text)
+        end }
+        dhd.command { name = "wrong", run = function() dhd.prompt(7) end }
+        dhd.on("cd", function() dhd.prompt("never") end)
+        "#,
+    )]);
+    assert_eq!(host.errors(), &[] as &[String]);
+
+    let asked = host.run("note", context("/a")).unwrap();
+    assert_eq!(
+        asked,
+        [Effect::Prompt {
+            id: 1,
+            title: "Note:".into(),
+            default: "todo".into()
+        }]
+    );
+    // The answer carries the command on from where it stopped, to the
+    // next question.
+    let next = host
+        .answer(1, Answer::Text("milk".into()), context("/b"))
+        .unwrap();
+    assert_eq!(next[0], Effect::Notify("milk from /a in /b".into()));
+    assert!(
+        matches!(&next[1], Effect::Pick { id: 2, title, items } if title == "Where?" && items.len() == 2)
+    );
+    let next = host.answer(2, Answer::Choice(1), context("/b")).unwrap();
+    assert_eq!(next[0], Effect::Notify("picked 6".into()));
+    assert!(matches!(&next[1], Effect::Prompt { id: 3, .. }));
+    assert_eq!(
+        host.answer(3, Answer::Text("word".into()), context("/b")),
+        Ok(vec![Effect::Notify("last word".into())])
+    );
+    // It has ended: there is nothing left to answer.
+    assert!(
+        host.answer(3, Answer::Text("again".into()), context("/b"))
+            .is_err()
+    );
+
+    // Escape gives the command nil, and it goes on to say so.
+    host.run("note", context("/a")).unwrap();
+    assert_eq!(
+        host.answer(4, Answer::Cancelled, context("/a")),
+        Ok(vec![Effect::Notify("no note".into())])
+    );
+
+    // The two forms mix: a function given for one answer may wait for the
+    // next. A function is not called when its question is put away.
+    host.run("mixed", context("/a")).unwrap();
+    let next = host.answer(5, Answer::Choice(0), context("/a")).unwrap();
+    assert!(matches!(&next[0], Effect::Prompt { id: 6, title, .. } if title == "More of a?"));
+    assert_eq!(
+        host.answer(6, Answer::Text("b".into()), context("/a")),
+        Ok(vec![Effect::Notify("ab".into())])
+    );
+    host.run("mixed", context("/a")).unwrap();
+    assert_eq!(host.answer(7, Answer::Cancelled, context("/a")), Ok(vec![]));
+
+    // What goes wrong after the wait is still reported, and a question
+    // still belongs to a command.
+    host.run("broken", context("/a")).unwrap();
+    let problem = host
+        .answer(8, Answer::Text("this".into()), context("/a"))
+        .unwrap_err();
+    assert!(problem.ends_with("after this"), "{problem}");
+    let problem = host.run("wrong", context("/a")).unwrap_err();
+    assert!(
+        problem.ends_with("dhd.prompt: give a title, or a table"),
+        "{problem}"
+    );
+    let told = host.emit("cd", context("/a")).unwrap();
+    assert!(
+        matches!(&told[0], Effect::Error(problem) if problem.ends_with("dhd.prompt can only be used from a command")),
+        "{told:?}"
+    );
 }
 
 #[test]
@@ -546,7 +650,7 @@ fn the_example_plugins_load() {
         .iter()
         .map(|command| command.name.as_str())
         .collect();
-    assert_eq!(names, ["copy-path", "new-from-template", "terminal-here"]);
+    assert_eq!(names, ["copy-name", "new-from-template", "terminal-here"]);
     assert_eq!(host.previewers().len(), 1);
 }
 
@@ -559,6 +663,7 @@ fn plugins_hear_of_events_and_add_to_the_sidebar_and_status_bar() {
             dhd.place { name = "Work", path = "/srv/work" }
             dhd.place { path = "/srv/work" }
             dhd.place { path = "/srv/music" }
+            dhd.place { name = "Build", path = "/srv/build", group = "Work" }
             dhd.on("cd", function(ctx)
                 dhd.segment("where", "in " .. ctx.cwd)
                 dhd.segment("gone", nil)
@@ -601,16 +706,24 @@ fn plugins_hear_of_events_and_add_to_the_sidebar_and_status_bar() {
             r#"plugin d: dhd.place: "somewhere" must be a whole path, from / or ~"#,
         ]
     );
-    let places: Vec<(&str, &Path)> = host
+    let places: Vec<(&str, &Path, Option<&str>)> = host
         .places()
         .iter()
-        .map(|place| (place.name.as_str(), place.path.as_path()))
+        .map(|place| {
+            (
+                place.name.as_str(),
+                place.path.as_path(),
+                place.group.as_deref(),
+            )
+        })
         .collect();
     assert_eq!(
         places,
         [
-            ("Work", Path::new("/srv/work")),
-            ("music", Path::new("/srv/music"))
+            ("Work", Path::new("/srv/work"), None),
+            ("music", Path::new("/srv/music"), None),
+            // Under a heading of its own.
+            ("Build", Path::new("/srv/build"), Some("Work")),
         ]
     );
     assert!(host.listens("cd") && !host.listens("resize"));
@@ -635,7 +748,7 @@ fn plugins_hear_of_events_and_add_to_the_sidebar_and_status_bar() {
                 text: None
             },
             Effect::Mark(vec![PathBuf::from("/a/one"), PathBuf::from("/b/two")]),
-            Effect::Error("a, on cd: a/a.lua:11: no good".into()),
+            Effect::Error("a, on cd: a/a.lua:12: no good".into()),
         ]
     );
     assert_eq!(heard[5], Effect::Notify("second plugin".into()));

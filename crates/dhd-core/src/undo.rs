@@ -149,6 +149,18 @@ impl Undo {
         (!back.is_empty()).then_some(Self::MoveBack(back))
     }
 
+    /// What takes this step back again, once it has been applied with
+    /// `report` as the outcome: the way to redo what it undid. Only what
+    /// the step managed is in it.
+    pub fn inverse(&self, report: &Report) -> Option<Self> {
+        let step = match self {
+            Self::Discard(_) => Self::Restore(report.done.clone()),
+            Self::Restore(_) => Self::Discard(report.done.clone()),
+            Self::MoveBack(_) => return Self::of_moves(report),
+        };
+        (!step.is_empty()).then_some(step)
+    }
+
     /// How many things it deals with.
     pub fn len(&self) -> usize {
         match self {
@@ -224,7 +236,10 @@ fn move_back(pairs: &[(PathBuf, PathBuf)], control: &Control) -> Report {
             ops::move_to(&at, before, control)
         };
         match moved {
-            Ok(()) => report.done.push(before.clone()),
+            Ok(()) => {
+                report.done.push(before.clone());
+                report.moved.push((now.clone(), before.clone()));
+            }
             Err(error) => {
                 if at != *now {
                     let _ = fs::rename(&at, now);
@@ -308,6 +323,41 @@ mod tests {
         assert!(report.is_clean(), "{:?}", report.failed);
         assert_eq!(read(&file), "back");
         fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_step_taken_back_can_be_taken_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = FolderBin::new(dir.path().join("bin"));
+        let control = Control::new();
+        let (made, old, new) = (
+            dir.path().join("made.txt"),
+            dir.path().join("old"),
+            dir.path().join("new"),
+        );
+        write(&made, "made");
+        write(&new, "moved");
+
+        // Undoing a creation bins it; redoing brings it back; and round again.
+        let undo = Undo::Discard(vec![made.clone()]);
+        let redo = undo.inverse(&undo.apply(&bin, &control)).unwrap();
+        assert!(!made.exists());
+        assert_eq!(redo, Undo::Restore(vec![made.clone()]));
+        let undo = redo.inverse(&redo.apply(&bin, &control)).unwrap();
+        assert_eq!(read(&made), "made");
+        assert_eq!(undo, Undo::Discard(vec![made.clone()]));
+
+        // Undoing a rename puts the old name back; redoing, the new one.
+        let undo = Undo::MoveBack(vec![(new.clone(), old.clone())]);
+        let redo = undo.inverse(&undo.apply(&bin, &control)).unwrap();
+        assert!(old.exists() && !new.exists());
+        assert_eq!(redo, Undo::MoveBack(vec![(old.clone(), new.clone())]));
+        assert!(redo.apply(&bin, &control).is_clean());
+        assert!(new.exists() && !old.exists());
+
+        // A step that managed nothing has nothing to take again.
+        let nothing = Undo::Restore(vec![dir.path().join("never")]);
+        assert_eq!(nothing.inverse(&nothing.apply(&bin, &control)), None);
     }
 
     #[test]

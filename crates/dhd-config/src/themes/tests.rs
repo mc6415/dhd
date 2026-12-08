@@ -265,8 +265,8 @@ fn a_theme_is_a_css_file() {
             "--background, --text and --accent are needed",
         ),
         (
-            "--background: #000; --text: #fff; --accent: purple;",
-            "--accent: \"purple\" is not a colour",
+            "--background: #000; --text: #fff; --accent: purplish;",
+            "--accent: \"purplish\" is not a colour",
         ),
         (
             "--background: #000; --text: #fff; --accent: var(--nope);",
@@ -388,6 +388,77 @@ fn css_colours_are_read() {
     );
     assert_eq!(css_color("White"), Some(Color::rgb(255, 255, 255)));
     assert_eq!(css_color("mix(@a, @b, 0.5)"), None);
-    assert_eq!(css_color("purple"), None);
+    assert_eq!(css_color("purple"), Some(Color::rgb(128, 0, 128)));
+    assert_eq!(css_color("Grey"), Some(Color::rgb(128, 128, 128)));
+    assert_eq!(css_color("purplish"), None);
     assert_eq!(without_comments("a/* b */c/* d"), "ac");
+}
+
+#[test]
+fn a_theme_restyles_parts_of_the_window_and_names_its_icons() {
+    let desk = Desk::new();
+    let themes = desk.config_dir().join("themes");
+    fs::write(
+        themes.join("shared.css"),
+        ".tabs { background: #010101 }\n.sidebar { background: #020202 }\n",
+    )
+    .unwrap();
+    fs::write(
+        themes.join("mine.css"),
+        "@import 'shared.css';\n\
+         :root {\n  --background: #101010; --text: #f0f0f0; --accent: #00ff00;\n\
+         \x20 --edge: #334455; --icons: \"Papirus\";\n}\n\
+         /* A comment\n   over two lines. */\n\
+         .sidebar { background: var(--edge); }\n\
+         .files .row:selected {\n  background: var(--accent);\n  colour: black;\n}\n\
+         @media (min-width: 10px) { .header { background: red } }\n\
+         .sidbar { background: red }\n",
+    )
+    .unwrap();
+
+    let found = desk.resolve("[theme]\nname = \"mine\"\naccent = \"#ff00ff\"\n", None);
+    assert_eq!(found.complaint, None);
+    // What is wrong is said, with where; the theme stands all the same.
+    assert_eq!(found.warnings.len(), 2, "{:#?}", found.warnings);
+    assert!(found.warnings[0].starts_with("mine.css:11: colour is not something a rule can set"));
+    assert!(found.warnings[1].starts_with("mine.css:14: .sidbar: there is no part called .sidbar"));
+
+    let look = &found.look;
+    // Its own rule for the sidebar comes after the imported one.
+    assert_eq!(
+        hex(look.props(&[("sidebar", &[])]).background.unwrap()),
+        "#334455"
+    );
+    assert_eq!(
+        hex(look.props(&[("tabs", &[])]).background.unwrap()),
+        "#010101"
+    );
+    // What is inside an at-rule is passed over.
+    assert_ne!(
+        hex(look.props(&[("header", &[])]).background.unwrap()),
+        "#ff0000"
+    );
+    // A colour pinned in the config is the one rules see.
+    let row = look.props(&[("files", &[]), ("row", &["selected"])]);
+    assert_eq!(hex(row.background.unwrap()), "#ff00ff");
+    let icon = look.props(&[("files", &[]), ("row", &["folder"]), ("icon", &[])]);
+    assert_eq!(hex(icon.color.unwrap()), "#ff00ff");
+
+    // A theme may say which icons go with it; the config's word wins.
+    assert_eq!(found.theme.icons, "Papirus");
+    let pinned = desk.resolve("[theme]\nname = \"mine\"\nicons = \"dhd\"\n", None);
+    assert_eq!(pinned.theme.icons, "dhd");
+
+    // GTK's own sheets are full of rules for GTK's widgets: none of that
+    // is DHD's business, and none of it is complained of.
+    fs::write(desk.gtk(), MATUGEN_GTK).unwrap();
+    let followed = desk.resolve("", None);
+    assert_eq!(followed.warnings, [] as [String; 0]);
+    assert_eq!(followed.look, followed.theme.look());
+
+    // Every built-in theme is sound.
+    for theme in list(None) {
+        let found = desk.resolve("", Some(&theme.name));
+        assert_eq!(found.warnings, [] as [String; 0], "{}", theme.name);
+    }
 }

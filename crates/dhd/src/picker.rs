@@ -21,7 +21,8 @@ pub enum Kind {
     Files,
     /// Folders visited before, most frecent first.
     Jump,
-    /// Everything in the sidebar: places, bookmarks, drives, servers.
+    /// Where there is to go: drives and servers, or the places and
+    /// bookmarks, or all of them.
     Devices,
     /// The themes; moving through them tries each on.
     Themes,
@@ -128,7 +129,7 @@ impl Picker {
             Kind::Commands => "Type a command",
             Kind::Files => "Find a file under this folder",
             Kind::Jump => "Jump to a folder you have visited",
-            Kind::Devices => "Go to a place or drive",
+            Kind::Devices => "Go to a drive or server",
             Kind::Themes => "Choose a theme",
             Kind::Apps => "Open with which application?",
             Kind::Plugin => "Choose one",

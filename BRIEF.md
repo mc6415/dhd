@@ -141,6 +141,13 @@ files and for the folder in front, undo for file operations, optional tab restor
 desktop's icon theme as an option, and a wider plugin API (questions, events, status-bar text,
 sidebar places).
 
+Changed after going through those choices with the user (2026-12-08, "The review" in
+`DECISIONS.md`): themes take rules for parts of the window as well as colours, and say what is
+wrong with a rule; a theme can name its icons; a PKGBUILD sits beside the install scripts
+(packaging was a non-goal, taken up for a distribution of the user's own); new files and
+folders take paths; lettered marks; redo; a terminal and copy-path built in; places and drives
+on separate keys; plugin commands that wait for their answers.
+
 ## Risks
 
 - **Scope.** All four feature groups are in v1, which is a large build. The phasing keeps it usable

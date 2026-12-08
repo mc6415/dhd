@@ -18,12 +18,17 @@
 --   dhd.clipboard(text)                       put text on the clipboard
 --   dhd.list(path)                            what is in a folder: a list of
 --       { name, path, is_dir, size }, or nil and a message
+--   local text, ctx = dhd.prompt("Title", "default")
+--   local value, ctx = dhd.pick("Title", items)
+--       ask for a line of text, or for one of a list, and wait for the
+--       answer; nil if the user pressed escape. An item is a string or
+--       { label, detail, value }. Only inside a command. templates.lua
+--       beside this file uses both; terminal.lua is the smallest useful
+--       plugin there is.
 --   dhd.prompt { title, default, run = function(text, ctx) ... end }
 --   dhd.pick { title, items, run = function(value, ctx) ... end }
---       ask for a line of text, or for one of a list; `run` is called with
---       the answer. An item is a string or { label, detail, value }.
---       templates.lua beside this file uses both; terminal.lua is the
---       smallest useful plugin there is.
+--       the same without waiting: `run` is called with the answer, and not
+--       at all on escape
 --   dhd.mark { path, ... }                    mark these entries of the folder
 --       being shown and no others; {} clears the marks
 --   dhd.on("cd", function(ctx) ... end)       be told when the folder in front
@@ -31,26 +36,30 @@
 --       entry), "open" (a file was opened: ctx.opened, ctx.with) and "done"
 --       (a file operation finished: ctx.message, ctx.failed)
 --   dhd.segment(name, text)                   text in the status bar; nil removes
---   dhd.place { name, path }                  a folder in the sidebar ("~" is home)
+--   dhd.place { name, path, group }           a folder in the sidebar ("~" is
+--       home): with your places, or under a heading of its own with `group`
 --   dhd.exec { "prog", "arg", cwd = ..., timeout = 5 }
 --       waits; returns { code, stdout, stderr }, or nil and a message
 --   dhd.spawn { "prog", "arg" }               starts it and does not wait
 --
 -- Commands show up in the command palette and can be bound in config.toml:
 --   [keymap.bind]
---   "c p" = "copy-path"
+--   "c n" = "copy-name"
+-- A key a plugin asks for is given only if nothing else has it.
 
--- Copies the path under the cursor to the clipboard.
+-- Copies the name of the entry under the cursor to the clipboard. (Its whole
+-- path is built in, on `c p`.)
 dhd.command {
-    name = "copy-path",
-    title = "Copy path to clipboard",
-    key = "c p",
+    name = "copy-name",
+    title = "Copy name to clipboard",
+    key = "c n",
     run = function(ctx)
         if not ctx.hovered then
             return
         end
-        dhd.clipboard(ctx.hovered)
-        dhd.notify("Copied " .. ctx.hovered)
+        local name = ctx.hovered:match("([^/]+)/*$") or ctx.hovered
+        dhd.clipboard(name)
+        dhd.notify("Copied " .. name)
     end,
 }
 

@@ -446,7 +446,83 @@ started. Decisions below are **(Claude)** unless marked.
 - **The desktop's theme is read from** KDE's `kdeglobals` and GTK's `settings.ini`, the
   desktop's own first; failing both, Breeze, then Adwaita. Not from gsettings/dconf.
 
+## The review (2026-12-08)
+
+The user went through the 33 choices in `MORNING.md`. What they changed is below, marked
+**(user)**; how each was carried out is **(Claude)** where it says so. Choices not listed were
+kept as they were.
+
+- **Themes take rules for parts of the window** (choice 1). **(user)**: "the selector subset",
+  over a full CSS engine. A rule is `<parts> { <properties> }`: selectors are DHD's own named
+  parts from the outside in, with states (`.files .row:selected .size`); properties are
+  `background`, `color`, `border`, `border-color`, `border-width`, `border-radius`,
+  `font-size`, `font-weight`, `font-style`. The rest of this entry is **(Claude)**:
+  - *DHD's default look is itself a stylesheet* (`crates/dhd-config/themes/base.css`), over the
+    theme's ten colours. So an unthemed window is drawn by the same path as a themed one, the
+    file doubles as the reference of parts, and `dhd --print-theme base` prints it. Checked
+    against screenshots from before: the same, pixel for pixel.
+  - *A theme's rule always beats a base rule* for the same part, whatever the specificity of
+    either; among a theme's own rules it is specificity, then order, as in CSS. Otherwise a
+    plain `.files .row { … }` would lose to the base's `.files .row:selected`.
+  - *`color` and the font properties pass down* to the parts inside; the rest do not.
+  - *Layout is not a theme's*: no padding, margins, widths or display. Parts are restyled, not
+    rearranged, so a layout change in DHD does not break themes.
+  - *Rules are read only from DHD theme files* (and what they `@import`). GTK's own sheets are
+    full of rules for GTK's widgets and are passed over without complaint.
+  - `var()` in a rule sees the colours as they ended up, after the config's overrides.
+  - Also taken: the seventeen oldest CSS colour names, `transparent`, `color-mix(in srgb, …)`.
+  - Text fields and scrollbars keep iced's own look from the palette; not parts yet.
+- **What is wrong with a rule is said** (choice 2). **(user)**: warn for rules only. An unknown
+  part, state or property, a selector nothing is laid out like, or a bad value shows in the
+  status bar as `mine.css:12: …`, with how many more there are. The rule is dropped and the rest
+  of the theme stands. Spare `--palette` properties are still never complained of.
+- **A theme can name its icons** (choice 33). **(user)**. `--icons: Papirus;` (or `desktop`, or
+  `dhd`). `[theme] icons` in the config wins, like every other config key; `dhd` stays the
+  default. Trying a theme on in the picker tries its icons on too. **(Claude)** for those two.
+- **A PKGBUILD beside the scripts** (choice 9). **(user)**, for a distribution of their own.
+  `dist/PKGBUILD` builds from its checkout, runs the tests, installs under `/usr`. **(Claude)**:
+  - It does not take over "Show in folder" (`org.freedesktop.FileManager1.service`): Dolphin
+    and Nautilus ship a file of that name and only one package may own it. The per-user switch
+    stays, installed as `/usr/share/dhd/default-file-manager.sh`, with `portal.sh` beside it;
+    both now find a system install as well as a per-user one.
+  - `options=(!lto)`: the built-in Lua is C linked by rustc.
+  - Built with `makepkg` to check it; never installed.
+  - `license` is a placeholder (`LicenseRef-unlicensed`): no licence has been chosen.
+- **New file and new folder take paths** (choice 14). **(user)**: keep both keys, and let
+  `test/test.txt` make the folder and the file. **(Claude)**: a name ending in `/` is a folder on
+  either key; `..`, a leading `/` and empty names are refused; a path that fails part-way
+  takes back what it made; undo takes back the whole path, not just the last name.
+- **Lettered marks as well as bookmarks** (choice 17). **(user)**. `m` then a letter gives the
+  folder in front that letter; `'` then the letter goes there. **(Claude)**: letters and digits;
+  the folder's own letter again takes it away; kept between runs
+  (`~/.local/state/dhd/letters`); the key hints list the letters in use; `ctrl+shift+m` and
+  `ctrl+m` in the conventional keymap; actions `set_letter` and `go_to_letter`.
+- **Places and drives on separate keys, one list on request** (choice 19). **(user)**. `g d` is
+  drives and servers again; `g p` (`ctrl+b` conventional) is places and bookmarks;
+  `[general] all_destinations = true` puts everything on `g d`. The setting's name is
+  **(Claude)**.
+- **A terminal here is built in** (choice 24). **(user)**, keeping the plugin as an example.
+  `g s` (`shift+f4` conventional), action `terminal`. **(Claude)**: `[general] terminal` names
+  the program; empty tries `$TERMINAL`, `xdg-terminal-exec`, then kitty, foot, ghostty,
+  alacritty, wezterm, konsole, gnome-terminal. The example plugin moved to `g S`.
+- **Copy path is built in on `c p`** **(user)** (`ctrl+shift+c` conventional, action
+  `copy_path`). The marked entries, else the one under the cursor, else the folder; several go
+  one to a line. The example plugin's command became `copy-name` on `c n`. **(Claude)**
+- **Redo** (choice 29). **(user)**. `U` (`ctrl+shift+z` or `ctrl+y` conventional). **(Claude)**:
+  vim's `ctrl+r` was already "refresh"; a redo list is dropped as soon as something new is done;
+  redoing is the undo step's own inverse, so the two cannot drift apart.
+- **"Open with" leads with the desktop's default** (choice 31). **(user)**, reversing the first
+  day's order. Then the applications used before for that kind of file, then the rest.
+- **Plugin commands can wait for an answer** (choice 22). **(user)**: add the blocking form,
+  keep the callback one. `local name = dhd.prompt("Name:")`. **(Claude)**: commands run as Lua
+  coroutines; escape gives `nil` rather than ending the command, so a plugin can clean up.
+- **Plugin places can have a heading of their own** (choice 27). **(Claude)**, the user having
+  asked for a suggestion: they join the user's places unless `dhd.place { group = "…" }` names
+  a group, which gets its own heading in the sidebar.
+- **Git**: the user said to init and commit locally. One commit was made (`81db92c`), under the
+  personal identity, before this review's changes; those are not committed.
+
 ## Not done, waiting on the user
 
-- **Git.** The project is not a repository and nothing has been committed; that needs an explicit
-  go-ahead.
+- **A commit of the review's changes**, and any push: neither was asked for.
+- **A licence**: the PKGBUILD carries a placeholder.

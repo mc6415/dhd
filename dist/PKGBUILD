@@ -1,0 +1,96 @@
+# DHD as a pacman package, built from the checkout this file sits in.
+#
+#   cd dist && makepkg          build dhd-<version>-x86_64.pkg.tar.zst here
+#   cd dist && makepkg -si      the same, then install it (asks for root)
+#
+# This is the system-wide way in; dist/install.sh is the one that stays
+# inside your home folder. Use one or the other, not both.
+#
+# For a package repository or a distribution of your own, build from a
+# published tag instead of a checkout: put the tag's archive in source=(),
+# its checksum in sha256sums=(), and make _repo the folder it unpacks to:
+#
+#   source=("$pkgname-$pkgver.tar.gz::https://example.org/dhd/archive/v$pkgver.tar.gz")
+#   _repo="$srcdir/$pkgname-$pkgver"
+
+pkgname=dhd
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Keyboard-first file manager for Wayland, with Lua plugins and CSS themes"
+arch=('x86_64' 'aarch64')
+url="https://example.org/dhd"
+# No licence has been chosen for DHD yet. Name one here (an SPDX
+# identifier, such as 'MIT' or 'GPL-3.0-or-later') before giving the
+# package to anyone.
+license=('LicenseRef-unlicensed')
+depends=('gcc-libs' 'glibc' 'wayland' 'libxkbcommon' 'libarchive' 'util-linux')
+makedepends=('cargo')
+optdepends=(
+    'vulkan-icd-loader: drawing on the graphics card (without it, on the processor)'
+    'udisks2: mounting and ejecting drives'
+    'gvfs: connecting to servers (with gvfs-smb, gvfs-nfs, … for each kind)'
+    'poppler: previews of PDFs'
+    'ffmpegthumbnailer: previews of videos'
+    'xdg-desktop-portal: Open/Save dialogs of other programs through DHD'
+    'xdg-utils: making DHD the file manager folders open in'
+    'matugen: colours that follow the wallpaper'
+)
+# The Lua that plugins run in is C, built in and linked by rustc, which
+# cannot take the compiler's link-time-optimisation objects.
+options=('!lto')
+source=()
+sha256sums=()
+
+_repo=$(realpath "$startdir/..")
+
+prepare() {
+    cd "$_repo"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$_repo"
+    export RUSTUP_TOOLCHAIN=stable
+    # Apart from the checkout's own target folder: makepkg builds with
+    # other flags, and would otherwise throw away what is built there.
+    export CARGO_TARGET_DIR="$srcdir/target"
+    cargo build --frozen --release -p dhd -p dhd-portal
+}
+
+check() {
+    cd "$_repo"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR="$srcdir/target"
+    cargo test --frozen --release --workspace
+}
+
+package() {
+    cd "$_repo"
+    install -Dm755 "$srcdir/target/release/dhd" "$pkgdir/usr/bin/dhd"
+    install -Dm755 "$srcdir/target/release/dhd-portal" "$pkgdir/usr/bin/dhd-portal"
+
+    install -Dm644 dist/dhd.desktop "$pkgdir/usr/share/applications/dhd.desktop"
+    install -Dm644 dist/dhd.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dhd.svg"
+
+    # What lets DHD answer Open/Save dialogs. It answers none until someone
+    # asks it to: /usr/share/dhd/portal.sh enable
+    install -Dm644 dist/dhd.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/dhd.portal"
+    install -Dm644 /dev/stdin \
+        "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.dhd.service" <<SERVICE
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.dhd
+Exec=/usr/bin/dhd-portal
+SERVICE
+
+    # The two switches, each for the user who runs it. "Show in folder" is
+    # not taken over by the package: other file managers install a file of
+    # the same name, and only one package may own it.
+    install -Dm755 dist/portal.sh "$pkgdir/usr/share/dhd/portal.sh"
+    install -Dm755 dist/default-file-manager.sh "$pkgdir/usr/share/dhd/default-file-manager.sh"
+    install -Dm644 dist/matugen/dhd.css "$pkgdir/usr/share/dhd/matugen/dhd.css"
+
+    install -Dm644 README.md "$pkgdir/usr/share/doc/dhd/README.md"
+    install -Dm644 config.example.toml "$pkgdir/usr/share/doc/dhd/config.example.toml"
+    install -Dm644 -t "$pkgdir/usr/share/doc/dhd/plugins" examples/plugins/*.lua
+}

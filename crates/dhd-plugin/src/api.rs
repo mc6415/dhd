@@ -48,8 +48,32 @@ pub fn install(lua: &Lua, dir: &Path, deadline: &Deadline) -> mlua::Result<()> {
             effect(lua, Effect::Segment { name, text })
         })?,
     )?;
-    dhd.set("prompt", lua.create_function(prompt)?)?;
-    dhd.set("pick", lua.create_function(pick)?)?;
+    // Asked with a function for the answer, a question returns at once.
+    // Asked without, the command waits there: it is a coroutine, and
+    // yields until the answer is in.
+    let waiting: Function = lua
+        .load(
+            r#"
+            local ask, yield = ...
+            return function(...)
+                if ask(...) then
+                    return yield()
+                end
+            end
+            "#,
+        )
+        .set_name("=dhd")
+        .into_function()?;
+    let coroutine: Table = lua.globals().get("coroutine")?;
+    let pause: Function = coroutine.get("yield")?;
+    dhd.set(
+        "prompt",
+        waiting.call::<Function>((lua.create_function(prompt)?, pause.clone()))?,
+    )?;
+    dhd.set(
+        "pick",
+        waiting.call::<Function>((lua.create_function(pick)?, pause))?,
+    )?;
 
     dhd.set(
         "notify",
@@ -283,23 +307,32 @@ fn place(lua: &Lua, spec: Table) -> mlua::Result<()> {
             |name| name.to_string_lossy().into_owned(),
         ),
     };
+    let group = spec
+        .get::<Option<mlua::LuaString>>("group")?
+        .map(|group| group.to_string_lossy().trim().to_string())
+        .filter(|group| !group.is_empty());
     let mut state = lua.app_data_mut::<State>().expect("state is set");
     if !state.places.iter().any(|known| known.path == path) {
-        state.places.push(Place { name, path });
+        state.places.push(Place { name, path, group });
     }
     Ok(())
 }
 
 /// Puts a question to the user for the running command and gives back the
 /// number it goes out under.
-fn ask(lua: &Lua, what: &str, run: Function, values: Vec<Value>) -> mlua::Result<u64> {
+fn ask(lua: &Lua, what: &str, run: Option<Function>, values: Vec<Value>) -> mlua::Result<u64> {
     let mut state = lua.app_data_mut::<State>().expect("state is set");
     if !state.in_command {
         return fail(format!("{what} can only be used from a command"));
     }
     state.asked += 1;
     let id = state.asked;
-    state.waiting = Some(Waiting { id, run, values });
+    state.waiting = Some(Waiting {
+        id,
+        run,
+        thread: None,
+        values,
+    });
     Ok(id)
 }
 
@@ -311,21 +344,45 @@ fn shown(spec: &Table, key: &str) -> mlua::Result<String> {
         .unwrap_or_default())
 }
 
-/// `dhd.prompt { title = …, default = …, run = function(text, ctx) … end }`
-fn prompt(lua: &Lua, spec: Table) -> mlua::Result<()> {
+/// The question's own table, or one made of the two plain arguments of
+/// the short form: `dhd.prompt("Name:", "untitled")`.
+fn spec_of(lua: &Lua, first: Value, second: Value, key: &str, what: &str) -> mlua::Result<Table> {
+    match first {
+        Value::Table(spec) => Ok(spec),
+        Value::String(title) => {
+            let spec = lua.create_table()?;
+            spec.set("title", title)?;
+            spec.set(key, second)?;
+            Ok(spec)
+        }
+        _ => fail(format!("{what}: give a title, or a table")),
+    }
+}
+
+/// `dhd.prompt { title = …, default = …, run = function(text, ctx) … end }`,
+/// or, to wait for the text: `local text = dhd.prompt("Title", "default")`.
+/// Gives back whether the command is to wait for the answer.
+fn prompt(lua: &Lua, (first, second): (Value, Value)) -> mlua::Result<bool> {
     let what = "dhd.prompt";
-    let run: Function = required(&spec, "run", what)?;
+    let spec = spec_of(lua, first, second, "default", what)?;
+    let run: Option<Function> = spec.get("run")?;
+    let waits = run.is_none();
     let title = shown(&spec, "title")?;
     let default = shown(&spec, "default")?;
     let id = ask(lua, what, run, Vec::new())?;
-    effect(lua, Effect::Prompt { id, title, default })
+    effect(lua, Effect::Prompt { id, title, default })?;
+    Ok(waits)
 }
 
 /// `dhd.pick { title = …, items = { "one", { label = …, detail = …, value = … } },
-/// run = function(value, ctx) … end }`
-fn pick(lua: &Lua, spec: Table) -> mlua::Result<()> {
+/// run = function(value, ctx) … end }`, or, to wait for the choice:
+/// `local value = dhd.pick("Title", { … })`. Gives back whether the command
+/// is to wait for the answer.
+fn pick(lua: &Lua, (first, second): (Value, Value)) -> mlua::Result<bool> {
     let what = "dhd.pick";
-    let run: Function = required(&spec, "run", what)?;
+    let spec = spec_of(lua, first, second, "items", what)?;
+    let run: Option<Function> = spec.get("run")?;
+    let waits = run.is_none();
     let title = shown(&spec, "title")?;
     let listed: Table = required(&spec, "items", what)?;
     let mut items = Vec::new();
@@ -365,7 +422,8 @@ fn pick(lua: &Lua, spec: Table) -> mlua::Result<()> {
         }
     }
     let id = ask(lua, what, run, values)?;
-    effect(lua, Effect::Pick { id, title, items })
+    effect(lua, Effect::Pick { id, title, items })?;
+    Ok(waits)
 }
 
 /// `dhd.command { name = …, title = …, key = …, run = function(ctx) … end }`

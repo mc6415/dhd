@@ -4,6 +4,10 @@ Written overnight on 2026-12-08 while you slept. Read top to bottom: what to try
 choices to go through, then the log of what was done. `DECISIONS.md` has the same decisions in
 its usual terse form; this file adds the alternatives.
 
+**Where things stand now is at the foot, under "The review"**: the choices below were gone
+through later the same day, and what follows is kept as it was written, with each choice's
+outcome added to it.
+
 ## Try first
 
 The night's work stopped at about 04:00; the rest of the list was finished in the morning.
@@ -21,7 +25,8 @@ Run `./target/release/dhd` and try, in this order:
 5. **`O`** on a file: open with. This reads your real application lists for the first time.
 6. **`b`** in a folder: bookmark. **`A`**: new file. **`g d`**: the whole sidebar by keyboard.
    Note `g d`, enter used to land on the first drive and now lands on Home.
-7. Does **`c p`** copy the path now? Still unanswered from before.
+7. Does **`c p`** copy the path now? Still unanswered from before. (Since the review, `c p` is
+   built in rather than a plugin's.)
 8. Copy `examples/plugins/templates.lua` to `~/.config/dhd/plugins/`, put a file in
    `~/Templates`, press **`g n`**: a plugin asking two questions.
 
@@ -37,8 +42,9 @@ Not run by me, yours to run when you want them: `dist/install.sh`, then
 
 ## Choices to go through
 
-Each has what I picked, why, and what else it could be. Say the number and the alternative and I
-will switch it.
+Each has what I picked, why, and what else it could be. We went through all of them on
+2026-12-08: each now ends with what was decided, and "The review" at the foot of this file lists
+what changed and what to try.
 
 ### Themes
 
@@ -60,10 +66,18 @@ will switch it.
    power but it needs a CSS engine and ties themes to the widget tree, so every layout change
    would break themes. I would only go to (b) if you find properties too coarse.
 
+   → **Decided, 2026-12-08:** **Changed.** You chose "the selector subset": themes now also take
+   rules for DHD's parts, with a fixed set of properties (`.sidebar { background: … }`). The colours
+   above work as before. `dhd --print-theme base` lists every part.
+
 2. **Only declarations are read; unknown properties are ignored silently.** That lets a theme
    carry a palette (`--blue: #89b4fa; --accent: var(--blue);`). The cost: a typo such as
    `--acent` is not reported. *Alternative:* warn about properties nothing uses. I held back
    because pasted palettes would then warn about every spare colour.
+
+   → **Decided, 2026-12-08:** **Changed.** You chose to warn for rules only: an unknown part, state
+   or property inside a rule is said in the status bar with file and line; spare palette colours
+   stay silent.
 
 3. **`name = "auto"` is the default and follows the desktop**: `~/.config/dhd/theme.css` if there
    is one, else GTK's colours (your Matugen setup), else the built-in blue. This replaces
@@ -71,27 +85,39 @@ will switch it.
    used. `name = "dhd-dark"` is the old `colors = "builtin"`.
    *Alternative:* keep `colors` as a separate switch from `name`. One key seemed simpler.
 
+   → **Decided, 2026-12-08:** **Kept.**
+
 4. **Thirteen themes are built in**: dhd-dark, dhd-light, Catppuccin Mocha and Latte, Gruvbox dark
    and light, Nord, Tokyo Night, Dracula, Rose Pine, Solarized dark and light, Everforest. See
    them all in `docs/themes.png`. The palettes are from memory of the published ones, so a shade
    may be off; they are plain files in `crates/dhd-config/themes/` if you want to correct one.
    *Alternative:* ship only dhd-dark and dhd-light and leave the rest to users.
 
+   → **Decided, 2026-12-08:** **Kept**, all thirteen.
+
 5. **A theme picker on `T`** (`ctrl+alt+t` in the conventional keymap). Moving through the list
    tries each theme on live; enter keeps it, escape goes back.
    *Alternative key:* `g s` or palette-only. `T` was free and easy to remember.
+
+   → **Decided, 2026-12-08:** **Kept**; not raised in the review.
 
 6. **A pick is remembered in `~/.local/state/dhd/theme`, not written into your config file.** If
    the config file names a theme, that one comes back at the next start and the status bar says
    so. *Alternative:* have the picker rewrite `name =` in `config.toml`. I avoided editing a
    file you write by hand, but it would make the config the single place the theme is recorded.
 
+   → **Decided, 2026-12-08:** **Kept**: the state file.
+
 7. **Anything written in `[theme]` beats the theme file**, colours and sizes alike, so one line in
    the config can pin your font over every theme. *Alternative:* the theme file wins. Then a
    theme could override your font size, which seemed wrong.
 
+   → **Decided, 2026-12-08:** **Kept**: the config wins.
+
 8. **`--radius` in a theme sets how round highlights are; the window's corners stay in
    `[window] corner_radius`**, because the window's shape is fixed when it opens.
+
+   → **Decided, 2026-12-08:** **Kept**; nothing to choose.
 
 ### Installing, Open/Save dialogs, "Show in folder"
 
@@ -103,14 +129,22 @@ will switch it.
    dialog felt like its own decision); or a proper package (PKGBUILD), which the brief rules out
    for now.
 
+   → **Decided, 2026-12-08:** **Changed.** You chose to add a PKGBUILD and keep the scripts:
+   `dist/PKGBUILD`, for a distribution of your own. Built with `makepkg` to check it, never
+   installed.
+
 10. **`portal.sh` never edits a portals file you wrote**; it prints the line to add. It writes
     `~/.config/xdg-desktop-portal/kde-portals.conf` (and `niri-portals.conf`) as a copy of the
     system's with the file chooser set to DHD. *Alternative:* edit an existing file in place
     with a backup.
 
+    → **Decided, 2026-12-08:** **Kept**: it prints the line.
+
 11. **"Show in folder" goes through `dhd-portal --file-manager`**, a second mode of the same
     small program, started by D-Bus when a browser asks. *Alternative:* build it into `dhd`
     itself, which would mean a D-Bus library in the file manager.
+
+    → **Decided, 2026-12-08:** **Kept** in `dhd-portal`.
 
 ### Daily-use additions
 
@@ -120,21 +154,32 @@ will switch it.
     *Alternatives:* show at once (set the delay to 0); a full cheat-sheet overlay on `?` (the
     command palette on `:` already lists every action with its keys, so I did not add one).
 
+    → **Decided, 2026-12-08:** **Kept**: after 350 ms.
+
 13. **Sorting while running**: `, n` / `, s` / `, m` for name, size, date and `, r` to reverse,
     or click a column title. Size and date start largest and newest first. The order lasts until
     DHD closes. *Alternatives:* remember the order between runs, or per folder (Dolphin does
     per folder; it needs a store of folder settings, which I left out).
 
+    → **Decided, 2026-12-08:** **Superseded** by choice 30: the order is remembered per folder.
+
 14. **`A` makes an empty file**, beside `a` for a folder. *Alternative:* one key where a trailing
     `/` in the name means folder, as yazi does.
+
+    → **Decided, 2026-12-08:** **Changed.** You asked for both: `a` and `A` stay, and both take
+    paths. `test/test.txt` makes the folder and the file; a name ending in `/` is a folder.
 
 15. **File-type icons by name ending** (image, audio, video, archive, code, text). They are
     DHD's own line drawings, tinted by the theme. *Alternative:* the desktop's icon theme
     (Breeze, Papirus…). That would look like every other app and ignore the theme's colours,
     and it needs an icon-theme lookup; say if you would rather have it.
 
+    → **Decided, 2026-12-08:** **Superseded** by choice 33: the desktop's icons are an option.
+
 16. **Icons can be replaced** with your own SVGs in `~/.config/dhd/icons/` (`folder.svg`,
     `file.svg`, `image.svg`, … `close.svg`). Read at start, not live.
+
+    → **Decided, 2026-12-08:** **Kept**; nothing to choose.
 
 17. **Bookmarks on `b`** (`ctrl+d` conventional): toggles a bookmark for the folder you are in.
     Bookmarks show in the sidebar under the places and are kept in `~/.local/state/dhd/bookmarks`.
@@ -142,15 +187,25 @@ will switch it.
     vim-style lettered marks (`m a`, `' a`). Lettered marks are quicker to jump to but invisible;
     say if you want them as well.
 
+    → **Decided, 2026-12-08:** **Changed.** You asked for lettered marks too: `m` then a letter, `'`
+    then the letter. Bookmarks stay as they are.
+
 18. **`[sidebar] places` in the config** replaces the default places (Home, Desktop, …) with your
     own list. Left out, nothing changes.
+
+    → **Decided, 2026-12-08:** **Kept**; nothing to choose.
 
 19. **`g d` lists the whole sidebar** (places, bookmarks, drives, servers), where it listed only
     drives and servers. Its palette name is now "Go to a place or drive". *Alternative:* a
     separate key for places and bookmarks.
 
+    → **Decided, 2026-12-08:** **Changed.** You asked for both: `g d` is drives and servers again,
+    `g p` is places and bookmarks, and `[general] all_destinations = true` puts everything on `g d`.
+
 20. **Free space and marked size in the status bar**: "7 items · 2 marked (1.4 MiB) · 212 GiB
     free". *Alternative:* leave the bar quieter and show free space only in the drives list.
+
+    → **Decided, 2026-12-08:** **Kept.**
 
 21. **Open with on `O`** (`ctrl+shift+o` conventional): a picker of applications for the file
     under the cursor or the marked files. The default leads, then others that take that kind
@@ -158,15 +213,21 @@ will switch it.
     choosing one does not change the default. *Alternatives:* add "always use this" to set the
     default; include terminal applications by starting them in your terminal.
 
+    → **Decided, 2026-12-08:** **Kept** as is.
+
 25. **Restoring tabs is opt-in**: `[general] restore_tabs = true` brings back the last run's
     tabs and splits when DHD starts with no folder named. Off by default, because `dhd` typed
     in a terminal is expected to open where you are. Saved on quitting, so a killed window
     keeps the session before it. *Alternatives:* on by default (as Dolphin does); or restore
     only when started from the launcher, not a terminal.
 
+    → **Decided, 2026-12-08:** **Kept**: off unless set.
+
 28. **The row under the mouse is tinted**, in the file lists and the pickers. Pressing any key
     clears the tint until the mouse moves again. *Alternative:* no hover at all, as a
     keyboard-first tool; `--selection` in a theme decides its colour either way.
+
+    → **Decided, 2026-12-08:** **Kept**: tinted.
 
 ### Plugins
 
@@ -177,7 +238,12 @@ will switch it.
     nicer to write but it needs coroutines through the host; I can add it on top later without
     breaking this form.
 
+    → **Decided, 2026-12-08:** **Changed.** You chose to add the blocking form: `local name =
+    dhd.prompt("Name:")`. The `run` form still works.
+
 23. **`dhd.list(path)`** returns a folder's entries (`name`, `path`, `is_dir`, `size`).
+
+    → **Decided, 2026-12-08:** **Kept**; nothing to choose.
 
 24. **Two more example plugins** in `examples/plugins/`: `terminal.lua` (terminal here on
     `g s`; `g t` was taken by next tab) and `templates.lua` (new file from `~/Templates` on
@@ -185,16 +251,24 @@ will switch it.
     real action with a `[general] terminal` setting. I kept it a plugin to show the API is
     enough for it; say if you would rather it were built in.
 
+    → **Decided, 2026-12-08:** **Changed.** You chose to build it in and keep the plugin as an
+    example: `g s` opens a terminal here, `[general] terminal` names it. The example moved to `g S`.
+
 26. **Plugins hear when the folder in front changes**: `dhd.on("cd", function(ctx) … end)`. It
     fires on going somewhere and on switching tab or pane, in the background, with two seconds
     for all handlers together. *Alternatives:* more events (start, quit, a file being opened,
     marks changing); I built only the one I had a use for. Say which you want.
+
+    → **Decided, 2026-12-08:** **Kept**; three more events came with choice 32.
 
 27. **Plugins can write in the window**: `dhd.segment(name, text)` for status-bar text,
     `dhd.place { name, path }` for a sidebar folder, `dhd.mark { paths }` to set the marks.
     Plugin places go after yours in the top group. *Alternative:* a "Plugins" group of their
     own in the sidebar. `examples/plugins/git-branch.lua` uses the first two ideas to show the
     git branch in the status bar.
+
+    → **Decided, 2026-12-08:** **Changed**, on my suggestion when you asked for one: plugin places
+    still join yours, and `dhd.place { group = "…" }` gives one a heading of its own.
 
 ## Added beyond the brief
 
@@ -262,23 +336,80 @@ choices to look at, numbered on from the list above:
     to" cannot be undone; there is no redo. *Alternatives:* redo on `ctrl+r`-style key; keep
     the undo list between runs; delete copies outright instead of trashing them.
 
+    → **Decided, 2026-12-08:** **Changed.** You asked for redo: `U` (`ctrl+shift+z` conventional).
+    The rest is kept.
+
 30. **A sort order belongs to the folder it was chosen in** and is remembered between runs.
     `[general] sort_scope = "everywhere"` gives back yesterday's behaviour (every folder, until
     DHD closes). *Alternative:* make "everywhere" the default and folders the option.
+
+    → **Decided, 2026-12-08:** **Kept**: that folder, remembered.
 
 31. **"Open with" leads with what you used last** for that kind of file, then what you used
     before, then the desktop's default. So `g o`, enter opens the folder in the IDE you picked
     last time. *Alternative:* keep the desktop's default on top and list recent ones under it.
 
+    → **Decided, 2026-12-08:** **Changed.** You chose the desktop's default first; what you used
+    before comes under it.
+
 32. **Plugin events `hover`, `open` and `done`** join `cd`.
+
+    → **Decided, 2026-12-08:** **Kept**; nothing to choose.
 
 33. **`[theme] icons = "desktop"`** uses your desktop's icon theme (yours is set to
     Wallpaper-Icons) for files, folders and places; `"dhd"` stays the default. The icons keep
     their own colours, so they do not follow DHD's theme. *Alternatives:* make "desktop" the
     default; or let a CSS theme choose (`--icons`).
 
+    → **Decided, 2026-12-08:** **Changed.** You chose to let a theme choose: `--icons: Papirus;` in
+    a theme. `dhd` stays the default and the config's `icons` wins.
+
 To check by hand, since tests cannot: `u` after trashing something (it restores from your real
 trash, which no test of mine touched), and `icons = "desktop"` with your real theme.
 
 - Later on 2026-12-08: undo, per-folder sorting, recent applications in "open with", three more
   plugin events, the desktop's icon theme. 258 tests pass, lint clean, release binary rebuilt.
+
+## The review
+
+On 2026-12-08 we went through the 33 choices. Twenty were kept or needed no choosing; the
+thirteen that changed are built, each marked above and logged in `DECISIONS.md` under "The
+review". In short:
+
+| Choice | Now |
+| --- | --- |
+| 1, 2 | Themes take rules for parts of the window, and say what is wrong with one |
+| 33 | A theme can name its icons (`--icons`) |
+| 9 | `dist/PKGBUILD` beside the scripts |
+| 14 | `a` and `A` take paths: `test/test.txt` |
+| 17 | Lettered marks: `m a`, `' a` |
+| 19 | `g d` drives and servers, `g p` places and bookmarks, `all_destinations` for one list |
+| 24 | A terminal here, built in on `g s` |
+| (try-first 7) | Copy path, built in on `c p` |
+| 29 | Redo on `U` |
+| 31 | "Open with" leads with the desktop's default |
+| 22 | Plugin commands can wait: `local name = dhd.prompt("Name:")` |
+| 27 | `dhd.place { group = "…" }` |
+
+**Try**, in this order:
+
+1. `dhd --print-theme base | less`: every part a theme can restyle. Then put a rule in a theme
+   of your own (`~/.config/dhd/themes/mine.css`), say
+   `.files .row:selected { background: transparent; border: 2px solid var(--accent); }`, pick
+   the theme with `T`, and save a typo into it to see the complaint.
+   `target/screenshots/theme-with-rules-tiny-skia.png` is a headless render of such a theme.
+2. `a`, type `one/two/notes.txt`, enter; `u` takes all of it back, `U` puts it back.
+3. `m a` in one folder, go elsewhere, `' a`. `'` and wait: the letters in use.
+4. `g s`: does your terminal open here? If the wrong one does, set `[general] terminal`.
+5. `c p` on a file, paste somewhere.
+6. `g p`, `g d`.
+
+**Not seen by me in a real window**, only in tests and headless renders: all of the above.
+Specifically unproven: which terminal `g s` finds on your machine; redo of something restored
+from the real trash; `--icons` with a real icon theme.
+
+**Not done:** the review's changes are not committed (one commit exists, `81db92c`, from before
+them), and nothing is pushed. The PKGBUILD names no licence; choose one before sharing a
+package.
+
+- Later on 2026-12-08: the review, and everything it changed.

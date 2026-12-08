@@ -55,7 +55,12 @@ actions! {
     OpenFolderWith, "open_folder_with", "Open this folder with an application";
     ParentDir, "parent_dir", "Go to parent folder";
     GoHome, "go_home", "Go to home folder";
-    Devices, "devices", "Go to a place or drive";
+    Devices, "devices", "Go to a drive or server";
+    Places, "places", "Go to a place or bookmark";
+    SetLetter, "set_letter", "Give this folder a letter to come back by";
+    GoToLetter, "go_to_letter", "Go to a folder by its letter";
+    Terminal, "terminal", "Open a terminal here";
+    CopyPath, "copy_path", "Copy the path to the clipboard";
     Bookmark, "bookmark", "Bookmark this folder, or remove its bookmark";
     Eject, "eject", "Unmount or eject this drive";
     GoTo, "go_to", "Go to a folder by typing its path";
@@ -72,6 +77,7 @@ actions! {
     Trash, "trash", "Move to trash";
     Delete, "delete", "Delete permanently";
     Undo, "undo", "Undo the last file operation";
+    Redo, "redo", "Redo what was undone";
     Rename, "rename", "Rename";
     NewDir, "new_dir", "New folder";
     NewFile, "new_file", "New empty file";
@@ -292,6 +298,11 @@ impl Preset {
                 ("backspace", ParentDir),
                 ("g h", GoHome),
                 ("g d", Devices),
+                ("g p", Places),
+                ("m", SetLetter),
+                ("'", GoToLetter),
+                ("g s", Terminal),
+                ("c p", CopyPath),
                 ("b", Bookmark),
                 ("g e", Eject),
                 ("g l", GoTo),
@@ -311,6 +322,7 @@ impl Preset {
                 ("p", Paste),
                 ("d", Trash),
                 ("u", Undo),
+                ("U", Redo),
                 ("D", Delete),
                 ("r", Rename),
                 ("a", NewDir),
@@ -354,6 +366,11 @@ impl Preset {
                 ("alt+up", ParentDir),
                 ("alt+home", GoHome),
                 ("ctrl+shift+d", Devices),
+                ("ctrl+b", Places),
+                ("ctrl+shift+m", SetLetter),
+                ("ctrl+m", GoToLetter),
+                ("shift+f4", Terminal),
+                ("ctrl+shift+c", CopyPath),
                 ("ctrl+d", Bookmark),
                 ("ctrl+shift+u", Eject),
                 ("ctrl+l", GoTo),
@@ -372,6 +389,8 @@ impl Preset {
                 ("ctrl+v", Paste),
                 ("delete", Trash),
                 ("ctrl+z", Undo),
+                ("ctrl+shift+z", Redo),
+                ("ctrl+y", Redo),
                 ("shift+delete", Delete),
                 ("f2", Rename),
                 ("ctrl+shift+n", NewDir),
@@ -628,7 +647,10 @@ mod tests {
         let (keymap, _) = Keymap::build(&KeymapConfig::default());
         let after_g = keymap.continuations(&seq("g"));
         let keys: Vec<&str> = after_g.iter().map(|(keys, _)| keys.as_str()).collect();
-        assert_eq!(keys, ["c", "d", "e", "g", "h", "l", "o", "t", "T"]);
+        assert_eq!(
+            keys,
+            ["c", "d", "e", "g", "h", "l", "o", "p", "s", "t", "T"]
+        );
         assert_eq!(after_g[3].1, Lookup::Action(Action::CursorTop));
         assert!(keymap.continuations(&seq("g g")).is_empty());
         assert!(keymap.continuations(&seq("j")).is_empty());
@@ -775,7 +797,7 @@ mod tests {
         let commands = [
             PluginCommand {
                 name: "git-status",
-                key: Some("g s"),
+                key: Some("g x"),
             },
             PluginCommand {
                 name: "greedy",
@@ -791,7 +813,7 @@ mod tests {
             },
             PluginCommand {
                 name: "late",
-                key: Some("g s"),
+                key: Some("g x"),
             },
             PluginCommand {
                 name: "plain",
@@ -822,8 +844,8 @@ mod tests {
         };
         let (keymap, warnings) = Keymap::build_with(&config, &commands);
 
-        assert_eq!(keymap.lookup(&seq("g s")), Lookup::Command("git-status"));
-        assert_eq!(keymap.keys_for_command("git-status"), ["g s"]);
+        assert_eq!(keymap.lookup(&seq("g x")), Lookup::Command("git-status"));
+        assert_eq!(keymap.keys_for_command("git-status"), ["g x"]);
         assert_eq!(keymap.lookup(&seq("ctrl+f7")), Lookup::Command("plain"));
         assert_eq!(keymap.lookup(&seq("ctrl+f6")), Lookup::Command("moved"));
 

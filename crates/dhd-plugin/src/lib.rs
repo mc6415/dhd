@@ -24,7 +24,8 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use mlua::{Function, HookTriggers, Lua, Table, Value, VmState};
+use mlua::thread::ThreadStatus;
+use mlua::{Function, HookTriggers, Lua, Table, Thread, Value, VmState};
 
 /// How long one plugin may take to load.
 const LOAD_LIMIT: Duration = Duration::from_secs(2);
@@ -111,6 +112,9 @@ pub enum Effect {
 pub struct Place {
     pub name: String,
     pub path: PathBuf,
+    /// The heading it goes under in the sidebar. Without one it joins the
+    /// user's own places at the top.
+    pub group: Option<String>,
 }
 
 /// One row of a list shown with `dhd.pick`.
@@ -128,6 +132,8 @@ pub enum Answer {
     Text(String),
     /// The position of the row chosen at a `dhd.pick`.
     Choice(usize),
+    /// The question was put away unanswered.
+    Cancelled,
 }
 
 /// A command a plugin registered with `dhd.command`.
@@ -446,7 +452,11 @@ struct State {
 /// A question a command asked, and what to do with the answer.
 struct Waiting {
     id: u64,
-    run: Function,
+    /// The function to call with the answer, where one was given.
+    run: Option<Function>,
+    /// Else the command itself, stopped where it asked, to carry on from
+    /// there. Filled in once it has stopped.
+    thread: Option<Thread>,
     /// For `dhd.pick`: what each row stands for.
     values: Vec<Value>,
 }
@@ -609,7 +619,7 @@ fn run(
 
     let called = context_table(lua, context).and_then(|table| {
         deadline.set(COMMAND_LIMIT);
-        commanding(lua, || function.call::<()>(table))
+        drive(lua, lua.create_thread(function)?, table)
     });
     let effects = std::mem::take(&mut lua.app_data_mut::<State>().expect("state is set").effects);
     match called {
@@ -652,6 +662,26 @@ fn emit(
     ))
 }
 
+/// Runs a command's Lua until it ends or stops to wait for an answer. It
+/// runs as a coroutine, so that a question can be asked in the middle
+/// (`local name = dhd.prompt("Name:")`) and the rest carried on with later.
+fn drive(lua: &Lua, thread: Thread, arguments: impl mlua::IntoLuaMulti) -> mlua::Result<()> {
+    commanding(lua, || thread.resume::<()>(arguments))?;
+    if thread.status() == ThreadStatus::Resumable {
+        let mut state = lua.app_data_mut::<State>().expect("state is set");
+        match &mut state.waiting {
+            // It asked and is waiting: kept until the answer comes.
+            Some(waiting) if waiting.run.is_none() && waiting.thread.is_none() => {
+                waiting.thread = Some(thread);
+            }
+            // It stopped without asking anything: there is nothing to
+            // carry on for.
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Runs a command's Lua with questions allowed for as long as it runs.
 fn commanding<T>(lua: &Lua, call: impl FnOnce() -> mlua::Result<T>) -> mlua::Result<T> {
     lua.app_data_mut::<State>()
@@ -682,13 +712,22 @@ fn answered(
     .ok_or_else(|| "the plugin is no longer waiting for an answer".to_string())?;
 
     let called = (|| {
-        let value = match answer {
-            Answer::Text(text) => Value::String(lua.create_string(&text)?),
-            Answer::Choice(index) => waiting.values.get(index).cloned().unwrap_or(Value::Nil),
+        let value = match &answer {
+            Answer::Text(text) => Value::String(lua.create_string(text)?),
+            Answer::Choice(index) => waiting.values.get(*index).cloned().unwrap_or(Value::Nil),
+            Answer::Cancelled => Value::Nil,
+        };
+        let thread = match (waiting.run, waiting.thread) {
+            // A function given for the answer is not called without one.
+            (Some(_), _) if answer == Answer::Cancelled => return Ok(()),
+            (Some(run), _) => lua.create_thread(run)?,
+            // A command that stopped to ask gets nil, and carries on.
+            (None, Some(thread)) => thread,
+            (None, None) => return Ok(()),
         };
         let table = context_table(lua, context)?;
         deadline.set(COMMAND_LIMIT);
-        commanding(lua, || waiting.run.call::<()>((value, table)))
+        drive(lua, thread, (value, table))
     })();
     let effects = std::mem::take(&mut lua.app_data_mut::<State>().expect("state is set").effects);
     match called {
