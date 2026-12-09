@@ -57,6 +57,10 @@ once everything has moved.
 
 Pasting a copy into the folder it came from makes a duplicate, named `report (1).pdf`.
 
+A copy of a link is a link to the same place. Of the things in a folder that are not files
+at all: a named pipe or a socket is made again under its name, with nothing read from it, and
+a device (what `/dev` is full of) is not copied, which DHD says.
+
 `c p` (`ctrl+shift+c`) copies the path of what is marked or under the cursor as text, and `c n`
 (`ctrl+alt+c`) its name: several go a line each.
 

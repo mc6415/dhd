@@ -469,24 +469,23 @@ fn fill(source: &Path, dest: &Path, way: Way, control: &Control) -> Result<()> {
         }
         return Ok(());
     }
-    // It went across the first time, if it is what the source is.
-    let (link, link_there) = (
-        meta.file_type().is_symlink(),
-        there.file_type().is_symlink(),
-    );
+    // It went across the first time, if it is what the source is: the
+    // same kind of thing and, for a file, as long.
     let same = !meta.is_dir()
-        && !there.is_dir()
-        && link == link_there
-        && (link || meta.len() == there.len());
+        && meta.file_type() == there.file_type()
+        && (!meta.is_file() || meta.len() == there.len());
     if !same {
         return Err(Error::AlreadyExists(dest.to_path_buf()));
     }
-    if !link {
+    if meta.is_file() {
         // What stopped the first try may have been just this.
         let _ = fs::set_permissions(dest, meta.permissions());
         if let Ok(copy) = OpenOptions::new().write(true).open(dest) {
             keep_date(&copy, &meta);
         }
+    } else if !meta.file_type().is_symlink() {
+        // A pipe or a socket is not opened: that would wait.
+        let _ = fs::set_permissions(dest, meta.permissions());
     }
     if way == Way::Move {
         remove_any(source).map_err(|e| Error::io(source, e))?;
@@ -752,16 +751,54 @@ fn copy_recursive(source: &Path, dest: &Path, control: &Control) -> Result<()> {
         if let Ok(folder) = File::open(dest) {
             keep_date(&folder, &meta);
         }
-    } else {
+    } else if meta.is_file() {
         copy_file(source, dest, &meta, control)?;
+    } else {
+        copy_special(source, dest, &meta)?;
     }
     Ok(())
 }
 
+/// Makes at `dest` what `source` is, where that is not a file, a folder or
+/// a link. A named pipe or a socket has nothing in it to copy, and must
+/// not be read to find that out: opening a pipe waits for a program to
+/// write to it, which may be for ever. Another is made under the new name,
+/// as `cp -a` does. A device is refused.
+fn copy_special(source: &Path, dest: &Path, meta: &fs::Metadata) -> Result<()> {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let kind = meta.file_type();
+    let kind = if kind.is_fifo() {
+        FileType::Fifo
+    } else if kind.is_socket() {
+        FileType::Socket
+    } else {
+        return Err(Error::Device(source.to_path_buf()));
+    };
+    mknodat(CWD, dest, kind, Mode::from_raw_mode(meta.mode()), 0)
+        .map_err(|e| Error::io(dest, e.into()))?;
+    // What was asked for is cut down to what new files are allowed here.
+    fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))
+}
+
 /// Copies one file's contents and permissions, a chunk at a time.
 fn copy_file(source: &Path, dest: &Path, meta: &fs::Metadata, control: &Control) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     control.set_doing(source);
-    let mut input = File::open(source).map_err(|e| Error::io(source, e))?;
+    // It was a file when it was looked at. Should it have been swapped for
+    // a pipe since, opening it must still not wait: it is opened so as
+    // never to, and looked at again.
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(source)
+        .map_err(|e| Error::io(source, e))?;
+    if !input.metadata().is_ok_and(|opened| opened.is_file()) {
+        let changed = io::Error::new(io::ErrorKind::InvalidInput, "it is no longer a file");
+        return Err(Error::io(source, changed));
+    }
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1405,5 +1442,109 @@ mod tests {
         assert_eq!(read(src.join("album/deep/three.jpg")), "new three");
         assert_eq!(read(src.join("notes.txt")), "new notes");
         assert_eq!(read(dest.join("album/kept.jpg")), "was here");
+    }
+
+    /// What `work` gives, or a failed test if it has not come in ten
+    /// seconds: for what once waited for ever.
+    fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tell.send(work());
+        });
+        told.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("it waited on something it should never have opened")
+    }
+
+    fn pipe(path: &Path, mode: u32) {
+        use rustix::fs::{CWD, FileType, Mode, mknodat};
+        use std::os::unix::fs::PermissionsExt;
+
+        mknodat(CWD, path, FileType::Fifo, Mode::from_raw_mode(mode), 0).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn pipes_and_sockets_are_made_again_and_never_read() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir_all(src.join("thing")).unwrap();
+        fs::create_dir(&dst).unwrap();
+        write(&src.join("thing/a"), "aaa");
+        pipe(&src.join("thing/pipe"), 0o640);
+        // Nothing listens on it once this line is done with.
+        drop(std::os::unix::net::UnixListener::bind(src.join("thing/socket")).unwrap());
+        let kind = |path: PathBuf| fs::symlink_metadata(path).unwrap().file_type();
+
+        // In a folder: nothing writes to the pipe, so reading it would
+        // never end.
+        let (from, to) = (src.join("thing"), dst.clone());
+        let report = in_time(move || copy_into(&[from], &to, &Control::new()));
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(fs::read_to_string(dst.join("thing/a")).unwrap(), "aaa");
+        assert!(kind(dst.join("thing/pipe")).is_fifo());
+        assert!(kind(dst.join("thing/socket")).is_socket());
+        let mode = fs::symlink_metadata(dst.join("thing/pipe")).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o640);
+        // The originals are as they were.
+        assert!(kind(src.join("thing/pipe")).is_fifo());
+
+        // By itself, and beside one of its name.
+        let (from, to) = (src.join("thing/pipe"), dst.join("thing"));
+        let report = in_time(move || copy_into(&[from], &to, &Control::new()));
+        assert_eq!(report.done, [dst.join("thing/pipe (1)")]);
+        assert!(kind(dst.join("thing/pipe (1)")).is_fifo());
+    }
+
+    #[test]
+    fn a_copy_that_got_as_far_as_a_pipe_is_finished_without_waiting_on_it() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir_all(src.join("thing")).unwrap();
+        write(&src.join("thing/a"), "aaa");
+        pipe(&src.join("thing/pipe"), 0o600);
+        // As a copy stopped part-way would have left it: the pipe across,
+        // the file not.
+        fs::create_dir_all(dst.join("thing")).unwrap();
+        pipe(&dst.join("thing/pipe"), 0o600);
+
+        let begun = vec![(src.join("thing"), dst.join("thing"))];
+        let report = in_time(move || finish_copies(&begun, &Control::new()));
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(fs::read_to_string(dst.join("thing/a")).unwrap(), "aaa");
+        let there = fs::symlink_metadata(dst.join("thing/pipe")).unwrap();
+        assert!(there.file_type().is_fifo());
+
+        // A file of the pipe's name is not taken for the pipe, though
+        // neither has anything in it.
+        fs::create_dir_all(dst.join("other")).unwrap();
+        write(&dst.join("other/pipe"), "");
+        let begun = vec![(src.join("thing"), dst.join("other"))];
+        let report = in_time(move || finish_copies(&begun, &Control::new()));
+        assert!(matches!(
+            report.failed.as_slice(),
+            [(_, Error::AlreadyExists(_))]
+        ));
+    }
+
+    #[test]
+    fn a_device_is_refused_and_not_read() {
+        // It is only looked at. Read, this one would never end.
+        let device = PathBuf::from("/dev/zero");
+        if fs::symlink_metadata(&device).is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().to_path_buf();
+        let report = in_time(move || copy_into(&[device], &to, &Control::new()));
+        assert!(matches!(report.failed.as_slice(), [(_, Error::Device(_))]));
+        assert_eq!(
+            report.failed[0].1.to_string(),
+            "/dev/zero: a device cannot be copied"
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

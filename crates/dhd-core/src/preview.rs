@@ -129,6 +129,10 @@ pub fn has_thumbnail(name: &str) -> bool {
 /// The picture of a file, shrunk to fit a square of `side` pixels. `None`
 /// for a file that has none, or whose picture cannot be read.
 pub fn thumbnail(path: &Path, side: u32) -> Option<Picture> {
+    // A pipe with a picture's name would be waited on for ever.
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
     let limits = Limits {
         picture_side: side,
         ..Limits::default()
@@ -838,5 +842,23 @@ mod tests {
         ] {
             assert_eq!(kind_of(Path::new(name)), kind, "{name}");
         }
+    }
+
+    #[test]
+    fn a_pipe_named_as_a_picture_has_no_thumbnail_and_is_not_waited_on() {
+        use rustix::fs::{CWD, FileType, Mode, mknodat};
+
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("picture.png");
+        mknodat(CWD, &pipe, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tell.send(thumbnail(&pipe, 64).is_none());
+        });
+        let none = told
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("it waited on the pipe");
+        assert!(none);
     }
 }

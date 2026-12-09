@@ -19,6 +19,10 @@ pub enum Error {
     IntoItself(PathBuf),
     #[error("trash: {0}")]
     Trash(String),
+    /// A device: there is nothing in it to copy, and only root may make
+    /// another.
+    #[error("{}: a device cannot be copied", .0.display())]
+    Device(PathBuf),
     #[error("cancelled")]
     Cancelled,
     /// An outside program failed or is missing; the text says which and why.
