@@ -1138,7 +1138,8 @@ impl Editor {
         );
         if !self.sample.is_see_through() {
             panel = panel.push(small(
-                "Nothing shows through yet: lower the background's opacity.".to_string(),
+                "Nothing shows through yet: lower the opacity of the background or the surface."
+                    .to_string(),
             ));
         }
 
@@ -1436,16 +1437,22 @@ impl Editor {
             (3, 0, 3.0),
             (4, 0, 3.0),
         ];
-        // A colour that is not solid is seen mixed with what is under it:
-        // the background under everything, as if nothing showed through.
-        let background = Color {
+        // A colour that is not solid is seen mixed with what is under it.
+        // Under the background and the surface is the desktop, which
+        // cannot be known: they are judged as if solid. The selection is
+        // a row of the file list, over the background.
+        let solid = |index: usize| Color {
             a: 255,
-            ..self.colour(0)
+            ..self.colour(index)
         };
         let mut said: Vec<String> = pairs
             .into_iter()
             .filter_map(|(over, under, least)| {
-                let beneath = laid_over(self.colour(under), background);
+                let beneath = if under == 5 {
+                    laid_over(self.colour(5), solid(0))
+                } else {
+                    solid(under)
+                };
                 let ratio = contrast(laid_over(self.colour(over), beneath), beneath);
                 (ratio < least).then(|| {
                     format!(
@@ -1458,8 +1465,8 @@ impl Editor {
             .collect();
         if self.sample.is_see_through() {
             said.push(
-                "The background is see-through: how well things read depends on what is \
-                 behind the window too"
+                "Part of the window is see-through: how well things read there depends on \
+                 what is behind the window too"
                     .to_string(),
             );
         }

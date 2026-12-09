@@ -1279,3 +1279,30 @@ Asked for: "to make the opacity a little more usable we should add a blur as wel
   real. This is the least-tried thing in the editor work: if a DHD window dies on opening
   with a see-through theme, `blur = false` under `[theme]` is the way round it, and I would
   want to hear.
+
+## Each colour's opacity its own (2026-12-09)
+
+Reported after trying it: "the opacity of the background seems to impact the opacity of
+everything else … if the Background opacity is 100% then the Surface Opacity can be 0% but
+it doesn't seem to change". True: the window drew its background edge to edge and every
+part over that, so a thin surface only tinted the background. **(Claude)** for the fix.
+
+- **Nothing is drawn under the parts that cover the window.** The header, tab bar, sidebar,
+  file list, parent column, preview, status bar and pick bar are each filled for
+  themselves. One with no background of its own takes the window's, which is how the file
+  list gets `--background` and how `.window { background: … }` in a hand-written theme
+  still colours it.
+- **This changes what `transparent` means on one of those parts.** It used to show the
+  window's background; it now shows the desktop, in a window that can be seen through. To
+  match the file list, a theme says `background: var(--background)`. I judged that the
+  right price: "what a part is filled with is what is between you and the desktop there"
+  is the rule the sliders need, and there are no themes in the wild yet.
+- **A split pane's title is above its list, not over it**, for the same reason.
+- **Still layered:** what is inside a part (rows, buttons, the active tab), and the panels
+  that float (menus, dialogs, palette, hints, progress). A thin surface makes those thin
+  over the files; a rule gives them a colour of their own.
+- **A window opens see-through if any of those parts, or the lines between them, is not
+  solid**, not the background alone.
+- Checked by drawing: with the surface at 0% the bars are clear beside a solid list, and
+  the other way about; and with everything all but solid, no pixel of three scenes shows
+  the wallpaper, so nothing of the window is left unfilled.

@@ -133,7 +133,7 @@ icon: only `color` and the font properties do anything on them, and DHD says so 
 
 | Part | Box | States | What it is |
 | --- | --- | --- | --- |
-| `.window` | yes | | The whole window. Its `color` and font pass down to everything. `border-color` is the window's own edge |
+| `.window` | yes | | The whole window. Its `color` and font pass down to everything. `border-color` is the window's own edge. Its `background` fills any of `.header`, `.tabs`, `.sidebar`, `.files`, `.parent`, `.preview`, `.status` and `.pick` that has none of its own; out of the box that is `.files` |
 | `.separator` | yes | | The hairlines between the parts |
 
 ### Header and tabs
@@ -248,7 +248,7 @@ A rule may set these nine and no others:
 
 | Property | Values | Passes down |
 | --- | --- | --- |
-| `background` (or `background-color`) | a colour; `transparent` or `none` for no background | no |
+| `background` (or `background-color`) | a colour; `transparent` or `none` for no background. Nothing is drawn under the parts that cover the window (see `.window`), so on one of those a colour that is not solid lets the desktop show: see [See-through windows](Themes.md#see-through-windows) | no |
 | `color` | a colour. It colours text and DHD's own icons | yes |
 | `border` | a width, a colour and `solid`, in any order: `1px solid #333`. `none` is no border | no |
 | `border-color` | a colour | no |

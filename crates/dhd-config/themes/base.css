@@ -14,6 +14,10 @@
  * color-mix(in srgb, <colour> <percent>, <colour>).
  */
 
+/* The window's background is not drawn under its parts. It fills those of
+ * .header .tabs .sidebar .files .parent .preview .status .pick that have
+ * none of their own: here, .files. Each of them is all there is between the
+ * eye and the desktop where it lies. */
 .window { background: var(--background); color: var(--text); border-color: var(--border); }
 /* The hairlines between the parts. */
 .separator { background: var(--border); }

@@ -108,9 +108,9 @@ theme is copied, under a name such as `my-nord`; change the name in **Save as**.
 
 **Colours.** The ten colours a theme has. Click one to open it: type a colour as hex, or move
 the sliders for hue, saturation and lightness. A fourth, **Opacity**, makes the colour thin:
-at 100% it is solid, and below that what is under it shows through. For the background, what
-is under it is your desktop; see [See-through windows](#see-through-windows). While the
-background is see-through the sample is drawn over a made-up wallpaper, so there is something
+at 100% it is solid, and below that what is under it shows through. Each colour's is its own.
+For the background and the surface, what is under them is your desktop; see [See-through windows](#see-through-windows). While any
+of the window is see-through the sample is drawn over a made-up wallpaper, so there is something
 to see through to. **Blur what shows through the window**, under the colours, is whether the
 desktop is asked to blur it; the sample's wallpaper is drawn soft or sharp to match, which is
 a likeness of your desktop's blur and not the thing itself. Only background, text and accent have to
@@ -154,7 +154,8 @@ Closing with changes unsaved says so once; closing again drops them.
 
 ## See-through windows
 
-Give the background a colour that is not solid and the desktop shows through the window:
+Give the background or the surface a colour that is not solid and the desktop shows through
+that part of the window:
 
 ```css
 :root {
@@ -165,12 +166,16 @@ Give the background a colour that is not solid and the desktop shows through the
 
 In the [theme editor](#the-theme-editor) that is the Opacity slider under each colour.
 
-- **The background is what lets the desktop through.** Everything else is drawn over it. A
-  thin surface over a solid background only tints the header, the sidebar and the rest with
-  the background's colour.
-- The surface is drawn over the background, so the sidebar and header are a little more
-  solid than the file list when both are thin. Menus and dialogs are surface too: check them
-  in the editor, where a thin surface can make a menu hard to read over the files.
+- **Each colour is as solid as it says, whatever the others are.** The background fills the
+  file list; the surface fills the header, the sidebar, the preview and the status bar; the
+  border is the lines between them. None is drawn over another. So a solid file list can
+  sit between bars the desktop shows through, or the other way about.
+- Things *inside* those are drawn over them: the row under the cursor, buttons, the active
+  tab. A selection that is not solid is seen over the file list's background.
+- Menus, dialogs and the command palette float over the window and take the surface colour.
+  With a thin surface the files show through them. Check them in the editor, and give them a
+  colour of their own with a rule if they are hard to read: `.menu, .picker, .dialog {
+  background: #16161e; }`.
 - **A window is see-through or solid from the moment it opens.** Choose a see-through theme
   in a window that opened solid and DHD says so in the status bar and stays solid; the next
   window shows it. A window that rounds its own corners is already see-through, so there it

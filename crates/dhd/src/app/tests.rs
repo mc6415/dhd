@@ -6160,8 +6160,14 @@ fn a_see_through_theme_opens_a_see_through_window() {
     // A rule can do it as well as a colour.
     h.write_config("[theme]\nname = \"clear\"\n");
     assert!(crate::app::opens_see_through(&args));
-    // A solid background with something thin over it is not see-through.
+    // So can any colour that fills a stretch of the window: each is as
+    // solid as it says, whatever the background is.
     h.write_config("[theme]\nname = \"nord\"\nsurface = \"#20242880\"\n");
+    assert!(crate::app::opens_see_through(&args));
+    h.write_config("[theme]\nname = \"nord\"\nborder = \"#20242880\"\n");
+    assert!(crate::app::opens_see_through(&args));
+    // One that only colours things within those does not.
+    h.write_config("[theme]\nname = \"nord\"\nselection = \"#20242880\"\n");
     assert!(!crate::app::opens_see_through(&args));
 
     // A window opened see-through is wiped with nothing: its background is

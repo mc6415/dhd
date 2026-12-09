@@ -142,8 +142,10 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(if framed { 1.0 } else { 0.0 })
+            // Nothing is drawn behind the window's parts: each is filled
+            // for itself, so that one can be solid beside another the
+            // desktop shows through.
             .style(move |_| container::Style {
-                background: frame.fill(),
                 text_color: Some(frame.color),
                 border: Border {
                     color: frame.border.color,
@@ -2547,6 +2549,7 @@ impl App {
         let body = mouse_area(body)
             .on_right_press(Message::MenuOpen(crate::app::MenuOn::Folder(browser.id)));
 
+        // The title is filled for itself, above the list and not over it.
         let mut list = Column::new().width(Length::Fill).height(Length::Fill);
         if titled {
             let home = crate::app::home_dir();
@@ -2570,11 +2573,13 @@ impl App {
             "files",
             when(self.drop_over == Some((browser.id, None)), &["drop"]),
         )]);
-        container(list.push(header).push(body))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| panel(&look))
-            .into()
+        list.push(
+            container(Column::new().push(header).push(body))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| panel(&look)),
+        )
+        .into()
     }
 
     /// Only the rows near the visible part of the list are built; spacers

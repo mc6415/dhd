@@ -541,7 +541,7 @@ fn a_colour_can_be_made_see_through() {
     assert_eq!(b.editor.sample.clear_colour(), iced::Color::TRANSPARENT);
     let said = b.editor.hard_to_read();
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("The background is see-through"));
+    assert!(said[0].starts_with("Part of the window is see-through"));
     let _ = b.editor.view();
 
     // The other sliders leave it as thin as it was, and typing sets it.
@@ -554,12 +554,28 @@ fn a_colour_can_be_made_see_through() {
     assert!(!b.editor.sample.is_see_through());
     assert_eq!(b.editor.hex, "#101418");
 
-    // Anything else thinned is seen over the background, which is where
-    // it is judged: text at a third is hard to read.
-    b.send(Msg::Opacity(0.8));
+    // Each colour is as solid as it says, whatever the others are: with
+    // the background solid, the surface alone lets the desktop through,
+    // and nothing of the background is under it.
     b.send(Msg::Colour(1));
-    b.send(Msg::Opacity(0.5));
+    b.send(Msg::Opacity(0.0));
     assert!(b.editor.sample.is_see_through());
+    let part = |b: &Bench, name: &str| b.editor.sample.style.part(&[(name, &[])]).background;
+    for name in ["header", "sidebar", "preview", "status"] {
+        assert_eq!(part(&b, name), None, "{name}");
+    }
+    assert_eq!(part(&b, "files"), Some(painted(rgb("#101418"))));
+    b.send(Msg::Opacity(0.5));
+    assert_eq!(part(&b, "sidebar").map(|fill| fill.a), Some(128.0 / 255.0));
+    let _ = b.editor.view();
+    // And the other way about.
+    b.send(Msg::Colour(0));
+    b.send(Msg::Opacity(0.8));
+    assert_eq!(part(&b, "files"), Some(painted(rgb("#101418cc"))));
+    assert_eq!(part(&b, "sidebar").map(|fill| fill.a), Some(128.0 / 255.0));
+
+    // Text that is thin is judged over what it is written on: at a third
+    // it is hard to read.
     b.send(Msg::Colour(2));
     assert_eq!(b.editor.hard_to_read().len(), 1);
     b.send(Msg::Opacity(0.3));
@@ -715,4 +731,32 @@ fn draws_the_theme_editor() {
     thin.send(Msg::Show(Scene::Files));
     thin.send(Msg::Blur(false));
     shoot(&thin, "theme-editor-see-through-sharp");
+
+    // Each colour for itself: a solid file list between bars that are
+    // clear, and the other way about.
+    let mut apart = Bench::with("", &[], Some("tokyo-night"));
+    apart.send(Msg::Blur(false));
+    apart.send(Msg::Colour(1));
+    apart.send(Msg::Opacity(0.0));
+    shoot(&apart, "theme-editor-surface-clear");
+    apart.send(Msg::Show(Scene::TwoPanes));
+    shoot(&apart, "theme-editor-surface-clear-panes");
+    apart.send(Msg::Opacity(1.0));
+    apart.send(Msg::Colour(0));
+    apart.send(Msg::Opacity(0.0));
+    shoot(&apart, "theme-editor-background-clear-panes");
+    // Nothing of the window is left unfilled: with every colour all but
+    // solid, none of the wallpaper should be seen in any of these.
+    let mut whole = Bench::with("", &[], Some("nord"));
+    whole.send(Msg::Blur(false));
+    whole.send(Msg::Colour(8));
+    whole.send(Msg::Opacity(0.99));
+    for (scene, name) in [
+        (Scene::Files, "theme-editor-whole"),
+        (Scene::TwoPanes, "theme-editor-whole-panes"),
+        (Scene::Grid, "theme-editor-whole-grid"),
+    ] {
+        whole.send(Msg::Show(scene));
+        shoot(&whole, name);
+    }
 }

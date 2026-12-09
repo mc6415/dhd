@@ -767,6 +767,11 @@ Things I could not judge from a picture and would like to hear about:
 4. In a DHD window that opened with a solid theme on niri, pick the see-through one with
    `T`: it should stay solid and say that it shows in the next window.
 
+**Each colour's opacity its own, fixed after you tried it.** Background 100% with Surface
+0% now gives a solid file list between clear bars, and the other way about. Worth a look in
+the real window in Miller view and with the file dialog (the pick bar), which I only
+reasoned about.
+
 **Blur, added after that.** What shows through a see-through theme is blurred by the
 desktop, unless the theme has "Blur what shows through the window" unticked.
 

@@ -40,6 +40,12 @@ impl Part {
     }
 }
 
+/// The parts that between them cover the window, edge to edge. Each is
+/// filled for itself: see [`Style::part`].
+pub const REGIONS: [&str; 8] = [
+    "header", "tabs", "sidebar", "files", "parent", "preview", "status", "pick",
+];
+
 #[derive(Debug, Clone)]
 pub struct Style {
     pub font: Font,
@@ -125,8 +131,18 @@ impl Style {
 
     /// The look of the part at the end of `path`: each part on the way in,
     /// with the states it is in. `themes/base.css` in dhd-config lists them.
+    ///
+    /// The parts in [`REGIONS`] each fill a stretch of the window, and
+    /// nothing of the window is drawn under them: what one of them is
+    /// filled with is all there is between the eye and the desktop there.
+    /// One with no background of its own is filled with the window's.
     pub fn part(&self, path: &[Node<'_>]) -> Part {
-        let props = self.look.props(path);
+        let mut props = self.look.props(path);
+        if let ([(name, _)], None) = (path, props.background)
+            && REGIONS.contains(name)
+        {
+            props.background = self.look.props(&[("window", &[])]).background;
+        }
         let mut font = self.font;
         if let Some(bold) = props.bold {
             font.weight = if bold {

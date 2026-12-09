@@ -8376,13 +8376,19 @@ fn remembered_theme(state_dir: Option<&Path>, config: &Config) -> Option<String>
         .filter(|name| !name.is_empty())
 }
 
-/// Whether this look leaves the window's own background see-through, so
-/// that what is behind the window shows.
+/// Whether this look leaves any stretch of the window see-through, so
+/// that what is behind the window shows there: one of the parts that cover
+/// it, or the lines between them, filled with something that is not solid.
 fn see_through(style: &Style) -> bool {
-    style
-        .part(&[("window", &[])])
-        .background
-        .is_none_or(|colour| colour.a < 1.0)
+    crate::style::REGIONS
+        .iter()
+        .chain(&["separator"])
+        .any(|name| {
+            style
+                .part(&[(name, &[])])
+                .background
+                .is_none_or(|colour| colour.a < 1.0)
+        })
 }
 
 /// Whether the theme a window started like this would wear is see-through.
