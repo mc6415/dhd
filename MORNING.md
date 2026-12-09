@@ -600,3 +600,13 @@ I fixed the small ones (see "Smaller" in `DECISIONS.md`). These are left, most u
 - `install.sh` and `uninstall.sh` reload the bus less carefully than `default-file-manager.sh`.
 
 - Evening of 2026-12-08: the above. 324 tests pass.
+
+## The seven additions (from 2026-12-09)
+
+Built in the order in `BRIEF.md`, one commit each, not pushed. Choices of mine are in
+`DECISIONS.md` under "Seven additions after v1".
+
+- **Extract and trash** (done). `ctrl+e` (vim) or `alt+shift+e` (conventional), and "Extract
+  and trash the archive" in the menu on an archive. To try: extract something, look in the
+  trash for the archive, press `u` and see the archive back and the folder gone. If you would
+  like other keys, say: these were the nearest free ones to `e`.

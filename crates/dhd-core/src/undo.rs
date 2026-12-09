@@ -335,6 +335,13 @@ pub enum Undo {
     MoveBack(Vec<(PathBuf, PathBuf)>),
     /// Things that were put in the bin: they come out again.
     Restore(Vec<PathBuf>),
+    /// Things that were made out of others that then went to the bin (what
+    /// an archive held, and the archive): what was made goes to the bin,
+    /// and what was binned comes out again.
+    Swap {
+        discard: Vec<PathBuf>,
+        restore: Vec<PathBuf>,
+    },
 }
 
 impl Undo {
@@ -356,6 +363,20 @@ impl Undo {
             Self::Discard(_) => Self::Restore(report.done.clone()),
             Self::Restore(_) => Self::Discard(report.done.clone()),
             Self::MoveBack(_) => return Self::of_moves(report),
+            // Only what went each way goes back the other.
+            Self::Swap { discard, restore } => {
+                let managed = |paths: &[PathBuf]| -> Vec<PathBuf> {
+                    paths
+                        .iter()
+                        .filter(|path| report.done.contains(path))
+                        .cloned()
+                        .collect()
+                };
+                Self::Swap {
+                    discard: managed(restore),
+                    restore: managed(discard),
+                }
+            }
         };
         (!step.is_empty()).then_some(step)
     }
@@ -365,6 +386,7 @@ impl Undo {
         match self {
             Self::Discard(paths) | Self::Restore(paths) => paths.len(),
             Self::MoveBack(pairs) => pairs.len(),
+            Self::Swap { discard, restore } => discard.len() + restore.len(),
         }
     }
 
@@ -393,6 +415,15 @@ impl Undo {
                 report
             }
             Self::MoveBack(pairs) => move_back(pairs, control),
+            Self::Swap { discard, restore } => {
+                let mut report = Self::Discard(discard.clone()).apply(bin, control);
+                if !report.cancelled {
+                    let back = Self::Restore(restore.clone()).apply(bin, control);
+                    report.done.extend(back.done);
+                    report.failed.extend(back.failed);
+                }
+                report
+            }
         }
     }
 }

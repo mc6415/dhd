@@ -233,6 +233,7 @@ DHD remembers the last twenty operations of this run. Doing something new emptie
 | Trash | restores from the trash |
 | Put back from the trash | moves it to the trash again |
 | Extract | moves what was unpacked to the trash |
+| Extract and trash | moves what was unpacked to the trash, and brings the archive back from it |
 | Compress | moves the archive to the trash |
 
 **Undo never deletes.** Whatever an operation made goes to the trash, in case you have changed
@@ -257,6 +258,7 @@ in the status bar.
 | --- | --- |
 | `e` / `ctrl+e` | extract here |
 | `alt+e` / `ctrl+alt+e` | extract to a folder you name |
+| `ctrl+e` / `alt+shift+e` | extract here, then move the archive to the trash |
 | `E` / `ctrl+shift+e` | compress |
 
 They act on the marked archives, or the one under the cursor.
@@ -264,6 +266,12 @@ They act on the marked archives, or the one under the cursor.
 **Extract here** unpacks beside the archive, into a new folder named after it, so loose files
 never scatter and nothing is written over. An archive that holds just one file or folder is
 unpacked to that alone, without a folder round it.
+
+**Extract and trash** does the same, and then moves the archive to the trash, so a folder of
+downloads does not fill up with archives you have finished with. An archive goes only once
+everything in it has come out: one that fails or is stopped part way stays where it is. The
+status bar says what went, and `u` puts things as they were: the archive back, what came out
+of it in the trash. It is in the menu on an archive as "Extract and trash the archive".
 
 **Extract to** asks where. It offers a folder named after the archive: in the other pane's
 folder when the view is split, otherwise in this one. Type any path in its place; `~` and `tab`

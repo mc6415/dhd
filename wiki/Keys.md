@@ -87,6 +87,7 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `redo` | Redo what was undone | `U` | `ctrl+shift+z`, `ctrl+y` |
 | `extract` | Extract an archive beside itself | `e` | `ctrl+e` |
 | `extract_to` | Extract an archive to a folder you name | `alt+e` | `ctrl+alt+e` |
+| `extract_trash` | Extract an archive beside itself, then move the archive to the trash | `ctrl+e` | `alt+shift+e` |
 | `compress` | Pack what is marked into an archive | `E` | `ctrl+shift+e` |
 | `properties` | Properties: size, dates, owner, and who may do what | `g i` | `alt+enter` |
 

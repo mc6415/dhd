@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crate::error::{Error, Result};
 use crate::ops::{Control, Report, each, unique_destination};
+use crate::undo::Bin;
 
 /// Name endings of the archives that can be unpacked, longest first so
 /// `.tar.gz` is found before `.gz` could be.
@@ -174,6 +175,25 @@ pub fn extract_all(archives: &[PathBuf], control: &Control) -> Report {
         report.done.push(extract(archive, control)?);
         Ok(())
     })
+}
+
+/// Unpacks several archives as [`extract_all`] does, and puts each one that
+/// came out whole in the bin. An archive that could not be unpacked, or was
+/// stopped part way, stays where it is. `done` holds what appeared; the
+/// second answer is the archives that went to the bin.
+pub fn extract_and_bin(
+    archives: &[PathBuf],
+    bin: &dyn Bin,
+    control: &Control,
+) -> (Report, Vec<PathBuf>) {
+    let mut binned = Vec::new();
+    let report = each(archives, control, |archive, report| {
+        report.done.push(extract(archive, control)?);
+        bin.discard(archive)?;
+        binned.push(archive.to_path_buf());
+        Ok(())
+    });
+    (report, binned)
 }
 
 /// Packs `sources`, which must share a folder, into a new archive. The
@@ -540,5 +560,69 @@ mod extract_to_tests {
         fs::write(out.join("mine.txt"), "").unwrap();
         extract_to(&[broken], &out, &Control::default());
         assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod extract_and_bin_tests {
+    use super::*;
+    use crate::undo::{FolderBin, Undo};
+
+    fn packed(dir: &Path, name: &str) -> PathBuf {
+        let source = dir.join(format!("{name}-source"));
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("a.txt"), "a").unwrap();
+        fs::write(source.join("b.txt"), "b").unwrap();
+        let archive = dir.join(format!("{name}.zip"));
+        let sources = [source.join("a.txt"), source.join("b.txt")];
+        create(&sources, &archive, &Control::default()).unwrap();
+        archive
+    }
+
+    #[test]
+    fn an_archive_that_came_out_goes_to_the_bin_and_one_that_did_not_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = FolderBin::new(dir.path().join(".bin"));
+        let good = packed(dir.path(), "good");
+        let bad = dir.path().join("bad.zip");
+        fs::write(&bad, "this is not a zip file at all").unwrap();
+
+        let archives = [good.clone(), bad.clone()];
+        let (report, binned) = extract_and_bin(&archives, &bin, &Control::default());
+        assert_eq!(report.done, [dir.path().join("good")]);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(binned, std::slice::from_ref(&good));
+        assert!(!good.exists(), "the archive that came out is in the bin");
+        assert!(bad.exists(), "the one that did not is left alone");
+        assert!(
+            !dir.path().join("bad").exists(),
+            "and leaves nothing behind"
+        );
+        assert_eq!(bin.holds(), std::slice::from_ref(&good));
+
+        // Taking it back swaps them: the folder goes, the archive returns.
+        let undo = Undo::Swap {
+            discard: report.done.clone(),
+            restore: binned,
+        };
+        let back = undo.apply(&bin, &Control::default());
+        assert!(back.is_clean());
+        assert!(good.is_file() && !dir.path().join("good").exists());
+
+        // And doing it again swaps them once more.
+        let redo = undo.inverse(&back).unwrap();
+        assert_eq!(
+            redo,
+            Undo::Swap {
+                discard: vec![good.clone()],
+                restore: vec![dir.path().join("good")],
+            }
+        );
+        assert!(redo.apply(&bin, &Control::default()).is_clean());
+        assert!(!good.exists());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("good/a.txt")).unwrap(),
+            "a"
+        );
     }
 }

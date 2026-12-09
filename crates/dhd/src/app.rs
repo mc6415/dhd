@@ -455,6 +455,8 @@ enum Op {
         name: String,
     },
     Extract(Vec<PathBuf>),
+    /// Unpacks archives, and bins each one that came out whole.
+    ExtractTrash(Vec<PathBuf>),
     ExtractTo {
         archives: Vec<PathBuf>,
         folder: PathBuf,
@@ -559,7 +561,7 @@ impl Op {
             Op::Delete(_) | Op::Purge(_) => "Deleting",
             Op::Rename { .. } | Op::BulkRename(_) => "Renaming",
             Op::NewDir { .. } | Op::NewFile { .. } => "Creating",
-            Op::Extract(_) | Op::ExtractTo { .. } => "Extracting",
+            Op::Extract(_) | Op::ExtractTrash(_) | Op::ExtractTo { .. } => "Extracting",
             Op::Compress { .. } => "Compressing",
             Op::Undo { redo: false, .. } => "Undoing",
             Op::Undo { redo: true, .. } => "Redoing",
@@ -575,6 +577,7 @@ impl Op {
             Op::Trash(paths)
             | Op::Delete(paths)
             | Op::Extract(paths)
+            | Op::ExtractTrash(paths)
             | Op::PutBack(paths)
             | Op::Purge(paths) => paths.len(),
             Op::ExtractTo { archives, .. } => archives.len(),
@@ -749,6 +752,26 @@ impl Op {
                 let undo = Undo::Discard(report.done.clone());
                 batch("Extracted", report, false).undoable("extraction", Some(undo))
             }
+            Op::ExtractTrash(archives) => {
+                let (report, binned) = archive::extract_and_bin(&archives, bin, control);
+                let undo = Undo::Swap {
+                    discard: report.done.clone(),
+                    restore: binned.clone(),
+                };
+                let mut done = batch("Extracted", report, false).undoable("extraction", Some(undo));
+                match binned.as_slice() {
+                    [] => {}
+                    [one] => done.message.push_str(&format!(
+                        "; {} is in the trash",
+                        one.file_name().unwrap_or_default().to_string_lossy()
+                    )),
+                    several => done.message.push_str(&format!(
+                        "; the {} are in the trash",
+                        count(several.len(), "archive")
+                    )),
+                }
+                done
+            }
             // Not taken back: the folder may have held other things before,
             // and binning it would take those too.
             Op::ExtractTo { archives, folder } => {
@@ -778,6 +801,7 @@ impl Op {
                     (Undo::MoveBack(_), true) => "moved again",
                     (Undo::Restore(_), false) => "restored from the trash",
                     (Undo::Restore(_), true) => "brought back",
+                    (Undo::Swap { .. }, _) => "put as they were",
                 };
                 let (did, to) = if redo {
                     ("Redid", "redo")
@@ -799,8 +823,13 @@ impl Op {
                     job: 0,
                     message,
                     is_error: !report.is_clean(),
-                    focus: match step {
+                    focus: match &step {
                         Undo::Discard(_) => None,
+                        // What came out of the bin, not what went in.
+                        Undo::Swap { restore, .. } => restore
+                            .iter()
+                            .find(|path| report.done.contains(path))
+                            .cloned(),
                         _ => report.done.first().cloned(),
                     },
                     consumed_cut: false,
@@ -3093,6 +3122,7 @@ impl App {
         if archive::is_archive(&entry.name) {
             items.push(self.menu_item("Extract here", Action::Extract));
             items.push(self.menu_item("Extract to…", Action::ExtractTo));
+            items.push(self.menu_item("Extract and trash the archive", Action::ExtractTrash));
         }
         items.push(self.menu_item("Compress…", Action::Compress));
         items.push(MenuItem::Line);
@@ -4698,6 +4728,7 @@ impl App {
                 | Action::Cut
                 | Action::Extract
                 | Action::ExtractTo
+                | Action::ExtractTrash
                 | Action::Compress => Some("Nothing is changed in the trash. Put it back first"),
                 Action::Trash | Action::Delete | Action::Restore if inside => {
                     Some("Go back to the trash itself to put this back or delete it")
@@ -5102,6 +5133,15 @@ impl App {
                 }
                 self.browser_mut().marked.clear();
                 self.spawn(Op::Extract(archives))
+            }
+            Action::ExtractTrash => {
+                let archives = self.archives_here();
+                if archives.is_empty() {
+                    self.status = Status::error("Nothing here is an archive");
+                    return Task::none();
+                }
+                self.browser_mut().marked.clear();
+                self.spawn(Op::ExtractTrash(archives))
             }
             Action::Compress => {
                 let browser = self.browser();

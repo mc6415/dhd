@@ -87,6 +87,7 @@ actions! {
     NewFile, "new_file", "New empty file";
     Extract, "extract", "Extract archive";
     ExtractTo, "extract_to", "Extract archive to a folder of your choosing";
+    ExtractTrash, "extract_trash", "Extract archive, then move it to the trash";
     Compress, "compress", "Compress to archive";
     ToggleHidden, "toggle_hidden", "Show or hide hidden files";
     TogglePreview, "toggle_preview", "Show or hide the preview pane";
@@ -354,6 +355,7 @@ impl Preset {
                 (", r", SortReverse),
                 ("e", Extract),
                 ("alt+e", ExtractTo),
+                ("ctrl+e", ExtractTrash),
                 ("E", Compress),
                 (".", ToggleHidden),
                 (", p", TogglePreview),
@@ -434,6 +436,7 @@ impl Preset {
                 ("ctrl+0", SortReverse),
                 ("ctrl+e", Extract),
                 ("ctrl+alt+e", ExtractTo),
+                ("alt+shift+e", ExtractTrash),
                 ("ctrl+shift+e", Compress),
                 ("ctrl+h", ToggleHidden),
                 ("f11", TogglePreview),

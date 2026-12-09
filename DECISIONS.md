@@ -856,3 +856,22 @@ of it; nine findings, all mended, listed in `MORNING.md` under "A second pair of
   elsewhere. Outside tests it is `dirs::home_dir()` as before.
 - No picture of the properties dialog: it names the file's owner, which would be the account
   that drew it.
+
+## Seven additions after v1 (from 2026-12-09)
+
+The user chose seven features and answered eight questions about them on 2026-12-09; the
+answers are in the table in `BRIEF.md` ("After v1: seven additions"). What follows is what was
+left to me in each, marked **(Claude)**.
+
+### Extract and trash **(Claude)**
+
+- Keys: `ctrl+e` in the vim keymap, `alt+shift+e` in the conventional one (where `ctrl+e` is
+  already plain extract). The action is `extract_trash`.
+- An archive goes to the trash straight after it has come out, one archive at a time, so a
+  stop part way through several leaves the later ones untouched and the earlier ones done.
+- If the archive came out but could not be trashed (no trash on that drive, say), what came
+  out stays and the status bar gives the trash's reason.
+- Undo is one step, a new `Undo::Swap`: what came out goes to the trash and the archive comes
+  back. Redo swaps them again, without unpacking a second time.
+- There is no "extract to… and trash": "extract to" cannot be undone, and an archive trashed
+  after it would be the one part of it that could.

@@ -6895,3 +6895,74 @@ fn renders_screenshots_for_the_readme() {
     }
     HOME.with_borrow_mut(|at| *at = None);
 }
+
+#[test]
+fn an_archive_is_extracted_and_then_trashed() {
+    let mut h = Harness::new();
+    fs::remove_file(h.root.join("three.tar.gz")).unwrap();
+    h.keys("ctrl+r");
+
+    h.cursor_to("alpha");
+    h.keys("space");
+    h.cursor_to("one.txt");
+    h.keys("space E");
+    h.send(Message::PromptInput("pack.zip".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.root.join("pack.zip").is_file());
+
+    // Not an archive: nothing happens.
+    h.cursor_to("two.txt");
+    h.keys("ctrl+e");
+    assert!(h.app.status.is_error);
+    assert!(h.root.join("two.txt").is_file());
+
+    // The menu on an archive offers it, beside the other two.
+    h.cursor_to("pack.zip");
+    h.keys("g m");
+    let titles = menu_titles(&h);
+    assert!(
+        titles.iter().any(|t| t == "Extract and trash the archive"),
+        "{titles:?}"
+    );
+    pick_from_menu(&mut h, "Extract and trash the archive");
+    assert_eq!(
+        h.app.status.text,
+        "Extracted 1 item; pack.zip is in the trash"
+    );
+    assert!(!h.app.status.is_error);
+    assert!(!h.root.join("pack.zip").exists());
+    assert_eq!(
+        fs::read_to_string(h.root.join("pack/one.txt")).unwrap(),
+        "1"
+    );
+    assert_eq!(h.under_cursor(), "pack");
+
+    // Undo puts both as they were, and the cursor on the archive.
+    h.keys("u");
+    assert!(h.root.join("pack.zip").is_file(), "{}", h.app.status.text);
+    assert!(!h.root.join("pack").exists());
+    assert_eq!(h.under_cursor(), "pack.zip");
+
+    // Redo does it again.
+    h.keys("U");
+    assert!(!h.root.join("pack.zip").exists(), "{}", h.app.status.text);
+    assert!(h.root.join("pack/alpha/inner.txt").is_file());
+
+    // An archive that will not unpack is left where it is.
+    fs::write(h.root.join("broken.zip"), "not a zip").unwrap();
+    h.keys("ctrl+r");
+    h.cursor_to("broken.zip");
+    h.keys("ctrl+e");
+    assert!(h.app.status.is_error, "{}", h.app.status.text);
+    assert!(h.root.join("broken.zip").is_file());
+    assert!(!h.root.join("broken").exists());
+
+    // And nothing of the kind is done in the trash.
+    h.keys("g b ctrl+e");
+    assert!(
+        h.app
+            .status
+            .text
+            .contains("Nothing is changed in the trash")
+    );
+}

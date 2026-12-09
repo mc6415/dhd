@@ -99,7 +99,7 @@ the arrows move along it and `enter` chooses.
 | Paste | always: what there is to paste may have been copied in another file manager |
 | Copy the path | always |
 | Rename… (Rename together… with several marked) | always |
-| Extract here, Extract to… | on an archive |
+| Extract here, Extract to…, Extract and trash the archive | on an archive |
 | Compress… | always |
 | Move to trash, Delete permanently | always |
 | What plugins offer | commands that asked to be in the menu of this kind of thing; see [Plugin API](Plugin-API.md#dhdcommand) |

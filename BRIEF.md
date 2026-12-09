@@ -148,6 +148,24 @@ wrong with a rule; a theme can name its icons; a PKGBUILD sits beside the instal
 folders take paths; lettered marks; redo; a terminal and copy-path built in; places and drives
 on separate keys; plugin commands that wait for their answers.
 
+## After v1: seven additions
+
+Seven features follow v1, asked for on 2026-12-09 and built in this order, smallest first. Each
+is committed on its own and pushed only after a try in a real window.
+
+| # | Feature | What it does | Decided |
+| --- | --- | --- | --- |
+| 1 | Extract and trash | Extracts an archive, then moves the archive to the trash | Its own action and menu line beside Extract. The archive is trashed only when everything came out, and undo brings it back. |
+| 2 | Copy notifications | A desktop notification when a long operation finishes out of sight | Sent when the window is not in front and the operation took more than a few seconds. A config key turns them off. |
+| 3 | Folder sizes | The size column shows what each folder holds | On by default. Measured in the background and remembered for the run; not on servers or phones. A config key turns it off. |
+| 4 | Browsing archives | Going into an archive as if it were a folder | `open` goes inside, read-only: look, preview, copy things out. "Open with" still starts the archive application. A config key brings back the old behaviour. |
+| 5 | Grid view | Icons and thumbnails in a grid, beside the list and Miller columns | Thumbnails are kept in the shared freedesktop cache, `~/.cache/thumbnails`, which Dolphin and Gwenview also use. |
+| 6 | Doing things as root | Operations refused for want of rights can be done as administrator | Offered when refused: "Do it as administrator?", then a small helper run through polkit for that one operation. The window never runs as root. |
+| 7 | Phones and cameras (MTP) | A plugged-in phone is listed with the drives | Through the desktop's helpers (kio-fuse or GVfs), as servers are. No MTP code in DHD. |
+
+Notifications, root and MTP cannot be proved by the tests alone: no test sends a real
+notification, runs anything as root or mounts a device. They need a try by hand.
+
 ## Risks
 
 - **Scope.** All four feature groups are in v1, which is a large build. The phasing keeps it usable
