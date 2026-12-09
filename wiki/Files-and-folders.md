@@ -57,6 +57,9 @@ once everything has moved.
 
 Pasting a copy into the folder it came from makes a duplicate, named `report (1).pdf`.
 
+A file with gaps in it, as the image of a disk has, is copied gaps and all: the copy takes no
+more room than the file does, however long the file says it is.
+
 A copy of a link is a link to the same place. Of the things in a folder that are not files
 at all: a named pipe or a socket is made again under its name, with nothing read from it, and
 a device (what `/dev` is full of) is not copied, which DHD says.
@@ -524,7 +527,8 @@ desktop_progress = false
 `ctrl+c` (`shift+esc` in the conventional keymap) stops the newest job. Plain `esc` does not, so
 clearing a search can never stop a copy by accident.
 
-- A stopped copy removes the item it was half-way through. Items already done stay.
+- A stopped copy removes the item it was half-way through, also where that is the copy of a
+  folder that may not be written to. Items already done stay.
 - A stopped move keeps the cut, so you can paste again to finish it.
 - A stopped extract or compress leaves nothing behind.
 

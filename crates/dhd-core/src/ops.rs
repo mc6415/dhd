@@ -800,9 +800,44 @@ fn copy_tidily(source: &Path, dest: &Path, control: &Control) -> Result<()> {
     let result = copy_recursive(source, dest, control);
     if matches!(result, Err(Error::Cancelled)) {
         // Best effort: there is nothing more to do if this fails too.
-        let _ = remove_any(dest);
+        let _ = remove_made(dest);
     }
     result
+}
+
+/// Removes what this operation made a moment ago, whatever it is like. The
+/// copy of a folder that may not be written to may not be written to
+/// either, once it is done, and nothing can then be taken out of it: a
+/// copy stopped after that would be left there, part of one, with nothing
+/// said. What was made here is this operation's to open and take away.
+fn remove_made(path: &Path) -> io::Result<()> {
+    match remove_any(path) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            open_up(path);
+            remove_any(path)
+        }
+        other => other,
+    }
+}
+
+/// Lets the folders at and under `path` be gone into and changed by
+/// whoever owns them.
+fn open_up(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700));
+    }
+    for item in fs::read_dir(path).into_iter().flatten().flatten() {
+        open_up(&item.path());
+    }
 }
 
 fn copy_recursive(source: &Path, dest: &Path, control: &Control) -> Result<()> {
@@ -901,26 +936,69 @@ fn copy_file(source: &Path, dest: &Path, meta: &fs::Metadata, control: &Control)
         .map_err(|e| Error::io(dest, e))?;
 
     let mut fill = || -> Result<()> {
+        use rustix::fs::{SeekFrom, seek};
+        use std::io::Seek;
+
+        // A file may claim more room than it has ever been given: the
+        // image of a disk, a download not yet filled in. What was never
+        // written reads as noughts and takes no room. Only what is there
+        // is copied, and the gaps are left as gaps, so that the copy takes
+        // no more room than the file does.
+        let mut at = 0u64;
         loop {
             control.check()?;
-            let copied =
-                io::copy(&mut (&mut input).take(COPY_CHUNK), &mut output).map_err(|error| {
-                    // One word for both ends: which of them it was is told
-                    // by what went wrong.
-                    let writing = matches!(
-                        error.kind(),
-                        io::ErrorKind::StorageFull
-                            | io::ErrorKind::QuotaExceeded
-                            | io::ErrorKind::FileTooLarge
-                            | io::ErrorKind::ReadOnlyFilesystem
-                    );
-                    Error::io(if writing { dest } else { source }, error)
-                })?;
-            if copied == 0 {
+            // Where there is next something to read, and where that ends.
+            let (start, end) = match seek(&input, SeekFrom::Data(at)) {
+                Ok(start) => match seek(&input, SeekFrom::Hole(start)) {
+                    Ok(end) => (start, end),
+                    Err(_) => (start, u64::MAX),
+                },
+                // Nothing more: a gap to the end, or the end itself.
+                Err(rustix::io::Errno::NXIO) => break,
+                // This place cannot say. Then all of it is read.
+                Err(_) => (at, u64::MAX),
+            };
+            control.bytes.fetch_add(start - at, Ordering::Relaxed);
+            for file in [&mut input, &mut output] {
+                file.seek(io::SeekFrom::Start(start))
+                    .map_err(|e| Error::io(source, e))?;
+            }
+            at = start;
+            while at < end {
+                control.check()?;
+                let most = COPY_CHUNK.min(end - at);
+                let copied =
+                    io::copy(&mut (&mut input).take(most), &mut output).map_err(|error| {
+                        // One word for both ends: which of them it was is
+                        // told by what went wrong.
+                        let writing = matches!(
+                            error.kind(),
+                            io::ErrorKind::StorageFull
+                                | io::ErrorKind::QuotaExceeded
+                                | io::ErrorKind::FileTooLarge
+                                | io::ErrorKind::ReadOnlyFilesystem
+                        );
+                        Error::io(if writing { dest } else { source }, error)
+                    })?;
+                if copied == 0 {
+                    // The end, sooner than was said: it has been cut short
+                    // since it was looked at.
+                    break;
+                }
+                at += copied;
+                control.bytes.fetch_add(copied, Ordering::Relaxed);
+                control.before_writing(dest)?;
+            }
+            if end == u64::MAX {
                 break;
             }
-            control.bytes.fetch_add(copied, Ordering::Relaxed);
+        }
+        // A gap at the end is the last of the file all the same.
+        let whole = input.metadata().map_or(at, |now| now.len());
+        if whole > at {
             control.before_writing(dest)?;
+            output.set_len(whole).map_err(|e| Error::io(dest, e))?;
+            control.bytes.fetch_add(whole - at, Ordering::Relaxed);
         }
         control.before_writing(dest)?;
         keep_permissions(dest, meta)?;
@@ -1770,6 +1848,15 @@ mod tests {
         write(&thing.join(" spaces and\na new line"), "spaced");
         let long: Vec<u8> = (0..COPY_CHUNK + 4096).map(|n| (n % 251) as u8).collect();
         fs::write(thing.join("long.bin"), long).unwrap();
+        // Contents, a gap, contents again, and a gap to the end.
+        {
+            use std::io::{Seek, SeekFrom};
+            let mut holed = File::create(thing.join("holed.bin")).unwrap();
+            holed.write_all(&[b'h'; 4096]).unwrap();
+            holed.seek(SeekFrom::Start(1 << 20)).unwrap();
+            holed.write_all(&[b'o'; 4096]).unwrap();
+            holed.set_len((1 << 20) + (1 << 19)).unwrap();
+        }
         write(&thing.join("sealed.txt"), "sealed");
         let sealed = fs::Permissions::from_mode(0o444);
         fs::set_permissions(thing.join("sealed.txt"), sealed).unwrap();
@@ -2194,12 +2281,12 @@ mod tests {
                     let bytes: Vec<u8> = (0..long).map(|_| dice.roll(256) as u8).collect();
                     fs::write(&at, bytes).unwrap();
                     let changed = SystemTime::UNIX_EPOCH + Duration::from_secs(dice.roll(1 << 31));
-                    File::options()
-                        .write(true)
-                        .open(&at)
-                        .unwrap()
-                        .set_modified(changed)
-                        .unwrap();
+                    let file = File::options().write(true).open(&at).unwrap();
+                    if dice.roll(4) == 0 {
+                        // With a gap after what is in it.
+                        file.set_len(long + 300_000).unwrap();
+                    }
+                    file.set_modified(changed).unwrap();
                     let mode = [0o644, 0o600, 0o444, 0o755, 0o640][dice.roll(5) as usize];
                     fs::set_permissions(&at, fs::Permissions::from_mode(mode)).unwrap();
                 }
@@ -2730,5 +2817,121 @@ mod tests {
         let report = copy(vec![from.join("small.txt")], &to);
         assert!(report.is_clean(), "{:?}", report.failed);
         say("a small file after that", outcome(&report));
+    }
+
+    #[test]
+    fn the_gaps_in_a_file_are_left_as_gaps() {
+        use std::io::{Seek, SeekFrom};
+        use std::os::unix::fs::MetadataExt;
+
+        const LONG: u64 = 96 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        // The image of a disk, say: a little at the start, a little in the
+        // middle, and room claimed to the end.
+        let image = src.join("disk.img");
+        let mut file = File::create(&image).unwrap();
+        file.write_all(b"the start").unwrap();
+        file.seek(SeekFrom::Start(40 << 20)).unwrap();
+        file.write_all(b"the middle").unwrap();
+        file.set_len(LONG).unwrap();
+        drop(file);
+        let taken = |path: &Path| fs::metadata(path).unwrap().blocks() * 512;
+        if taken(&image) >= LONG {
+            // No gaps are to be had here: nothing to see.
+            return;
+        }
+
+        let control = Control::new();
+        let report = copy_into(std::slice::from_ref(&image), &dst, &control);
+        assert!(report.is_clean(), "{:?}", report.failed);
+        let copy = dst.join("disk.img");
+        assert_eq!(fs::metadata(&copy).unwrap().len(), LONG);
+        // No more room than the original takes, give or take a block or
+        // two: not the ninety-six megabytes it is long.
+        assert!(
+            taken(&copy) <= taken(&image) + (1 << 20),
+            "{}",
+            taken(&copy)
+        );
+        // The same to read, gaps and all, and counted as all gone across.
+        let mut read = File::open(&copy).unwrap();
+        let mut start = [0; 9];
+        read.read_exact(&mut start).unwrap();
+        assert_eq!(&start, b"the start");
+        let mut gap = vec![1; 4096];
+        read.read_exact(&mut gap).unwrap();
+        assert!(gap.iter().all(|byte| *byte == 0));
+        read.seek(SeekFrom::Start(40 << 20)).unwrap();
+        let mut middle = [0; 10];
+        read.read_exact(&mut middle).unwrap();
+        assert_eq!(&middle, b"the middle");
+        assert_eq!(control.bytes_done(), LONG);
+        assert!(fs::read(&copy).unwrap() == fs::read(&image).unwrap());
+
+        // Nothing but a gap, and nothing at all.
+        let empty = src.join("empty.img");
+        File::create(&empty).unwrap().set_len(1 << 20).unwrap();
+        File::create(src.join("nothing")).unwrap();
+        let both = [empty, src.join("nothing")];
+        assert!(copy_into(&both, &dst, &Control::new()).is_clean());
+        assert_eq!(fs::metadata(dst.join("empty.img")).unwrap().len(), 1 << 20);
+        assert_eq!(taken(&dst.join("empty.img")), 0);
+        assert_eq!(fs::metadata(dst.join("nothing")).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_stopped_copy_of_folders_that_are_shut_leaves_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        /// Opens the folders again when the test ends, however it ends,
+        /// so that what it made can be cleared away.
+        struct Opened(PathBuf);
+        impl Drop for Opened {
+            fn drop(&mut self) {
+                open_up(&self.0);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let _opened = Opened(dir.path().to_path_buf());
+        let src = dir.path().join("src");
+        let thing = src.join("thing");
+        // A shut folder made first and one made last, with others between:
+        // in whichever order the folder is read, one of them is done with
+        // while there is still more to copy, and to be stopped in.
+        fs::create_dir_all(thing.join("shut/deeper")).unwrap();
+        fs::create_dir(thing.join("open")).unwrap();
+        for name in ["shut/inside", "shut/deeper/x", "a", "open/y", "z"] {
+            write(&thing.join(name), name);
+        }
+        fs::create_dir(thing.join("shut too")).unwrap();
+        write(&thing.join("shut too/inside"), "inside");
+        // As a library's sources are kept, or what came out of an archive.
+        let shut = fs::Permissions::from_mode(0o555);
+        for folder in ["shut/deeper", "shut", "shut too"] {
+            fs::set_permissions(thing.join(folder), shut.clone()).unwrap();
+        }
+        let before = snapshot(&src);
+
+        let mut stops = 0;
+        for look in 1.. {
+            let dst = dir.path().join(format!("dst-{look}"));
+            fs::create_dir(&dst).unwrap();
+            let source = std::slice::from_ref(&thing);
+            let report = copy_into(source, &dst, &Control::stopping_at(look));
+            assert_eq!(snapshot(&src), before, "stopped at look {look}");
+            if !report.cancelled {
+                // Whole, and shut as its source is.
+                assert_eq!(snapshot(&dst.join("thing")), snapshot(&thing));
+                break;
+            }
+            let left: Vec<_> = fs::read_dir(&dst).unwrap().flatten().collect();
+            assert!(left.is_empty(), "{left:?} left, stopped at look {look}");
+            stops += 1;
+        }
+        assert!(stops > 5, "{stops}");
     }
 }
