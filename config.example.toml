@@ -125,6 +125,7 @@ name = "auto"
 # search = "#5c4a1f"      # behind the part of a name that matches the search
 # border = "#2a323c"
 # danger = "#e06c75"      # errors and destructive prompts
+# popup = "#1a2027"       # menus, dialogs, the command palette, key hints
 
 # Colours for code in the preview pane. "auto" picks OneHalfDark or
 # OneHalfLight to suit the surface colour. Or name a theme: Nord, Dracula,

@@ -690,6 +690,7 @@ mod tests {
                     "search" => "#604000",
                     "border" => "#404040",
                     "danger" => "#ff0000",
+                    "popup" => "#282828",
                     "radius" => "7px",
                     "mine" => "var(--accent)",
                     _ => return None,

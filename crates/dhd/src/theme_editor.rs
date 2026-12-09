@@ -61,8 +61,8 @@ mod chrome {
     pub const WARNING: Color = Color::from_rgb8(0xe0, 0xaf, 0x68);
 }
 
-/// The ten colours as the panel names them, in the order of [`COLORS`].
-const COLOUR_NAMES: [(&str, &str); 10] = [
+/// The colours as the panel names them, in the order of [`COLORS`].
+const COLOUR_NAMES: [(&str, &str); 11] = [
     ("Background", "the file list"),
     ("Surface", "header, sidebar, preview, status bar"),
     ("Text", "names and other main text"),
@@ -73,6 +73,7 @@ const COLOUR_NAMES: [(&str, &str); 10] = [
     ("Search", "behind what a search matched"),
     ("Border", "the lines between panes"),
     ("Danger", "errors and warnings"),
+    ("Popups", "menus, dialogs, palette, key hints"),
 ];
 
 /// The colours a theme has to give itself: the rest can be worked out
@@ -287,8 +288,8 @@ fn open(dir: Option<&Path>, name: &str) -> Result<Opened, String> {
     })
 }
 
-/// The ten colours of a theme, in the order of [`COLORS`].
-fn colours(theme: &dhd_config::Theme) -> [Color; 10] {
+/// The colours of a theme, in the order of [`COLORS`].
+fn colours(theme: &dhd_config::Theme) -> [Color; 11] {
     [
         theme.background,
         theme.surface,
@@ -300,6 +301,7 @@ fn colours(theme: &dhd_config::Theme) -> [Color; 10] {
         theme.search,
         theme.border,
         theme.danger,
+        theme.popup,
     ]
 }
 
@@ -1436,11 +1438,13 @@ impl Editor {
             (2, 5, 4.5),
             (3, 0, 3.0),
             (4, 0, 3.0),
+            (2, 10, 4.5),
         ];
         // A colour that is not solid is seen mixed with what is under it.
         // Under the background and the surface is the desktop, which
         // cannot be known: they are judged as if solid. The selection is
-        // a row of the file list, over the background.
+        // a row of the file list, over the background, and a popup floats
+        // over the file list as often as not.
         let solid = |index: usize| Color {
             a: 255,
             ..self.colour(index)
@@ -1448,8 +1452,8 @@ impl Editor {
         let mut said: Vec<String> = pairs
             .into_iter()
             .filter_map(|(over, under, least)| {
-                let beneath = if under == 5 {
-                    laid_over(self.colour(5), solid(0))
+                let beneath = if under == 5 || under == 10 {
+                    laid_over(self.colour(under), solid(0))
                 } else {
                     solid(under)
                 };

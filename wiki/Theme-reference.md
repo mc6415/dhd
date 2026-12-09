@@ -40,6 +40,7 @@ reads them wherever they are in the file, and the last one written wins.
 | `--search` | behind the part of a name that matches a search | the background, 35% of the way to `--marked` |
 | `--border` | the lines between panes | the background, 12% of the way to the text |
 | `--danger` | errors and destructive prompts | red: `#e06c75` on a dark background, `#ba1a1a` on a light one |
+| `--popup` | what floats over the window: menus, dialogs, the command palette and other pickers, key hints, running operations | the surface, made solid |
 
 A variable's colour may be written as:
 
@@ -81,7 +82,7 @@ Any other `--name` is yours to define and use:
 ```
 
 A variable may point at another, up to eight steps deep. One that leads nowhere is a mistake
-when it is one of the ten colours, and is said in the status bar.
+when it is one of the eleven colours, and is said in the status bar.
 
 ### GTK colour files
 
@@ -96,6 +97,7 @@ libadwaita's names they stand in for DHD's colours where a theme does not give i
 | `--accent` | `accent_color`, `accent_bg_color` |
 | `--danger` | `destructive_color`, `error_color`, `destructive_bg_color`, `error_bg_color` |
 | `--marked` | `warning_color`, `warning_bg_color` |
+| `--popup` | `popover_bg_color`, `dialog_bg_color` |
 
 So a colour file made for GTK 4 is a DHD theme as it stands.
 
@@ -279,7 +281,7 @@ The mixing is always done in sRGB.
 
 `var()` in a rule reaches:
 
-- the ten colours **as they ended up**, with what the theme left out worked out and what the
+- the eleven colours **as they ended up**, with what the theme left out worked out and what the
   config pinned in place;
 - `--radius`, `--font-size` and `--row-height`, the same way;
 - any custom property of your own.

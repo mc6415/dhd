@@ -490,6 +490,9 @@ pub struct Theme {
     pub border: Color,
     /// Errors and destructive prompts.
     pub danger: Color,
+    /// Background of what floats over the window: menus, dialogs, the
+    /// command palette, key hints and the list of running operations.
+    pub popup: Color,
 
     /// Colour theme for code in the preview pane: a theme name, or `auto` to
     /// follow whether `surface` is dark or light.
@@ -517,6 +520,7 @@ impl Default for Theme {
             search: Color::rgb(0x5c, 0x4a, 0x1f),
             border: Color::rgb(0x2a, 0x32, 0x3c),
             danger: Color::rgb(0xe0, 0x6c, 0x75),
+            popup: Color::rgb(0x1a, 0x20, 0x27),
             syntax: "auto".to_string(),
         }
     }

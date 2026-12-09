@@ -94,16 +94,18 @@
 .pick .button:primary { color: var(--accent); border-color: var(--accent); }
 
 /* What floats over the window: the picker (command palette, finders),
- * the dialogs (bulk rename, "run this program?") and the key hints. */
-.picker, .dialog, .hints { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+ * the dialogs (bulk rename, "run this program?") and the key hints. They
+ * have a colour of their own, --popup: the surface made solid unless a
+ * theme gives another, so they read over whatever is under them. */
+.picker, .dialog, .hints { background: var(--popup); border: 1px solid var(--border); border-radius: 12px; }
 .dialog { border-radius: 8px; }
-.menu { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.menu { background: var(--popup); border: 1px solid var(--border); border-radius: 8px; }
 .menu .item { border-radius: var(--radius); }
 .menu .item:hover, .menu .item:active { background: var(--selection); }
 .menu .item:danger { color: var(--danger); }
 .menu .item .key { color: var(--muted); }
 .picker .row { border-radius: var(--radius); }
-.picker .row:hover { background: color-mix(in srgb, var(--selection) 45%, var(--surface)); }
+.picker .row:hover { background: color-mix(in srgb, var(--selection) 45%, var(--popup)); }
 .picker .row:selected { background: var(--selection); }
 .picker .row .detail, .picker .note { color: var(--muted); }
 .picker .row .match { background: var(--search); }
@@ -124,7 +126,7 @@
 .hints .heading { color: var(--muted); }
 
 /* The panel of running operations, in the corner over the files. */
-.jobs { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.jobs { background: var(--popup); border: 1px solid var(--border); border-radius: 12px; }
 .jobs .note { color: var(--muted); }
 .jobs .bar { background: var(--border); border-radius: 3px; }
 .jobs .bar .done { background: var(--accent); border-radius: 3px; }

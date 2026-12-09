@@ -286,7 +286,7 @@ at a time with ordinary CSS rules:
   `font-style` (`normal`, `italic`). `color` and the font properties pass down to the parts
   inside, as in CSS.
 - Colours are as above, and also the common names (`red`, `white`, …), `transparent`, and
-  `color-mix(in srgb, <colour> <percent>, <colour>)`. `var()` reaches the theme's ten colours
+  `color-mix(in srgb, <colour> <percent>, <colour>)`. `var()` reaches the theme's eleven colours
   as they ended up (`var(--accent)`), `--radius`, `--font-size`, `--row-height`, and any
   property of your own.
 - **`dhd --print-theme base`** prints the rules every theme starts from. It is the list of

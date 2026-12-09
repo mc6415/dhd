@@ -30,7 +30,7 @@ pub struct Draft {
     /// `nord.css`.
     pub import: Option<String>,
     /// In the order of [`COLORS`].
-    pub colors: [Option<Color>; 10],
+    pub colors: [Option<Color>; 11],
     pub font: Option<String>,
     pub font_size: Option<f32>,
     pub row_height: Option<f32>,
@@ -82,7 +82,7 @@ impl Draft {
         if !sheet.rules.is_empty() {
             return None;
         }
-        let mut colors = [None; 10];
+        let mut colors = [None; 11];
         for (index, name) in COLORS.iter().enumerate() {
             // Only what the file wrote: the rest it leaves to be worked
             // out, and so does the copy.
@@ -215,7 +215,7 @@ mod tests {
     fn whole() -> Draft {
         let mut draft = Draft {
             import: None,
-            colors: [None; 10],
+            colors: [None; 11],
             font: Some("Inter Display".to_string()),
             font_size: Some(13.5),
             row_height: Some(30.0),

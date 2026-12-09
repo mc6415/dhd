@@ -32,7 +32,7 @@ use crate::{Color, Theme};
 
 /// The names of the colours, as written in `[theme]` and, with two dashes
 /// in front, in a theme file.
-pub const COLORS: [&str; 10] = [
+pub const COLORS: [&str; 11] = [
     "background",
     "surface",
     "text",
@@ -43,6 +43,7 @@ pub const COLORS: [&str; 10] = [
     "search",
     "border",
     "danger",
+    "popup",
 ];
 
 /// The name that follows the desktop.
@@ -100,8 +101,8 @@ fn is_dark(color: Color) -> bool {
 /// What a theme file says, with the colours it leaves out worked out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sheet {
-    /// All ten colours, in the order of [`COLORS`].
-    pub colors: [Color; 10],
+    /// All eleven colours, in the order of [`COLORS`].
+    pub colors: [Color; 11],
     pub font: Option<String>,
     pub font_size: Option<f32>,
     pub row_height: Option<f32>,
@@ -445,7 +446,7 @@ impl Defined {
     /// GTK's own files are taken as they come.
     fn sheet(&self, strict: bool) -> Result<Option<Sheet>, String> {
         // libadwaita's names for what DHD calls its colours, best first.
-        let gtk: [(&str, &[&str]); 6] = [
+        let gtk: [(&str, &[&str]); 7] = [
             ("background", &["view_bg_color", "window_bg_color"]),
             (
                 "surface",
@@ -463,6 +464,7 @@ impl Defined {
                 ],
             ),
             ("marked", &["warning_color", "warning_bg_color"]),
+            ("popup", &["popover_bg_color", "dialog_bg_color"]),
         ];
 
         let mut found: BTreeMap<&str, Color> = BTreeMap::new();
@@ -520,9 +522,10 @@ impl Defined {
         } else {
             Color::rgb(0x9a, 0x67, 0x00)
         });
+        let surface = get("surface").unwrap_or_else(|| mix(background, text, 0.05));
         let colors = [
             background,
-            get("surface").unwrap_or_else(|| mix(background, text, 0.05)),
+            surface,
             text,
             get("muted").unwrap_or_else(|| mix(text, background, 0.42)),
             accent,
@@ -535,6 +538,10 @@ impl Defined {
             } else {
                 Color::rgb(0xba, 0x1a, 0x1a)
             }),
+            // What floats over the files is solid unless the theme says
+            // otherwise, however thin the surface is: it has to be read
+            // over whatever is under it.
+            get("popup").unwrap_or(Color { a: 255, ..surface }),
         ];
         Ok(Some(Sheet {
             colors,
@@ -772,6 +779,7 @@ fn look_for(theme: &Theme, sheet: Option<&Sheet>, warnings: &mut Vec<String>) ->
         theme.search,
         theme.border,
         theme.danger,
+        theme.popup,
     ];
     // The colours and sizes as the config and the theme left them win
     // over what the sheet wrote under those names.
@@ -801,7 +809,7 @@ impl Theme {
     fn apply(&mut self, sheet: &Sheet) {
         let wrote = |written: &[String], key: &str| written.iter().any(|name| name == key);
         let written = self.written.clone();
-        let slots: [&mut Color; 10] = [
+        let slots: [&mut Color; 11] = [
             &mut self.background,
             &mut self.surface,
             &mut self.text,
@@ -812,6 +820,7 @@ impl Theme {
             &mut self.search,
             &mut self.border,
             &mut self.danger,
+            &mut self.popup,
         ];
         for ((name, slot), color) in COLORS.iter().zip(slots).zip(sheet.colors) {
             if !wrote(&written, name) {

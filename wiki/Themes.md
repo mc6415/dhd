@@ -106,7 +106,7 @@ at, and clicks and keys do nothing in it.
 **Begin from** any theme, built in or yours. It starts from the one DHD wears. A built-in
 theme is copied, under a name such as `my-nord`; change the name in **Save as**.
 
-**Colours.** The ten colours a theme has. Click one to open it: type a colour as hex, or move
+**Colours.** The eleven colours a theme has. Click one to open it: type a colour as hex, or move
 the sliders for hue, saturation and lightness. A fourth, **Opacity**, makes the colour thin:
 at 100% it is solid, and below that what is under it shows through. Each colour's is its own.
 For the background and the surface, what is under them is your desktop; see [See-through windows](#see-through-windows). While any
@@ -172,10 +172,11 @@ In the [theme editor](#the-theme-editor) that is the Opacity slider under each c
   sit between bars the desktop shows through, or the other way about.
 - Things *inside* those are drawn over them: the row under the cursor, buttons, the active
   tab. A selection that is not solid is seen over the file list's background.
-- Menus, dialogs and the command palette float over the window and take the surface colour.
-  With a thin surface the files show through them. Check them in the editor, and give them a
-  colour of their own with a rule if they are hard to read: `.menu, .picker, .dialog {
-  background: #16161e; }`.
+- **What floats over the window has a colour of its own**, `--popup`: menus, dialogs, the
+  command palette, key hints and the list of running operations. Left out, it is the
+  surface made solid, so they stay readable however thin the surface is. Give it an opacity
+  and the files under them show through; the desktop's blur is behind the window and does
+  not reach them.
 - **A window is see-through or solid from the moment it opens.** Choose a see-through theme
   in a window that opened solid and DHD says so in the status bar and stays solid; the next
   window shows it. A window that rounds its own corners is already see-through, so there it

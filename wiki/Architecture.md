@@ -192,12 +192,12 @@ change things there.
 Three steps, the first two in `dhd-config`:
 
 1. **`themes.rs`** finds the theme (your `themes` folder, the built-in ones, or for `auto` the
-   desktop's colours) and reads its CSS into ten colours, a few sizes, and a list of raw rules.
+   desktop's colours) and reads its CSS into eleven colours, a few sizes, and a list of raw rules.
    What `[theme]` in the config writes wins over it.
 2. **`look.rs`** is the rule engine. `PARTS` is the table of every part of the window a theme
    can style: its path from the outside in (`["files", "row", "size"]`), its states
    (`["hover", "selected"]`), and whether it has a box. `themes/base.css` gives every part its
-   usual look in terms of the ten colours, and a theme's own rules are laid over that. A
+   usual look in terms of the eleven colours, and a theme's own rules are laid over that. A
    selector that names a part or a state not in `PARTS`, or a property there is not, is a
    complaint with the file and line; the rest still applies. `Look::props(path)` answers what a
    part looks like in the states it is in.

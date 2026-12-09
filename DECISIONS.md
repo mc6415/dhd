@@ -1306,3 +1306,23 @@ part over that, so a thin surface only tinted the background. **(Claude)** for t
 - Checked by drawing: with the surface at 0% the bars are clear beside a solid list, and
   the other way about; and with everything all but solid, no pixel of three scenes shows
   the wallpaper, so nothing of the window is left unfilled.
+
+## A colour for what floats over the window (2026-12-09)
+
+Asked for, with a picture of the properties dialog thin over the file list: "Could we add
+separate values for popups … it can look a bit off taking the opacity from other areas".
+**(Claude)** for the shape of it.
+
+- **An eleventh colour, `--popup`** (`popup` under `[theme]`, "Popups" in the editor), for
+  the menus, the dialogs, the command palette and the other pickers, the key hints and the
+  list of running operations. They took the surface colour before, and its opacity with it.
+- **Left out, it is the surface made solid.** Nothing changes for a solid theme, and a
+  see-through one gets readable popups without being told. A theme that wants them thin
+  says so.
+- **One colour for all of them, not one each.** They are the same kind of thing, and a rule
+  (`.menu { background: … }`) still sets one apart.
+- **Following the desktop**, it is libadwaita's `popover_bg_color`, then `dialog_bg_color`.
+- **A thin popup does not make the window see-through:** the window is under it.
+- The dimming behind a dialog is unchanged: black at 45% over the whole window, which in a
+  see-through window darkens the desktop showing through as well. That looked right in the
+  picture, so I left it.

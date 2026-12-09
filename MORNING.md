@@ -772,6 +772,10 @@ Things I could not judge from a picture and would like to hear about:
 the real window in Miller view and with the file dialog (the pick bar), which I only
 reasoned about.
 
+**Popups have their own colour now** ("Popups", last in the editor's list). Left alone it is
+the surface made solid, so the properties dialog, menus and palette should be solid in a
+see-through theme without doing anything. Open it and lower its opacity to taste.
+
 **Blur, added after that.** What shows through a see-through theme is blurred by the
 desktop, unless the theme has "Blur what shows through the window" unticked.
 

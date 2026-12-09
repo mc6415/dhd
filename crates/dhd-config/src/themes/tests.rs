@@ -169,9 +169,48 @@ fn without_colours_to_follow_the_look_is_built_in() {
             plain.marked,
             plain.search,
             plain.border,
-            plain.danger
+            plain.danger,
+            plain.popup
         ]
     );
+
+    // What floats over the window is the surface made solid, unless the
+    // theme gives it a colour of its own.
+    let thin = parse(
+        ":root { --background: #10141880; --surface: #1a202740; --text: #e6e6e6; \
+         --accent: #ff8800; }",
+    )
+    .unwrap();
+    assert_eq!(thin.colors[1].to_string(), "#1a202740");
+    assert_eq!(thin.colors[10].to_string(), "#1a2027");
+    let own = parse(
+        ":root { --background: #101418; --text: #e6e6e6; --accent: #ff8800; \
+         --popup: #000000cc; }",
+    )
+    .unwrap();
+    assert_eq!(own.colors[10].to_string(), "#000000cc");
+    // The menus, dialogs, palette, hints and running operations take it.
+    let desk = Desk::new();
+    let themes = desk.config_dir().join("themes");
+    fs::create_dir_all(&themes).unwrap();
+    fs::write(
+        themes.join("thin.css"),
+        ":root { --background: #10141880; --surface: #1a202740; --text: #e6e6e6; \
+         --accent: #ff8800; }",
+    )
+    .unwrap();
+    let found = desk.resolve("[theme]\nname = \"thin\"\n", None);
+    assert_eq!(found.complaint, None);
+    for part in ["menu", "picker", "dialog", "hints", "jobs"] {
+        let fill = found.look.props(&[(part, &[])]).background.unwrap();
+        assert_eq!(fill.to_string(), "#1a2027", "{part}");
+    }
+    let sidebar = found.look.props(&[("sidebar", &[])]).background.unwrap();
+    assert_eq!(sidebar.to_string(), "#1a202740");
+    // The config's word for it wins, as for any colour.
+    let found = desk.resolve("[theme]\nname = \"thin\"\npopup = \"#22222280\"\n", None);
+    let menu = found.look.props(&[("menu", &[])]).background.unwrap();
+    assert_eq!(menu.to_string(), "#22222280");
 }
 
 #[test]

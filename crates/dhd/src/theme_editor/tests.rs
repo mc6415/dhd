@@ -574,6 +574,29 @@ fn a_colour_can_be_made_see_through() {
     assert_eq!(part(&b, "files"), Some(painted(rgb("#101418cc"))));
     assert_eq!(part(&b, "sidebar").map(|fill| fill.a), Some(128.0 / 255.0));
 
+    // What floats over the window has a colour of its own. Left to be
+    // worked out, it is the surface made solid, however thin that is.
+    assert_eq!(b.editor.draft.colors[10], None);
+    assert_eq!(
+        b.editor.colour(10),
+        Color {
+            a: 255,
+            ..b.editor.colour(1)
+        }
+    );
+    for name in ["menu", "dialog", "picker", "hints", "jobs"] {
+        assert_eq!(part(&b, name), Some(painted(b.editor.colour(10))), "{name}");
+    }
+    // Given one, they wear it, and the bars do not.
+    b.send(Msg::Colour(10));
+    b.send(Msg::Hex("#000000".to_string()));
+    b.send(Msg::Opacity(0.9));
+    assert_eq!(part(&b, "dialog"), Some(painted(rgb("#000000e6"))));
+    assert_eq!(part(&b, "sidebar").map(|fill| fill.a), Some(128.0 / 255.0));
+    // Thin popups do not make the window see-through: the window is under them.
+    b.send(Msg::Unset(10));
+    assert_eq!(b.editor.draft.colors[10], None);
+
     // Text that is thin is judged over what it is written on: at a third
     // it is hard to read.
     b.send(Msg::Colour(2));
@@ -728,6 +751,8 @@ fn draws_the_theme_editor() {
     shoot(&thin, "theme-editor-see-through");
     thin.send(Msg::Show(Scene::Menu));
     shoot(&thin, "theme-editor-see-through-menu");
+    thin.send(Msg::Show(Scene::Properties));
+    shoot(&thin, "theme-editor-see-through-properties");
     thin.send(Msg::Show(Scene::Files));
     thin.send(Msg::Blur(false));
     shoot(&thin, "theme-editor-see-through-sharp");

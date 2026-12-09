@@ -92,7 +92,7 @@ wins over whatever the theme says**, and a key left out is the theme's to set. S
 | `blur` | true/false | `true` | Where a theme's background lets the desktop show, ask the desktop to blur it. `false` leaves it sharp. See [See-through windows](Themes.md#see-through-windows). |
 | `syntax` | text | `"auto"` | Colours for code in the preview pane. `"auto"` picks a dark or a light set to suit the surface colour; or name one, such as `"Nord"` or `"Dracula"`. A wrong name lists them all in the status bar. |
 
-The ten colours, each `#rgb`, `#rrggbb` or `#rrggbbaa`. The defaults shown are the built-in
+The eleven colours, each `#rgb`, `#rrggbb` or `#rrggbbaa`. The defaults shown are the built-in
 dark theme's:
 
 | Key | Default | What it colours |
@@ -107,6 +107,7 @@ dark theme's:
 | `search` | `"#5c4a1f"` | behind the part of a name that matches the search |
 | `border` | `"#2a323c"` | the lines between panes |
 | `danger` | `"#e06c75"` | errors and destructive prompts |
+| `popup` | `"#1a2027"` | what floats over the window: menus, dialogs, the command palette, key hints, running operations |
 
 A theme may also name its own icons and code colours; `icons` and `syntax` written here win
 over those too.
