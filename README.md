@@ -214,6 +214,23 @@ keymap. Press a prefix key such as `g` and wait a moment to see what can follow 
 for each, the font and sizes, and where the key hints and the command palette come up, on
 one side; a sample window wearing them on the other. Or write one by hand.
 
+<p align="center">
+  <img src="assets/screenshots/editor.png" alt="The theme editor: a list of the theme's colours on the left with the accent colour open, showing a hex box and sliders for hue, saturation, lightness and opacity; on the right a sample DHD window in those colours, with two files marked and a search lit">
+</p>
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="assets/screenshots/editor-see-through.png" alt="The editor with the background at 70% opacity: a sunset wallpaper shows through the sample window's file list and bars, and the right-click menu over it is solid">
+      <p><b>See-through</b>: every colour has an opacity of its own, and menus stay solid. The sample sits on a pretend wallpaper.</p>
+    </td>
+    <td width="50%">
+      <img src="assets/screenshots/editor-places.png" alt="The foot of the editor's controls: three little windows of nine places, for the key hints, progress and commands, with the key hints showing in the top left of the sample">
+      <p><b>Where things come up</b>: click one of nine places for the key hints, the progress list and the command palette.</p>
+    </td>
+  </tr>
+</table>
+
 A theme is a CSS file of custom properties:
 
 ```css

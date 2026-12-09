@@ -1347,3 +1347,14 @@ Asked for: "could we do positioning? For example moving stuff like the Key hints
   for the hints only while they are in the same place.
 - Not done: placing by pixels or dragging. Nine places cover it, and survive a window
   being resized.
+
+## Pictures of the theme editor in the README (2026-12-09)
+
+Asked for. **(Claude)** for which and how.
+
+- Three, drawn like the others by an ignored test (`renders_the_theme_editor_for_the_readme`)
+  and put in place by `dist/screenshots.sh`: a colour being changed, a see-through theme
+  with a menu over it, and the foot of the controls where the floating panels are placed.
+- Their corners are left square. The editor has the desktop's own frame, and what is drawn
+  is the inside of it.
+- None shows the properties dialog, which names the file's owner: the account that drew it.

@@ -858,3 +858,74 @@ fn draws_the_theme_editor() {
         shoot(&whole, name);
     }
 }
+
+/// The size of the editor's window in the README's pictures.
+const README_WINDOW: (f32, f32) = (1440.0, 860.0);
+
+/// Draws the editor for the README, with its panel of controls scrolled
+/// this far down.
+fn shoot_for_readme(b: &mut Bench, name: &str, scrolled: f32) {
+    use iced::mouse;
+
+    let name = format!("readme-editor{name}");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+    fs::create_dir_all(&directory).unwrap();
+    // An existing image would be compared against instead of replaced.
+    for entry in fs::read_dir(&directory).unwrap().flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file.starts_with(&format!("{name}-")) {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    b.send(Msg::Resized(Size::new(README_WINDOW.0, README_WINDOW.1)));
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(README_WINDOW.0, README_WINDOW.1),
+        b.editor.view(),
+    );
+    if scrolled > 0.0 {
+        ui.point_at(iced::Point::new(PANEL / 2.0, README_WINDOW.1 / 2.0));
+        let _ = ui.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels {
+                x: 0.0,
+                y: -scrolled,
+            },
+        })]);
+        // Away again, so that nothing is drawn as hovered.
+        ui.point_at(iced::Point::new(-1.0, -1.0));
+    }
+    let snapshot = ui.snapshot(&b.editor.theme()).unwrap();
+    assert!(snapshot.matches_image(directory.join(name)).unwrap());
+}
+
+/// The pictures of the theme editor in the README. Run
+/// `dist/screenshots.sh`, which runs this and puts them where the README
+/// looks for them. None shows the properties of a file, which name its
+/// owner: the account that drew the picture.
+#[test]
+#[ignore = "writes images for the README"]
+fn renders_the_theme_editor_for_the_readme() {
+    use dhd_config::Place;
+
+    // A colour being changed, over a list with marks and a search in it.
+    let mut b = Bench::with("", &[], Some("tokyo-night"));
+    b.send(Msg::Show(Scene::Marked));
+    b.send(Msg::Colour(4));
+    shoot_for_readme(&mut b, "", 0.0);
+
+    // Thin colours: the desktop behind the window, and a menu still solid.
+    let mut b = Bench::with("", &[], Some("tokyo-night"));
+    b.send(Msg::Colour(1));
+    b.send(Msg::Opacity(0.55));
+    b.send(Msg::Colour(0));
+    b.send(Msg::Opacity(0.7));
+    b.send(Msg::Show(Scene::Menu));
+    shoot_for_readme(&mut b, "-see-through", 0.0);
+
+    // The key hints put in another corner, with what put them there.
+    let mut b = Bench::with("", &[], Some("catppuccin-mocha"));
+    b.send(Msg::Place(2, Place::Center));
+    b.send(Msg::Place(1, Place::Bottom));
+    b.send(Msg::Place(0, Place::TopLeft));
+    shoot_for_readme(&mut b, "-places", 4000.0);
+}
