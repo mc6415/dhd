@@ -150,6 +150,12 @@ pub enum Message {
     Maximized(bool),
     /// How much room is left on the filesystem a folder is on.
     FreeSpace(PathBuf, Option<u64>),
+    /// A file inside an archive has been unpacked to be opened, or could
+    /// not be.
+    Fetched {
+        name: String,
+        fetched: Result<PathBuf, String>,
+    },
     /// A folder in a list has been added up: the folder, when it was last
     /// changed as the list had it, and what came of it.
     Sized(PathBuf, Option<SystemTime>, dhd_core::sizes::Outcome),
@@ -462,6 +468,12 @@ enum Op {
     Extract(Vec<PathBuf>),
     /// Unpacks archives, and bins each one that came out whole.
     ExtractTrash(Vec<PathBuf>),
+    /// Copies things from inside an archive into a folder.
+    CopyOut {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        clash: ops::Clash,
+    },
     ExtractTo {
         archives: Vec<PathBuf>,
         folder: PathBuf,
@@ -584,7 +596,7 @@ impl Op {
     /// What the operation is doing, for the progress display.
     fn verb(&self) -> &'static str {
         match self {
-            Op::Copy { .. } => "Copying",
+            Op::Copy { .. } | Op::CopyOut { .. } => "Copying",
             Op::Move { .. } => "Moving",
             Op::Link { .. } => "Linking",
             Op::Trash(_) => "Trashing",
@@ -609,6 +621,7 @@ impl Op {
                 .chain(std::iter::once(dest))
                 .cloned()
                 .collect(),
+            Op::CopyOut { dest, .. } => vec![dest.clone()],
             Op::Trash(paths)
             | Op::Delete(paths)
             | Op::Extract(paths)
@@ -627,9 +640,10 @@ impl Op {
     /// How many paths it works through.
     fn total(&self) -> usize {
         match self {
-            Op::Copy { sources, .. } | Op::Move { sources, .. } | Op::Link { sources, .. } => {
-                sources.len()
-            }
+            Op::Copy { sources, .. }
+            | Op::Move { sources, .. }
+            | Op::Link { sources, .. }
+            | Op::CopyOut { sources, .. } => sources.len(),
             Op::Trash(paths)
             | Op::Delete(paths)
             | Op::Extract(paths)
@@ -767,6 +781,18 @@ impl Op {
                     done.cut_sources = sources;
                 }
                 done
+            }
+            Op::CopyOut {
+                sources,
+                dest,
+                clash,
+            } => {
+                let report = dhd_core::inside::copy_out(&sources, &dest, clash, bin, control);
+                let undo = Undo::Discard(report.made.clone());
+                let (replaced, left) = (report.replaced.len(), report.skipped.len());
+                batch("Copied", report, false)
+                    .with_clashes(clash, replaced, left)
+                    .undoable("copy", Some(undo))
             }
             Op::Link { sources, dest } => {
                 let report = ops::link_into(&sources, &dest, control);
@@ -1056,6 +1082,9 @@ pub struct App {
     recent_apps_file: Option<PathBuf>,
     /// Room left on the filesystem of each folder on screen, in bytes.
     pub(crate) free_space: std::collections::HashMap<PathBuf, u64>,
+    /// Where files from inside archives are unpacked to be looked at and
+    /// opened: a folder of this run's own, emptied when it ends.
+    unpacked: Option<PathBuf>,
     /// What the folders in the lists hold, as far as it has been added up.
     /// Kept for the run.
     pub(crate) sizes: std::collections::HashMap<PathBuf, FolderSize>,
@@ -1159,6 +1188,15 @@ impl App {
             last_browser_id
         };
         let session_file = args.state_dir.as_ref().map(|dir| dir.join("session"));
+        // A folder for this run, named by its number among the programs
+        // running; what earlier runs left behind by crashing goes.
+        let all_unpacked = args.cache_dir.as_ref().map(|dir| dir.join("unpacked"));
+        let unpacked = all_unpacked
+            .as_ref()
+            .map(|dir| dir.join(std::process::id().to_string()));
+        if let Some(dir) = all_unpacked {
+            std::thread::spawn(move || clear_unpacked(&dir));
+        }
         // Or, with no folder named and the config asking for it, the tabs
         // the last run closed with.
         let session = session_file
@@ -1320,6 +1358,7 @@ impl App {
             window_width: INITIAL_WINDOW.0,
             window_height: INITIAL_WINDOW.1,
             in_front: true,
+            unpacked,
             sizes: std::collections::HashMap::new(),
             unsized_in: std::collections::HashSet::new(),
             sizing: None,
@@ -1552,11 +1591,36 @@ impl App {
         let options = self.list_options(&key.path);
         let syntax_theme = self.style.syntax.clone();
         let plugins = self.plugins.clone();
+        let within = self.browser().within.is_some();
+        let unpacked = self.unpacked.clone();
         Task::perform(
             async move {
                 let path = key.path.clone();
                 let content = tokio::task::spawn_blocking(move || {
                     let limits = preview::Limits::default();
+                    // Something inside an archive: a folder is read from
+                    // the archive's listing, a file is unpacked to be read.
+                    let place = within.then(|| dhd_core::inside::place(&path)).flatten();
+                    let path = match (place, unpacked) {
+                        (None, _) => path,
+                        (Some(_), None) => {
+                            return previewer::Content::Nothing(
+                                "There is nowhere to unpack it to".into(),
+                            );
+                        }
+                        (Some(place), Some(cache)) => {
+                            use dhd_core::inside::Peek;
+                            match dhd_core::inside::peek(&place, &cache, &options) {
+                                Peek::File(unpacked) => unpacked,
+                                Peek::Folder(mut names) => {
+                                    let total = names.len();
+                                    names.truncate(limits.names);
+                                    return previewer::Content::Directory { names, total };
+                                }
+                                Peek::Nothing(why) => return previewer::Content::Nothing(why),
+                            }
+                        }
+                    };
                     // A plugin's previewer goes first; it can decline.
                     let custom = plugins
                         .previewer_for(&path)
@@ -1853,6 +1917,21 @@ impl App {
                 tasks.push(self.measure_sizes());
                 Task::batch(tasks)
             }
+            Message::Fetched { name, fetched } => match fetched {
+                Ok(path) => {
+                    let opened = self.open_file(path);
+                    if self.prompt.is_none() && !self.status.is_error {
+                        self.status = Status::info(format!(
+                            "Opened a copy of {name}: changes to it do not reach the archive"
+                        ));
+                    }
+                    opened
+                }
+                Err(error) => {
+                    self.status = Status::error(format!("Could not unpack {name}: {error}"));
+                    Task::none()
+                }
+            },
             Message::Sized(folder, modified, outcome) => {
                 use dhd_core::sizes::Outcome;
                 self.sizing = None;
@@ -2661,6 +2740,36 @@ impl App {
         }
     }
 
+    /// Opens a file that is inside an archive: a copy of it is unpacked
+    /// first, and that is what is opened.
+    fn open_from_archive(&mut self, path: PathBuf) -> Task<Message> {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let (Some(place), Some(cache)) = (dhd_core::inside::place(&path), self.unpacked.clone())
+        else {
+            self.status = Status::error(format!("There is nowhere to unpack {name} to"));
+            return Task::none();
+        };
+        self.status = Status::info(format!("Unpacking {name}…"));
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    dhd_core::inside::fetch(&place, &cache, &Control::new())
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            move |fetched| Message::Fetched {
+                name: name.clone(),
+                fetched,
+            },
+        )
+    }
+
     fn open_with_the_desktop(&mut self, path: PathBuf) -> Task<Message> {
         let name = bookmark_name(&path);
         match open_externally(&path) {
@@ -2705,6 +2814,29 @@ impl App {
     fn offer_files(&self, files: crate::clip::Files) {
         if self.config.general.clipboard {
             tests::CLIPBOARD.with_borrow_mut(|held| *held = Some(files));
+        }
+    }
+
+    /// Takes whatever files the desktop's clipboard holds off it. Text
+    /// there is left alone.
+    #[cfg(not(test))]
+    fn offer_no_files(&self) {
+        if self.config.general.clipboard {
+            let busy = self.clip_busy.clone();
+            busy.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::spawn(move || {
+                if crate::clip::read().is_some() {
+                    crate::clip::clear();
+                }
+                busy.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    fn offer_no_files(&self) {
+        if self.config.general.clipboard {
+            tests::CLIPBOARD.with_borrow_mut(|held| *held = None);
         }
     }
 
@@ -2836,10 +2968,14 @@ impl App {
         };
         let paths: Vec<PathBuf> = paths
             .into_iter()
-            .filter(|path| path.symlink_metadata().is_ok())
+            .filter(|path| path.symlink_metadata().is_ok() || in_archive(path))
             .collect();
         if paths.is_empty() {
             self.status = Status::info("What was copied is no longer there");
+            return Task::none();
+        }
+        if link && paths.iter().any(|path| in_archive(path)) {
+            self.status = Status::error("A link cannot lead into an archive: paste a copy instead");
             return Task::none();
         }
         if link {
@@ -2856,6 +2992,10 @@ impl App {
     /// Puts files into a folder: copies, or with `cut` moves. Where a name
     /// is taken, what happens is asked first.
     fn paste_into(&mut self, paths: Vec<PathBuf>, dest: PathBuf, cut: bool) -> Task<Message> {
+        if dhd_core::inside::place(&dest).is_some() {
+            self.status = Status::error(INTO_ARCHIVE);
+            return Task::none();
+        }
         let clashing = ops::clashes(&paths, &dest);
         let asks = !clashing.is_empty();
         self.prompt = Some(Prompt::Clash {
@@ -2933,6 +3073,11 @@ impl App {
         let Some(entry) = pane.entries.get(index) else {
             return;
         };
+        // What is inside an archive is not a file another program could
+        // take: it is copied out with the keys.
+        if pane.within.is_some() {
+            return;
+        }
         let paths = if pane.marked.contains(&entry.path) {
             pane.targets()
         } else {
@@ -3235,6 +3380,14 @@ impl App {
                 self.menu_action(Action::EmptyTrash),
             ];
         }
+        if self.browser().within.is_some() {
+            return vec![
+                self.menu_action(Action::Open),
+                MenuItem::Line,
+                self.menu_item("Copy", Action::Yank),
+                self.menu_action(Action::CopyPath),
+            ];
+        }
         let picking = self.pick.is_some();
         let mut items = vec![self.menu_action(Action::Open)];
         if entry.is_dir && !several && !picking {
@@ -3246,6 +3399,14 @@ impl App {
         }
         if !entry.is_dir && !picking {
             items.push(self.menu_item("Open with…", Action::OpenWith));
+        }
+        // Whatever opening it does: a package or a disc is an archive too.
+        if !entry.is_dir && !several && !picking && archive::is_archive(&entry.name) {
+            items.push(MenuItem::Do {
+                title: "Look inside".to_string(),
+                keys: String::new(),
+                what: MenuDo::Open(entry.path.clone()),
+            });
         }
         items.push(MenuItem::Line);
         items.push(self.menu_action(Action::Cut));
@@ -3324,6 +3485,13 @@ impl App {
         if self.browser().cwd.starts_with(self.bin.home()) {
             return vec![
                 self.menu_action(Action::EmptyTrash),
+                MenuItem::Line,
+                self.menu_action(Action::Refresh),
+            ];
+        }
+        if self.browser().within.is_some() {
+            return vec![
+                self.menu_item("Leave the archive", Action::ParentDir),
                 MenuItem::Line,
                 self.menu_action(Action::Refresh),
             ];
@@ -3706,6 +3874,14 @@ impl App {
             self.status = Status::default();
             return Task::none();
         };
+        // Out of an archive: unpacked into the folder, not copied.
+        if sources.iter().any(|path| in_archive(path)) {
+            return self.spawn(Op::CopyOut {
+                sources,
+                dest,
+                clash,
+            });
+        }
         self.spawn(if cut {
             Op::Move {
                 sources,
@@ -4884,6 +5060,37 @@ impl App {
                 return Task::none();
             }
         }
+        // An archive is looked into and copied out of; nothing in it is
+        // changed, and what needs a real folder has none.
+        if self.browser().within.is_some() {
+            let refused = match action {
+                Action::Paste
+                | Action::PasteLink
+                | Action::NewDir
+                | Action::NewFile
+                | Action::Rename
+                | Action::Cut
+                | Action::Trash
+                | Action::Delete
+                | Action::Extract
+                | Action::ExtractTo
+                | Action::ExtractTrash
+                | Action::Compress => Some(INTO_ARCHIVE),
+                Action::OpenWith
+                | Action::OpenFolderWith
+                | Action::Terminal
+                | Action::Properties
+                | Action::FindFile
+                | Action::FindInFiles => {
+                    Some("That needs real files: copy this out of the archive, or unpack it")
+                }
+                _ => None,
+            };
+            if let Some(why) = refused {
+                self.status = Status::info(why);
+                return Task::none();
+            }
+        }
         match action {
             Action::CursorDown => self.move_cursor(1),
             Action::CursorUp => self.move_cursor(-1),
@@ -4901,6 +5108,19 @@ impl App {
                 };
                 if entry.is_dir {
                     return self.list(entry.path, Focus::Top, History::Push);
+                }
+                // An archive is gone into like a folder. Not one inside
+                // another, and not when a file is being picked: then the
+                // archive is the file.
+                if self.pick.is_none()
+                    && self.config.general.archives == dhd_config::Archives::Browse
+                    && self.browser().within.is_none()
+                    && archive::opens_as_folder(&entry.name)
+                {
+                    return self.list(entry.path, Focus::Top, History::Push);
+                }
+                if self.browser().within.is_some() {
+                    return self.open_from_archive(entry.path);
                 }
                 // Another program is waiting for a file: it gets this one
                 // instead of the file being opened.
@@ -5034,8 +5254,15 @@ impl App {
                 });
                 self.called_off = None;
                 self.browser_mut().marked.clear();
-                // For other file managers to paste, too.
-                self.offer_files(crate::clip::Files { paths, cut });
+                if self.browser().within.is_some() {
+                    // Another program could not paste these: they are not
+                    // files until they are copied out. Files it holds from
+                    // before are no longer what a paste means.
+                    self.offer_no_files();
+                } else {
+                    // For other file managers to paste, too.
+                    self.offer_files(crate::clip::Files { paths, cut });
+                }
                 Task::none()
             }
             // What is pasted is what was copied last: here, or in another
@@ -5814,6 +6041,9 @@ impl App {
     fn quit(&mut self) -> Task<Message> {
         if self.jobs.is_empty() {
             self.save_session();
+            if let Some(dir) = &self.unpacked {
+                let _ = std::fs::remove_dir_all(dir);
+            }
             // Its thread shares the window's connection to the compositor,
             // and has to be off it before the window goes.
             self.dnd = None;
@@ -6078,6 +6308,12 @@ impl App {
 
         let moved = listing.path != browser.cwd;
         let arrived = browser.apply(&listing, entries);
+        browser.within = dhd_core::inside::place(&listing.path).map(|place| place.archive);
+        let within = browser.within.is_some();
+        if within {
+            // Folders in an archive are not added up.
+            self.unsized_in.insert(listing.path.clone());
+        }
         if moved && focused {
             self.pending.clear();
             if !self.status.is_error {
@@ -6086,7 +6322,9 @@ impl App {
         }
 
         let mut tasks = vec![self.reveal_cursor(listing.browser)];
-        if arrived {
+        // Somewhere inside an archive is not a folder to come back to
+        // from the list of folders visited.
+        if arrived && !within {
             tasks.push(self.record_visit(&listing.path));
         }
         tasks.push(self.peek_parent(listing.browser));
@@ -6322,6 +6560,14 @@ impl App {
             .tab()
             .panes
             .iter()
+            // Inside an archive there is no folder to watch, only the
+            // archive: while that is there, so is the list.
+            .filter(|browser| {
+                !browser
+                    .within
+                    .as_ref()
+                    .is_some_and(|archive| archive.is_file())
+            })
             .map(|browser| (browser.id, browser.cwd.clone(), browser.cwd_stamp))
             .collect();
         Task::batch(panes.into_iter().map(|(id, cwd, stamp)| {
@@ -7474,6 +7720,32 @@ fn launch_in(command: &[std::ffi::OsString], folder: Option<&Path>) -> std::io::
         )
     });
     Ok(())
+}
+
+/// What is said when something would change an archive.
+const INTO_ARCHIVE: &str =
+    "Nothing is changed inside an archive: copy things out of it, or unpack it";
+
+/// Whether a path names something inside an archive.
+fn in_archive(path: &Path) -> bool {
+    dhd_core::inside::place(path).is_some_and(|place| !place.inner.as_os_str().is_empty())
+}
+
+/// Removes what earlier runs unpacked from archives and did not clear up:
+/// the folders named after programs that are no longer running.
+fn clear_unpacked(all: &Path) {
+    let Ok(folders) = std::fs::read_dir(all) else {
+        return;
+    };
+    for folder in folders.flatten() {
+        let name = folder.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        if id != std::process::id() && !Path::new("/proc").join(id.to_string()).exists() {
+            let _ = std::fs::remove_dir_all(folder.path());
+        }
+    }
 }
 
 /// Asks the desktop to show a notification.

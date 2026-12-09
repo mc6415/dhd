@@ -156,6 +156,7 @@ impl Harness {
                 .collect(),
             config_path: Some(config.clone()),
             state_dir: Some(dir.path().join("state")),
+            cache_dir: Some(dir.path().join("cache")),
             // Never the real desktop's colours: a file tests can write.
             gtk_css: Some(dir.path().join("gtk-4.0/gtk.css")),
             // Never the real desktop's applications: folders tests can fill.
@@ -222,6 +223,7 @@ impl Harness {
             reveal: vec![None],
             config_path: Some(self.config.clone()),
             state_dir: Some(self.state.clone()),
+            cache_dir: Some(dir.join("cache")),
             gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
             apps: dhd_core::apps::Sources {
                 data_dirs: vec![dir.join("share")],
@@ -5823,6 +5825,7 @@ fn everything_wrong_with_the_config_is_said_at_once() {
         reveal: vec![None],
         config_path: Some(h.config.clone()),
         state_dir: Some(h.state.clone()),
+        cache_dir: Some(dir.join("cache")),
         gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
         apps: dhd_core::apps::Sources::default(),
         icons: dhd_core::icontheme::Sources::default(),
@@ -7087,4 +7090,174 @@ fn folders_say_what_they_hold() {
     assert!(h.names().contains(&"gamma"));
     assert!(!h.app.sizes.contains_key(&h.root.join("gamma")));
     let _ = h.app.view();
+}
+
+#[test]
+fn an_archive_is_gone_into_like_a_folder() {
+    let mut h = Harness::new();
+    // Not a real archive, for all its name.
+    fs::remove_file(h.root.join("three.tar.gz")).unwrap();
+    h.keys("ctrl+r");
+    let root = h.root.clone();
+
+    h.cursor_to("alpha");
+    h.keys("space");
+    h.cursor_to("one.txt");
+    h.keys("space E");
+    h.send(Message::PromptInput("pack.zip".into()));
+    h.send(Message::PromptSubmit);
+    assert!(root.join("pack.zip").is_file());
+
+    // Opening it goes inside.
+    h.cursor_to("pack.zip");
+    h.keys("l");
+    assert_eq!(h.app.browser().cwd, root.join("pack.zip"));
+    assert_eq!(h.names(), ["alpha", "one.txt"]);
+    assert_eq!(h.app.browser().within, Some(root.join("pack.zip")));
+    let _ = h.app.view();
+    // A file in it is previewed from a copy unpacked for the purpose.
+    h.cursor_to("one.txt");
+    assert_eq!(h.preview_text(), "1");
+    // And a folder in it from the archive's own listing.
+    h.cursor_to("alpha");
+    assert!(
+        matches!(
+            h.preview(),
+            Some(crate::previewer::Content::Directory { total: 1, .. })
+        ),
+        "{:?}",
+        h.preview()
+    );
+
+    // Folders inside are gone into, and files opened as copies.
+    h.keys("l");
+    assert_eq!(h.app.browser().cwd, root.join("pack.zip/alpha"));
+    assert_eq!(h.names(), ["inner.txt"]);
+    OPENED.with_borrow_mut(Vec::clear);
+    h.keys("l");
+    let opened = OPENED.with_borrow(Vec::clone);
+    assert_eq!(opened.len(), 1, "{}", h.app.status.text);
+    assert!(opened[0].ends_with("alpha/inner.txt") && !opened[0].starts_with(&root));
+    assert_eq!(fs::read_to_string(&opened[0]).unwrap(), "inner");
+    assert!(h.app.status.text.starts_with("Opened a copy of inner.txt"));
+
+    // Nothing is changed in there, and what needs real files says so.
+    for keys in ["d", "D", "a", "A", "r", "x", "p", "e", "E", "O", "g i", "f"] {
+        h.keys(keys);
+        assert!(
+            h.app.status.text.contains("archive"),
+            "{keys}: {}",
+            h.app.status.text
+        );
+        assert!(h.app.prompt.is_none() && h.app.picker.is_none(), "{keys}");
+        assert!(h.app.jobs.is_empty() && h.app.props.is_none(), "{keys}");
+    }
+    assert_eq!(
+        menu_titles_after(&mut h, "g m"),
+        ["Open", "-", "Copy", "Copy the path to the clipboard"]
+    );
+
+    // Copied, it is pasted outside as a file. Other programs are offered
+    // nothing: it is not a file yet.
+    h.keys("y");
+    assert!(CLIPBOARD.with_borrow(Option::is_none));
+    h.keys("h");
+    assert_eq!(h.under_cursor(), "alpha");
+    h.keys("h");
+    assert_eq!(h.app.browser().cwd, root);
+    assert_eq!(h.under_cursor(), "pack.zip", "back on the archive");
+    assert!(h.app.browser().within.is_none());
+    h.cursor_to("beta");
+    h.keys("l p");
+    assert_eq!(h.app.status.text, "Copied 1 item");
+    assert_eq!(
+        fs::read_to_string(root.join("beta/inner.txt")).unwrap(),
+        "inner"
+    );
+    h.keys("u");
+    assert!(!root.join("beta/inner.txt").exists());
+    h.keys("h");
+
+    // A folder comes out whole; where its name is taken, that is asked.
+    h.cursor_to("pack.zip");
+    h.keys("l");
+    h.cursor_to("alpha");
+    h.keys("y h p");
+    assert!(
+        matches!(h.app.prompt, Some(Prompt::Clash { .. })),
+        "{}",
+        h.app.status.text
+    );
+    h.keys("enter");
+    assert_eq!(
+        fs::read_to_string(root.join("alpha (1)/inner.txt")).unwrap(),
+        "inner"
+    );
+    assert!(root.join("pack.zip").is_file(), "the archive is as it was");
+
+    // Nothing can be dropped or pasted into one either.
+    h.send(Message::GoTo(root.join("pack.zip")));
+    assert!(h.app.browser().within.is_some());
+    let _ = h.app.view();
+    h.keys("h");
+
+    // A package is an archive too, but opening it is the desktop's
+    // business. The menu still goes into it.
+    fs::copy(root.join("pack.zip"), root.join("tool.deb")).unwrap();
+    h.keys("ctrl+r");
+    h.cursor_to("tool.deb");
+    OPENED.with_borrow_mut(Vec::clear);
+    h.keys("l");
+    assert_eq!(OPENED.with_borrow(Vec::clone), [root.join("tool.deb")]);
+    h.keys("g m");
+    pick_from_menu(&mut h, "Look inside");
+    assert_eq!(h.app.browser().cwd, root.join("tool.deb"));
+    assert_eq!(h.names(), ["alpha", "one.txt"]);
+    h.keys("h");
+
+    // Told to open archives, it hands them to their application.
+    h.write_config("[general]\narchives = \"open\"\n");
+    h.cursor_to("pack.zip");
+    OPENED.with_borrow_mut(Vec::clear);
+    h.keys("l");
+    assert_eq!(OPENED.with_borrow(Vec::clone), [root.join("pack.zip")]);
+    assert_eq!(h.app.browser().cwd, root);
+
+    // What was unpacked to be looked at goes when DHD does.
+    let unpacked = h.config.parent().unwrap().join("cache/unpacked");
+    assert!(fs::read_dir(&unpacked).unwrap().next().is_some());
+    h.keys("q");
+    assert!(fs::read_dir(&unpacked).unwrap().next().is_none());
+}
+
+/// The titles of the menu the keys bring up, without its dividing lines;
+/// the menu is put away again.
+fn menu_titles_after(h: &mut Harness, keys: &str) -> Vec<String> {
+    h.keys(keys);
+    let titles = menu_titles(h);
+    h.keys("esc");
+    titles
+}
+
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn renders_screenshots_of_an_archive() {
+    let mut h = Harness::new();
+    fs::remove_file(h.root.join("three.tar.gz")).unwrap();
+    fs::write(
+        h.root.join("alpha/notes.md"),
+        "# Notes\n\nInside the archive.\n",
+    )
+    .unwrap();
+    h.keys("ctrl+r");
+    h.cursor_to("alpha");
+    h.keys("space");
+    h.cursor_to("one.txt");
+    h.keys("space E");
+    h.send(Message::PromptInput("pack.zip".into()));
+    h.send(Message::PromptSubmit);
+    h.cursor_to("pack.zip");
+    h.keys("l l");
+    h.cursor_to("notes.md");
+    shoot(&h, "archive-inside");
 }

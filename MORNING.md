@@ -619,3 +619,7 @@ Built in the order in `BRIEF.md`, one commit each, not pushed. Choices of mine a
   in your home folder and in `/`: adding up a very large tree takes a while the first time
   (it shows `…` until done) and I could only time it on small trees. If it gets in the way
   there, the choices are a limit on how deep or how long it looks, or off by default.
+- **Looking inside archives** (done). `enter` on an archive goes in; `h` comes out. Copy out
+  with `y`, then `p` in a real folder. `archives = "open"` gives the old behaviour. Things to
+  try for real: a big `.tar.gz` (the first listing reads the whole file), a `.7z` and a `.rar`
+  if you have them (tests cover zip and tar only), and an archive with a password.

@@ -16,6 +16,7 @@ pub mod goto;
 pub mod grep;
 pub mod highlight;
 pub mod icontheme;
+pub mod inside;
 pub mod listing;
 pub mod ops;
 pub mod places;

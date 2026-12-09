@@ -36,6 +36,18 @@ pub fn is_archive(name: &str) -> bool {
     READABLE.iter().any(|ending| lower.ends_with(ending))
 }
 
+/// Archives that are something else first: a program, a disc, a package.
+/// They can be unpacked and looked into, but opening one is for what the
+/// desktop does with it: running it, mounting it, installing it.
+const SOMETHING_ELSE: [&str; 4] = [".jar", ".iso", ".deb", ".rpm"];
+
+/// Whether opening something of this name should go inside it, as into a
+/// folder: an archive that is nothing but an archive.
+pub fn opens_as_folder(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    is_archive(name) && !SOMETHING_ELSE.iter().any(|ending| lower.ends_with(ending))
+}
+
 fn strip<'a>(name: &'a str, endings: &[&str]) -> Option<&'a str> {
     let lower = name.to_lowercase();
     endings
@@ -249,7 +261,7 @@ pub fn create(sources: &[PathBuf], archive: &Path, control: &Control) -> Result<
 
 /// Runs bsdtar to its end, killing it if the operation is stopped. The size
 /// of `growing`, when given, is reported as progress.
-fn run(mut command: Command, control: &Control, growing: Option<&Path>) -> Result<()> {
+pub(crate) fn run(mut command: Command, control: &Control, growing: Option<&Path>) -> Result<()> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -577,6 +589,17 @@ mod extract_and_bin_tests {
         let sources = [source.join("a.txt"), source.join("b.txt")];
         create(&sources, &archive, &Control::default()).unwrap();
         archive
+    }
+
+    #[test]
+    fn a_package_or_a_disc_is_not_opened_as_a_folder() {
+        for name in ["a.zip", "b.tar.gz", "c.7z", "D.RAR", "e.tar.zst"] {
+            assert!(opens_as_folder(name), "{name}");
+        }
+        for name in ["app.jar", "disc.iso", "tool.deb", "tool.rpm", "notes.txt"] {
+            assert!(!opens_as_folder(name), "{name}");
+        }
+        assert!(is_archive("disc.iso"));
     }
 
     #[test]

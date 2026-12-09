@@ -74,6 +74,9 @@ pub struct Browser {
     /// Only names that fit this are listed. It belongs to the folder it was
     /// typed in, and goes when the folder is left.
     pub filter: Option<String>,
+    /// The archive this list is inside of, when it is inside one: nothing
+    /// is changed there.
+    pub within: Option<PathBuf>,
 }
 
 impl Browser {
@@ -94,6 +97,7 @@ impl Browser {
             viewport_height: None,
             parent: None,
             filter: None,
+            within: None,
         }
     }
 
@@ -117,6 +121,7 @@ impl Browser {
             viewport_height: None,
             parent: self.parent.clone(),
             filter: self.filter.clone(),
+            within: self.within.clone(),
         }
     }
 

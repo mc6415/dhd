@@ -92,6 +92,17 @@ pub enum Programs {
     Open,
 }
 
+/// What opening an archive does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Archives {
+    /// Goes inside, as into a folder, to look and to copy things out.
+    #[default]
+    Browse,
+    /// Hands it to the desktop's application for archives.
+    Open,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortScope {
@@ -152,6 +163,8 @@ pub struct General {
     /// Whether the size column says what each folder holds, added up in
     /// the background.
     pub folder_sizes: bool,
+    /// What opening an archive does.
+    pub archives: Archives,
 }
 
 /// The archive kinds `general.archive_format` accepts.
@@ -192,6 +205,7 @@ impl Default for General {
             notify: true,
             notify_after: 5,
             folder_sizes: true,
+            archives: Archives::Browse,
         }
     }
 }

@@ -1808,6 +1808,9 @@ impl App {
                 }
             ));
         }
+        if browser.within.is_some() {
+            facts.push("in an archive".to_string());
+        }
         if self.show_hidden {
             facts.push("hidden shown".to_string());
         }

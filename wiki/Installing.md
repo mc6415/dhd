@@ -208,7 +208,11 @@ given with `--state-dir`). Each is a small text file and can be deleted at any t
 | `file-manager-before` | written by `default-file-manager.sh`: who had folders before DHD |
 
 Trashed files go to the desktop's trash (`~/.local/share/Trash`, and the trash of each drive),
-not to a folder of DHD's own. DHD keeps no cache on disk.
+not to a folder of DHD's own.
+
+Files you look at or open from inside an archive are unpacked into `~/.cache/dhd/unpacked/`,
+in a folder for each run of DHD that is emptied when that run ends (what a crash leaves is
+cleared at the next start). Nothing else is cached there.
 
 `portal.sh enable` writes `~/.config/xdg-desktop-portal/<desktop>-portals.conf`, marked on its
 first line as DHD's.

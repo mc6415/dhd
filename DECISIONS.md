@@ -911,3 +911,31 @@ left to me in each, marked **(Claude)**.
   order once when the last is known, not row by row as they arrive. A cursor that was left at
   the top stays at the top; one that was moved stays on what it was on.
 - A folder that cannot be read shows a dash, not "0 B".
+
+### Looking inside archives **(Claude)**
+
+- A place inside an archive is an ordinary path that goes on past the archive's name
+  (`~/pack.zip/docs`). Listing such a path lists the archive. So going up, history, tabs,
+  bookmarks and the path bar needed no changes, and there is no second kind of location.
+- Read-only, as chosen. Copying out is the one operation: it unpacks what was asked for
+  beside where it is going and moves it in, so clashes and undo behave as for a paste.
+- Previewing or opening a file inside unpacks that one file to `~/.cache/dhd/unpacked/<run>/`,
+  read-only, and the folder goes when DHD closes. This is the first thing DHD keeps under
+  `~/.cache`. The limit for a preview is 32 MiB; opening has none.
+- The archive is listed with `bsdtar` writing it out as an `mtree` listing, which has sizes,
+  dates and kinds in a form meant for programs. Parsing the listing meant for people
+  (`bsdtar -tv`) breaks on names with spaces and arrows in them.
+- `enter` does not go into `.jar`, `.iso`, `.deb` or `.rpm` files: opening one of those is
+  for running, mounting or installing it. "Look inside" in the menu goes into any archive.
+- Not gone into: an archive inside an archive, and any archive while a file is being picked
+  for another program (there the archive is the file wanted).
+- Things inside cannot be dragged out or put on the desktop's clipboard: they are not files
+  until copied out, and another program would be handed paths that do not exist. Copying
+  inside an archive therefore takes files off the desktop's clipboard, so that a paste means
+  what was just copied.
+- Refused inside, saying why: everything that writes, and "open with", the terminal,
+  properties, find file and find in files, which need real files. "Open with" on a file
+  inside could be done by unpacking first; left for later.
+- Folder sizes are not shown inside archives, though the listing could give them cheaply.
+- Listing gives up after a minute. There is no way to stop it sooner by leaving: the listing
+  of a folder has no stop of its own yet.

@@ -14,7 +14,9 @@ file manager would start. DHD does this through the desktop's opener (`xdg-open`
 The status bar says "Opened …" when the file has been handed over. DHD does not wait for the
 application and does not change which application is the default.
 
-On a folder, the same keys go into it.
+On a folder, the same keys go into it. On an archive they go into it too, as if it were a
+folder: see [Looking inside an archive](Files-and-folders.md#looking-inside-an-archive).
+"Open with" still starts the application for archives.
 
 ## Open with
 

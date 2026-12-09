@@ -33,8 +33,19 @@ impl Default for ListOptions {
 
 /// Lists a directory. Entries that vanish or cannot be read mid-listing are
 /// skipped; failing to read the directory itself is an error.
+///
+/// A path that leads into an archive lists what the archive holds there:
+/// see [`crate::inside`].
 pub fn list_dir(path: &Path, options: &ListOptions) -> Result<Vec<Entry>> {
-    let read = fs::read_dir(path).map_err(|e| Error::io(path, e))?;
+    let read = match fs::read_dir(path) {
+        Ok(read) => read,
+        Err(error) => {
+            return match crate::inside::place(path) {
+                Some(place) => crate::inside::list(&place, options),
+                None => Err(Error::io(path, error)),
+            };
+        }
+    };
 
     let mut entries: Vec<Entry> = read
         .filter_map(|item| item.ok())
@@ -59,7 +70,15 @@ pub struct Name {
 /// natural order, directories first when `options.dirs_first` is set; the
 /// size and date sort keys do not apply here.
 pub fn list_names(path: &Path, options: &ListOptions) -> Result<Vec<Name>> {
-    let read = fs::read_dir(path).map_err(|e| Error::io(path, e))?;
+    let read = match fs::read_dir(path) {
+        Ok(read) => read,
+        Err(error) => {
+            return match crate::inside::place(path) {
+                Some(place) => crate::inside::names(&place, options),
+                None => Err(Error::io(path, error)),
+            };
+        }
+    };
 
     let mut names: Vec<Name> = read
         .filter_map(|item| item.ok())

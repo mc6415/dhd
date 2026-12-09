@@ -261,7 +261,8 @@ in the status bar.
 | `ctrl+e` / `alt+shift+e` | extract here, then move the archive to the trash |
 | `E` / `ctrl+shift+e` | compress |
 
-They act on the marked archives, or the one under the cursor.
+They act on the marked archives, or the one under the cursor. `enter` on an archive does none
+of these: it [goes inside](#looking-inside-an-archive).
 
 **Extract here** unpacks beside the archive, into a new folder named after it, so loose files
 never scatter and nothing is written over. An archive that holds just one file or folder is
@@ -303,6 +304,45 @@ A file that is only compressed, such as `notes.gz`, is not treated as an archive
 password prompt: an archive that needs one fails with `bsdtar`'s message.
 
 The preview pane lists what is inside an archive without unpacking it.
+
+### Looking inside an archive
+
+`enter` (or `l`, or a double click) on an archive goes into it as if it were a folder. The path
+bar goes on past the archive's name, `Downloads / photos.zip / 2024`, and the status bar says
+"in an archive". Everything for getting around works: folders inside, back and forward, `h` to
+come out again (the cursor lands on the archive), tabs, search, filter, sorting and marks.
+
+What you can do in there:
+
+- **Look.** The preview pane shows files inside as it shows any other, and `enter` on a file
+  opens it. For both, DHD unpacks a copy of that one file to a place of its own and shows or
+  opens the copy. The copy is read-only: changes made to it would not reach the archive.
+  Files over 32 MiB are not unpacked just for a preview.
+- **Copy things out.** Mark what you want, copy (`y` / `ctrl+c`), go to a real folder and paste.
+  Folders come out whole. A name that is taken is asked about as for any paste, and `u` takes
+  the copy back.
+
+Nothing inside an archive is changed: there is no paste, rename, delete, cut or new file in
+there, and the keys for those say so. Nor can things be dragged out or dropped in, and "open
+with", the terminal, properties and the two finds need real files: copy out first, or extract
+the archive.
+
+- An archive inside an archive is not gone into: `enter` opens it with its application, from
+  an unpacked copy.
+- `.jar`, `.iso`, `.deb` and `.rpm` files are archives that are something else first: a
+  program, a disc, a package. `enter` on one opens it as your desktop would. "Look inside" in
+  its menu (right click, or `g m`) goes into it.
+- An archive is read through once to list it, which for a large `.tar.gz` takes a moment the
+  first time. One that takes more than a minute is given up on: extract it.
+- When another program asks DHD for a file ([File dialogs](File-dialogs.md)), `enter` on an
+  archive chooses it as a file.
+
+To have `enter` start the application for archives as it used to:
+
+```toml
+[general]
+archives = "open"
+```
 
 ## Properties
 
