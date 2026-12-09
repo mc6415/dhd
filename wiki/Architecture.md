@@ -11,7 +11,7 @@ A Cargo workspace, 2024 edition, all `GPL-3.0-or-later`.
 | --- | --- | --- |
 | `dhd-core` | The file model and everything done to files: listing, sorting, copy/move/trash, undo, archives, drives, servers, previews, properties, searching inside files, fuzzy matching, frecency, the applications that open a file, icon themes | no other DHD crate, and no UI toolkit |
 | `dhd-config` | The config file, the keymap, themes and the theme rule engine | no other DHD crate, and no UI toolkit |
-| `dhd-plugin` | The Lua plugin host | only `mlua` |
+| `dhd-plugin` | The Lua plugin host | only `mlua`, `serde_json` and `libc` |
 | `dhd` | The window: the `dhd` program, built on iced. The theme editor is the same program under another name (`dhd-theme`) | the three above |
 | `dhd-portal` | The `dhd-portal` program, which is everything of DHD's that speaks D-Bus: Open/Save dialogs, "Show in folder", and the desktop's view of running operations | no other DHD crate |
 | `dhd-root` | The `dhd-root` program: one file operation done as the administrator | only `dhd-core` |
@@ -265,6 +265,22 @@ effect carries a number; when the user answers, `Host::answer` resumes it.
 
 Time limits are enforced with a Lua hook: 2 seconds to load, 10 for a command, 2 for an event's
 handlers, 3 for a preview. `exec.rs` runs other programs for plugins, also with a limit.
+
+**Jobs** are the one thing that is not an answer to something the window asked. `dhd.job`
+starts a program and returns (`jobs.rs`): threads of its own read what it prints into lines
+and wait for it to end, and Lua's thread, which otherwise sleeps until asked something, wakes
+some thirty times a second while any job runs to hand those lines to the plugin's `line`
+function. Nothing of a plugin's ever runs off Lua's thread. What comes of it is left as
+`Update`s (started, more output, effects, ended) which the window collects with
+`Host::updates`, on a timer while anything is running and after every command. The window
+keeps each as an `Errand` (`errand.rs`) under a number of its own, since plugins that are
+loaded again count theirs from one again.
+
+A job's program leads a process group of its own, so that stopping it (`SIGTERM`, then
+`SIGKILL` two seconds later) stops what it started as well. When the last `Host` handle is
+dropped, at a reload or when the window goes, every job is killed: there is nobody left to
+hear from it. A program that prints faster than the plugin reads is made to wait, as it would
+on a full pipe.
 
 The plugins folder is watched like the config: a changed file reloads them all.
 [Plugins](Plugins.md) and [Plugin API](Plugin-API.md) are the user's side.

@@ -8,6 +8,7 @@ mod clip;
 // Tests have no compositor: there only its lists of addresses are used.
 #[cfg_attr(test, allow(dead_code))]
 mod dnd;
+mod errand;
 #[cfg(test)]
 mod film;
 mod format;

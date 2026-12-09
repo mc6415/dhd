@@ -4,13 +4,15 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::Arc;
 use std::time::Duration;
 
 use mlua::{Function, Lua, Table, Value};
 
+use crate::jobs::Shared;
 use crate::{
-    Choice, Command, Deadline, EVENTS, Effect, Place, Previewer, State, Waiting, exec, lua_path,
-    rust_path,
+    Choice, Command, Deadline, EVENTS, Effect, Job, JobKey, Place, Previewer, State, Update,
+    Waiting, exec, lua_path, rust_path,
 };
 
 /// How long `dhd.exec` waits for a program unless told otherwise.
@@ -148,7 +150,145 @@ pub fn install(lua: &Lua, dir: &Path, deadline: &Deadline) -> mlua::Result<()> {
         })?,
     )?;
 
+    dhd.set("job", lua.create_function(job)?)?;
+    dhd.set(
+        "stop",
+        lua.create_function(|lua, id: u64| Ok(jobs(lua).stop(id)))?,
+    )?;
+    dhd.set(
+        "show",
+        lua.create_function(|lua, id: u64| effect(lua, Effect::ShowJob(id)))?,
+    )?;
+
+    let json = lua.create_table()?;
+    json.set(
+        "decode",
+        lua.create_function(|lua, text: mlua::LuaString| {
+            Ok(
+                match serde_json::from_slice::<serde_json::Value>(&text.as_bytes()) {
+                    Ok(value) => (from_json(lua, value)?, None),
+                    Err(error) => (Value::Nil, Some(error.to_string())),
+                },
+            )
+        })?,
+    )?;
+    dhd.set("json", json)?;
+
     lua.globals().set("dhd", dhd)
+}
+
+/// The programs plugins have running.
+fn jobs(lua: &Lua) -> Arc<Shared> {
+    lua.app_data_ref::<Arc<Shared>>()
+        .expect("jobs are set")
+        .clone()
+}
+
+/// What JSON says, as Lua has it: a list from an array, a table from an
+/// object. `null` is `nil`, so a field that is null is one that is not
+/// there.
+fn from_json(lua: &Lua, value: serde_json::Value) -> mlua::Result<Value> {
+    use serde_json::Value as Json;
+    Ok(match value {
+        Json::Null => Value::Nil,
+        Json::Bool(flag) => Value::Boolean(flag),
+        Json::Number(number) => match number.as_i64() {
+            Some(whole) => Value::Integer(whole),
+            None => Value::Number(number.as_f64().unwrap_or(f64::NAN)),
+        },
+        Json::String(text) => Value::String(lua.create_string(&text)?),
+        Json::Array(items) => {
+            let list = lua.create_table_with_capacity(items.len(), 0)?;
+            for (index, item) in items.into_iter().enumerate() {
+                list.raw_set(index + 1, from_json(lua, item)?)?;
+            }
+            Value::Table(list)
+        }
+        Json::Object(fields) => {
+            let table = lua.create_table_with_capacity(0, fields.len())?;
+            for (name, field) in fields {
+                table.raw_set(name, from_json(lua, field)?)?;
+            }
+            Value::Table(table)
+        }
+    })
+}
+
+/// `dhd.job { "make", "-j8", title = …, show = true, text = …, input = …,
+/// line = function(line) … end, done = function(result) … end,
+/// keys = { { key = …, title = …, run = function(ctx) … end } } }`: starts a
+/// program and leaves it running. Gives back its number, or nothing and
+/// what went wrong.
+fn job(lua: &Lua, spec: Table) -> mlua::Result<(Value, Option<String>)> {
+    let what = "dhd.job";
+    {
+        let state = lua.app_data_ref::<State>().expect("state is set");
+        if state.loading.is_some() {
+            return fail(format!("{what} cannot be used while the plugin loads"));
+        }
+        if state.previewing {
+            return fail(format!("{what} cannot be used from a previewer"));
+        }
+    }
+    let command = program(lua, &spec, what)?;
+    let title = match shown(&spec, "title")? {
+        title if title.trim().is_empty() => Path::new(command.get_program())
+            .file_name()
+            .unwrap_or(command.get_program())
+            .to_string_lossy()
+            .into_owned(),
+        title => title,
+    };
+    let input = spec
+        .get::<Option<mlua::LuaString>>("input")?
+        .map(|input| input.as_bytes().to_vec());
+
+    let mut keys = Vec::new();
+    let mut runs = Vec::new();
+    if let Some(listed) = spec.get::<Option<Table>>("keys")? {
+        for entry in listed.sequence_values::<Table>() {
+            let entry = entry?;
+            let key: String = required(&entry, "key", what)?;
+            runs.push(required::<Function>(&entry, "run", what)?);
+            keys.push(JobKey {
+                title: match shown(&entry, "title")? {
+                    title if title.is_empty() => key.clone(),
+                    title => title,
+                },
+                key,
+            });
+        }
+    }
+
+    let job = Job {
+        title: title.clone(),
+        cwd: command.get_current_dir().map(Path::to_path_buf),
+        running: true,
+        line: spec.get("line")?,
+        done: spec.get("done")?,
+        keys: runs,
+        deaf: false,
+    };
+    let show = spec.get::<Option<bool>>("show")?.unwrap_or(false);
+    let text = shown(&spec, "text")?;
+    let shared = jobs(lua);
+    match shared.start(command, input) {
+        Ok(id) => {
+            lua.app_data_mut::<State>()
+                .expect("state is set")
+                .jobs
+                .insert(id, job);
+            shared.tell([Update::Started {
+                id,
+                title,
+                show,
+                text,
+                keys,
+            }]);
+            Ok((Value::Integer(id as i64), None))
+        }
+        Err(message) => Ok((Value::Nil, Some(message))),
+    }
 }
 
 fn effect(lua: &Lua, effect: Effect) -> mlua::Result<()> {
@@ -194,6 +334,25 @@ fn program(lua: &Lua, spec: &Table, what: &str) -> mlua::Result<process::Command
     };
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
+    }
+    // `env = { NAME = "value", OTHER = false }`: set for the program, or
+    // with `false`, taken away from it.
+    if let Some(env) = spec.get::<Option<Table>>("env")? {
+        for pair in env.pairs::<mlua::LuaString, Value>() {
+            let (name, value) = pair?;
+            let name = OsString::from_vec(name.as_bytes().to_vec());
+            match value {
+                Value::Boolean(false) => {
+                    command.env_remove(name);
+                }
+                Value::String(value) => {
+                    command.env(name, OsString::from_vec(value.as_bytes().to_vec()));
+                }
+                other => {
+                    command.env(name, other.to_string()?);
+                }
+            }
+        }
     }
     Ok(command)
 }

@@ -41,6 +41,12 @@
 --   dhd.exec { "prog", "arg", cwd = ..., timeout = 5 }
 --       waits; returns { code, stdout, stderr }, or nil and a message
 --   dhd.spawn { "prog", "arg" }               starts it and does not wait
+--   dhd.job { "prog", "arg", title = ..., show = true,
+--             line = function(line) ... end, done = function(result) ... end }
+--       leaves it running, listed with what else is running: `line` is
+--       given each line it prints and gives back what to show of it.
+--       dhd.stop(job) stops it, dhd.show(job) shows what it has said, and
+--       dhd.json.decode(text) reads JSON. claude.lua uses them all.
 --
 -- Commands show up in the command palette and can be bound in config.toml:
 --   [keymap.bind]

@@ -619,7 +619,9 @@ dependencies = [
 name = "dhd-plugin"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "mlua",
+ "serde_json",
  "tempfile",
 ]
 

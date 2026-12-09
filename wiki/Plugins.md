@@ -230,6 +230,31 @@ A previewer says which files it is for, by ending or by whole name, and gives ba
 picture, a note, or `nil` to decline. The first previewer registered for a file wins. Folders
 are never handed to a previewer.
 
+## Programs that take a while
+
+A command has ten seconds. For a program that takes longer, or one worth reading as it runs,
+a command starts a **job** and ends: the program runs on, listed with the file operations
+that are running, and the plugin is handed each line it prints.
+
+```lua
+dhd.command {
+    name = "make",
+    title = "Build this folder",
+    key = "g k",
+    run = function()
+        dhd.job { "make", title = "Building", show = true }
+    end,
+}
+```
+
+`show = true` puts what it prints on show as it comes, in a panel over the window: `esc` puts
+the panel away and leaves the program running, `ctrl+c` stops it. With a `line` function the
+plugin decides what of each line is shown, which is how a program that prints JSON is turned
+into something to read; [`dhd.json.decode`](Plugin-API.md#dhdjsondecode) reads it. The
+output can be given keys of its own. `claude.lua` among the
+[examples](Plugin-examples.md#claudelua) does all of this.
+[`dhd.job`](Plugin-API.md#dhdjob) has the whole of it.
+
 ## When something goes wrong
 
 Nothing a plugin does can take DHD down with it.
@@ -266,6 +291,7 @@ What is held back:
 | all the handlers of one event, between them | 2 seconds |
 | one preview | 3 seconds |
 | a program run with `dhd.exec` | 5 seconds unless you say otherwise, and never more than the plugin has left |
+| a program left running with `dhd.job` | none. Each line it prints, and its end, gives the plugin 2 seconds |
 
 The clock is looked at as Lua runs. Time spent inside one call into a library, reading a huge
 file with `io.read` for instance, is not noticed until that call returns.
@@ -284,5 +310,5 @@ Of several messages in one run, the last is the one left showing.
 ## See also
 
 - [Plugin API](Plugin-API.md): every function, with examples.
-- [Plugin examples](Plugin-examples.md): the four that come with DHD, and some recipes.
+- [Plugin examples](Plugin-examples.md): the five that come with DHD, and some recipes.
 - [Keys](Keys.md) and [Configuration](Configuration.md): binding commands.

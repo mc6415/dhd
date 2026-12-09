@@ -19,6 +19,7 @@ use crate::app::{
     App, BULK_FIND_ID, BULK_REPLACE_ID, BulkRename, Frame, Hover, Message, PROMPT_ID, Prompt,
 };
 use crate::browser::Browser;
+use crate::errand::{self, Errand};
 use crate::format;
 use crate::icons::Icon;
 use crate::pick::{self, Pick};
@@ -82,6 +83,14 @@ const MENU_PADDING: f32 = 5.0;
 const MENU_LINE: f32 = 9.0;
 /// The dialog that asks whether to run a program.
 const RUN_WIDTH: f32 = 520.0;
+/// The most room what a plugin's program has to say is given.
+const OUTPUT_WIDTH: f32 = 820.0;
+const OUTPUT_HEIGHT: f32 = 640.0;
+/// How far the output keeps from the window's edges.
+const OUTPUT_EDGE: f32 = 36.0;
+/// How many lines of it are shown at their own height: more are given
+/// all the room there is, and scroll.
+const OUTPUT_SHORT: usize = 14;
 /// How wide the names of the facts are in the properties, and each of the
 /// permission switches.
 const PROPS_LABEL: f32 = 84.0;
@@ -224,6 +233,16 @@ impl App {
         if let Some(props) = &self.props {
             layers = layers.push(self.props_overlay(props));
         }
+        // What a plugin's program has to say steps aside while a question
+        // one of its keys asked is being answered.
+        if self.picker.is_none()
+            && self.prompt.is_none()
+            && let Some(errand) = self
+                .reading
+                .and_then(|id| self.errands.iter().find(|errand| errand.id == id))
+        {
+            layers = layers.push(self.output_overlay(errand));
+        }
         if let Some(menu) = &self.menu {
             layers = layers.push(self.menu_overlay(menu));
         }
@@ -330,7 +349,8 @@ impl App {
     /// button to stop it. It never takes the keyboard.
     fn jobs_panel(&self) -> Option<Element<'_, Message>> {
         let jobs = self.jobs_on_show();
-        if jobs.is_empty() {
+        let errands = self.errands_on_show();
+        if jobs.is_empty() && errands.is_empty() {
             return None;
         }
         let style = &self.style;
@@ -387,6 +407,25 @@ impl App {
         }
         if older > 0 {
             list = list.push(one_line(&note, format!("and {older} more")));
+        }
+        // What plugins have running: a click on one shows what it has had
+        // to say.
+        for errand in errands {
+            let stop = self.icon_button(
+                Icon::Close,
+                self.pressable(&outer, "button", &[]),
+                Message::StopErrand(errand.id),
+            );
+            let name = mouse_area(one_line(&title, errand.title.clone()))
+                .interaction(mouse::Interaction::Pointer)
+                .on_press(Message::ReadErrand(errand.id));
+            list = list.push(
+                Column::new()
+                    .spacing(4)
+                    .push(row![name, stop].spacing(8).align_y(Alignment::Center))
+                    .push(self.job_bar(None, errand.phase(), track, fill))
+                    .push(one_line(&note, errand.state())),
+            );
         }
         let keys = self.jobs_keys();
         if !keys.is_empty() {
@@ -921,6 +960,158 @@ impl App {
             }
         });
         opaque(mouse_area(backdrop).on_press(way_out))
+    }
+
+    /// What a program a plugin left running has had to say, over the
+    /// dimmed window, with the keys it answers to under it.
+    fn output_overlay<'a>(&'a self, errand: &'a Errand) -> Element<'a, Message> {
+        let dialog: [Node<'_>; 1] = [("dialog", &[])];
+        let look = self.part(&dialog);
+        let title = self.part(&[dialog[0], ("title", &[])]);
+        let note = self.part(&[dialog[0], ("note", &[])]);
+        let problem = self.part(&[dialog[0], ("note", &["problem"])]);
+
+        let state = if matches!(errand.how, errand::How::Failed(_)) {
+            &problem
+        } else {
+            &note
+        };
+        let heading = row![
+            self.shaped(&title, errand.title.as_str(), 3.0)
+                .color(title.color),
+            Space::new().width(Length::Fill),
+            self.words(state, errand.state()),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+
+        let said: Element<'a, Message> = if errand.text.trim().is_empty() {
+            let waiting = if errand.running() {
+                "Nothing yet…"
+            } else {
+                "It had nothing to say"
+            };
+            self.words(&note, waiting).into()
+        } else {
+            self.words(&look, errand.text.as_str())
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .width(Length::Fill)
+                .into()
+        };
+        // A few lines are as tall as they are. More take the room there
+        // is, and scroll.
+        let lines: usize = errand
+            .text
+            .lines()
+            .map(|line| 1 + line.chars().count() / 80)
+            .sum();
+        let said = scrollable(container(said).padding(Padding {
+            right: SCROLLBAR_GUTTER + 6.0,
+            ..Padding::ZERO
+        }))
+        .id(errand::OUTPUT_ID)
+        .width(Length::Fill)
+        .height(if lines > OUTPUT_SHORT {
+            Length::Fill
+        } else {
+            Length::Shrink
+        })
+        .on_scroll(|viewport| {
+            let end = viewport.content_bounds().height - viewport.bounds().height;
+            Message::OutputScrolled(viewport.absolute_offset().y >= end - 1.0)
+        });
+
+        // The plugin's own keys first, then what every output answers to.
+        let mut answers: Vec<(String, String, Message, bool)> = errand
+            .keys
+            .iter()
+            .map(|key| {
+                (
+                    key.title.clone(),
+                    key.chord.to_string(),
+                    Message::OutputKey(key.index),
+                    false,
+                )
+            })
+            .collect();
+        if errand.running() {
+            answers.push((
+                "Stop".to_string(),
+                "ctrl+c".to_string(),
+                Message::StopErrand(errand.id),
+                false,
+            ));
+        }
+        answers.push((
+            "Copy".to_string(),
+            "y".to_string(),
+            Message::OutputCopy,
+            false,
+        ));
+        answers.push((
+            "Close".to_string(),
+            "esc".to_string(),
+            Message::OutputClose,
+            true,
+        ));
+        let mut buttons = Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(Space::new().width(Length::Fill));
+        for (label, key, message, primary) in answers {
+            let states = when(primary, &["primary"]);
+            let (idle, hover) = self.pressable(&dialog, "button", states);
+            let key_look = self.part(&[dialog[0], ("button", states), ("key", &[])]);
+            buttons = buttons.push(
+                button(
+                    row![
+                        self.shaped(&idle, label, 0.0),
+                        self.shaped(&key_look, key, -1.0).color(key_look.color),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([6.0, 14.0]))
+                .on_press(message)
+                .style(move |_, status| {
+                    let look = match status {
+                        button::Status::Hovered | button::Status::Pressed => hover,
+                        _ => idle,
+                    };
+                    button::Style {
+                        background: look.fill(),
+                        text_color: look.color,
+                        border: look.border,
+                        ..button::Style::default()
+                    }
+                }),
+            );
+        }
+
+        let panel = container(column![heading, said, buttons].spacing(14))
+            .width(Length::Fill)
+            .max_width(OUTPUT_WIDTH)
+            .max_height(OUTPUT_HEIGHT)
+            .padding(Padding::from([18.0, 20.0]))
+            .style(move |_| panel(&look));
+        let backdrop = container(opaque(panel))
+            .center(Length::Fill)
+            .padding(OUTPUT_EDGE)
+            .style({
+                let radius = self.window_radius();
+                move |_| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.45,
+                        ..Color::BLACK
+                    })),
+                    border: Border {
+                        radius: radius.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }
+            });
+        opaque(mouse_area(backdrop).on_press(Message::OutputClose))
     }
 
     /// What there is to know about a file or folder, or several, with

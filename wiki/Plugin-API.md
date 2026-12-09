@@ -12,7 +12,8 @@ The API is small and may still change while DHD settles.
 | **Set up, while the plugin loads** | [`dhd.command`](#dhdcommand), [`dhd.previewer`](#dhdpreviewer), [`dhd.on`](#dhdon), [`dhd.place`](#dhdplace) |
 | **Ask DHD to do something** | [`dhd.notify`](#dhdnotify-dhderror), [`dhd.error`](#dhdnotify-dhderror), [`dhd.cd`](#dhdcd), [`dhd.reveal`](#dhdreveal), [`dhd.open`](#dhdopen), [`dhd.run`](#dhdrun), [`dhd.clipboard`](#dhdclipboard), [`dhd.mark`](#dhdmark), [`dhd.segment`](#dhdsegment) |
 | **Ask the user** | [`dhd.prompt`](#dhdprompt), [`dhd.pick`](#dhdpick) |
-| **Look and run** | [`dhd.list`](#dhdlist), [`dhd.exec`](#dhdexec), [`dhd.spawn`](#dhdspawn) |
+| **Look and run** | [`dhd.list`](#dhdlist), [`dhd.exec`](#dhdexec), [`dhd.spawn`](#dhdspawn), [`dhd.json.decode`](#dhdjsondecode) |
+| **Leave a program running** | [`dhd.job`](#dhdjob), [`dhd.stop`](#dhdstop), [`dhd.show`](#dhdshow) |
 | **Values** | [`dhd.version`](#values), [`dhd.plugin_dir`](#values) |
 
 Lua's own standard library is there too, bar `debug`: see
@@ -226,8 +227,8 @@ A path that has been added already is not added again.
 
 These nine give nothing back. What they ask for is done **when the command ends or stops to
 ask a question**, in the order asked; see
-[Order of things](Plugins.md#what-a-plugin-can-and-cannot-do). They work from commands and
-event handlers.
+[Order of things](Plugins.md#what-a-plugin-can-and-cannot-do). They work from commands,
+event handlers and the functions of a [job](#dhdjob).
 
 ### dhd.notify, dhd.error
 
@@ -446,7 +447,7 @@ The two forms mix: a `run` function given for one answer may itself wait for the
 
 ## Look and run
 
-These three do their work at once and give back the result.
+These four do their work at once and give back the result.
 
 ### dhd.list
 
@@ -487,6 +488,7 @@ Runs a program, waits for it to end, and gives back what it printed.
 | --- | --- |
 | the list part | The program and its arguments, each a string. There is no shell: nothing is split or expanded |
 | `cwd` | The folder to run it in. Left out, the folder the plugin was called in |
+| `env` | A table of environment variables to give it besides DHD's own: `{ LANG = "C" }`. `false` takes one away: `{ PAGER = false }` |
 | `timeout` | Seconds to wait before stopping it. Left out, 5. Never longer than the plugin itself has left |
 
 Gives back a table, or `nil` and a message when the program could not be started or was
@@ -517,18 +519,221 @@ For a shell's features, run the shell: `dhd.exec { "sh", "-c", "ls | wc -l" }`.
 ### dhd.spawn
 
 ```lua
-local ok, problem = dhd.spawn { program, argument, …, cwd = … }
+local ok, problem = dhd.spawn { program, argument, …, cwd = …, env = … }
 ```
 
 Starts a program and does not wait for it. Gives back `true`, or `nil` and a message when it
 could not be started. The program gets no input and what it prints goes nowhere. It is left
-to run on its own: DHD does not wait for it or stop it.
+to run on its own: DHD does not wait for it or stop it, and it goes on after DHD has gone.
+`cwd` and `env` are as for [`dhd.exec`](#dhdexec).
 
 ```lua
 if not dhd.spawn { "kitty" } then
     dhd.error("kitty is not installed")
 end
 ```
+
+To be handed what a program prints while it runs, or to be able to stop it, use
+[`dhd.job`](#dhdjob).
+
+### dhd.json.decode
+
+```lua
+local value, problem = dhd.json.decode(text)
+```
+
+Reads JSON, which is what many programs print when asked to be read by another. Gives back
+what it says, or `nil` and what is wrong with it.
+
+| JSON | Lua |
+| --- | --- |
+| an object | a table, by name |
+| an array | a list, from 1 |
+| a string, `true`, `false` | the same |
+| a number | an integer where it is one, else a float |
+| `null` | `nil`: a field that is null is a field that is not there |
+
+```lua
+local out = dhd.exec { "lsblk", "--json" }
+local disks = out and dhd.json.decode(out.stdout)
+if disks then
+    dhd.notify(#disks.blockdevices .. " disks")
+end
+```
+
+---
+
+## Leave a program running
+
+A command has ten seconds, and [`dhd.exec`](#dhdexec) no longer than that. A program that
+takes longer, or whose output is worth reading as it comes (a build, a download, an
+assistant writing an answer), is started as a job. The command that starts it ends at once.
+The program runs on, and DHD:
+
+- lists it with the file operations that are running, where it can be stopped;
+- hands the plugin each line it prints, as it prints it;
+- shows what the plugin makes of those lines, if asked to, in a panel that scrolls;
+- stops it when DHD quits, or when the plugins are loaded again.
+
+### dhd.job
+
+```lua
+local job, problem = dhd.job {
+    program, argument, …,
+    cwd = …, env = …, input = …,
+    title = …, show = …, text = …,
+    line = function(line) … end,
+    done = function(result) … end,
+    keys = { { key = …, title = …, run = function(ctx) … end }, … },
+}
+```
+
+Starts a program and gives back at once: a number to know the job by, or `nil` and a message
+when it could not be started.
+
+| Field | |
+| --- | --- |
+| the list part, `cwd`, `env` | As for [`dhd.exec`](#dhdexec) |
+| `input` | Text for the program to read (its standard input). Left out, it has nothing to read |
+| `title` | What it is called where running things are listed, and above its output. Left out, the program's name |
+| `show` | `true` puts its output on show at once. Left out, it runs out of the way |
+| `text` | What its output begins with, before the program has printed anything |
+| `line` | Called with each line the program prints, without its line ending. What it gives back is added to the output |
+| `done` | Called once, when the program has ended. What it gives back is added to the output |
+| `keys` | Keys for the output to answer to, each with what it is for |
+
+**The output** is text: whatever `text` held, then what `line` gave back for each line, then
+what `done` gave back. A string is added as it is, with no new line put after it. `nil` and
+`false` add nothing. Without a `line` function every line is added as the program printed
+it, each on a line of its own. Only the last half a megabyte or so is kept.
+
+```lua
+-- A build, with what it prints to read as it goes.
+dhd.command {
+    name = "make",
+    title = "Build this folder",
+    run = function()
+        dhd.job { "make", title = "Building", show = true }
+    end,
+}
+```
+
+**`line`** is given one string. What a program prints as errors is not handed over line by
+line: it comes at the end, in `result.stderr`. A line longer than 4 MiB is cut short.
+
+**`done`** is given a table:
+
+| Field | What it is |
+| --- | --- |
+| `result.code` | the exit code. `nil` if a signal ended it |
+| `result.stopped` | `true` if it was stopped: from the list, with `ctrl+c`, or by [`dhd.stop`](#dhdstop) |
+| `result.stderr` | what it printed as errors: the first 64 KiB |
+
+```lua
+dhd.job {
+    "rsync", "-a", "--info=progress2", ctx.cwd .. "/", "backup:/srv/copy/",
+    title = "Backing up",
+    line = function(line)
+        local percent = line:match("(%d+)%%")
+        if percent then
+            dhd.segment("backup", "backup " .. percent .. "%")
+        end
+    end,
+    done = function(result)
+        dhd.segment("backup", nil)
+        if result.code == 0 then
+            dhd.notify("Backed up")
+        elseif not result.stopped then
+            dhd.error("Backup failed: " .. result.stderr)
+        end
+    end,
+}
+```
+
+Both functions may ask DHD to do things (`dhd.notify`, `dhd.segment`, `dhd.run` and the
+rest), and may start another job. Neither may ask a question. Each call has two seconds. A
+relative path in them is taken from the job's own folder. If `line` fails, the error is
+shown, the program is stopped, and `done` is still called.
+
+**`keys`** are for the output while it is on show. Each is a table:
+
+| Field | | |
+| --- | --- | --- |
+| `key` | needed | One key: `"a"`, `"enter"`, `"ctrl+r"`. Not one the output keeps for itself, which are listed under [`dhd.show`](#dhdshow) |
+| `run` | needed | The function to call, with [`ctx`](#ctx). It is run as a command is: it has ten seconds and may ask questions |
+| `title` | | What the key is for, shown on a button under the output. Left out, the key itself |
+
+The keys go on working after the program has ended, for as long as the output is kept.
+
+```lua
+dhd.job {
+    "sh", "-c", "make test 2>&1 | tee test.log",
+    title = "Testing",
+    show = true,
+    keys = {
+        { key = "o", title = "Open the log", run = function() dhd.open("test.log") end },
+    },
+}
+```
+
+Up to eight jobs run at once: past that `dhd.job` gives `nil` and "8 are running already".
+A job cannot be started while the plugin loads, nor from a previewer.
+
+A job that ends while its output is not on show says so in the status bar: "Building: done",
+"Building: failed". One that ran a while and ended while DHD's window was not in front is
+told to the desktop as well, as a file operation is; see `notify` in
+[Configuration](Configuration.md).
+
+### dhd.stop
+
+```lua
+local was_running = dhd.stop(job)
+```
+
+Asks a job to stop, as `ctrl+c` in a terminal would, along with any programs it started
+itself. One that has not gone two seconds later is killed. Gives back whether there was a
+job running under that number. `done` is called as for any other end, with
+`result.stopped` set.
+
+```lua
+local running
+dhd.command {
+    name = "watch",
+    run = function()
+        if running then
+            dhd.stop(running)
+        end
+        running = dhd.job { "inotifywait", "-m", ".", title = "Watching", show = true }
+    end,
+}
+```
+
+### dhd.show
+
+```lua
+dhd.show(job)
+```
+
+Puts the output of a job on show: over the window, with its title, how it is doing, the text,
+and its keys as buttons. It works for a job that has ended too. DHD keeps the output of the
+last twelve that ended; of an older one it says "that is no longer kept". Like the other
+requests, it is done when the command ends.
+
+While output is on show the keyboard is its own:
+
+| Key | |
+| --- | --- |
+| `j` `k`, `down` `up` | move through the text |
+| `space` `pagedown`, `pageup` | a screenful at a time |
+| `g` `home`, `G` `end` | the top, the end |
+| `y` | copy the whole text |
+| `ctrl+c` | stop the program |
+| `esc` `q` | put it away. The program runs on |
+| the job's own `keys` | what the plugin gave them |
+
+While the program runs, the end of the text is kept in sight as more comes, until you move
+up from it. A job that is running and out of sight is in the panel of running operations: a
+click on its name shows its output, and the cross beside it stops it.
 
 ## See also
 

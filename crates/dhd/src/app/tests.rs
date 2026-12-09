@@ -410,6 +410,38 @@ impl Harness {
         }
     }
 
+    /// Hears from the programs plugins have running until the one with
+    /// this number has ended.
+    fn until_ended(&mut self, id: u64) -> &Errand {
+        self.until(id, |errand| !errand.running())
+    }
+
+    /// Hears from the programs plugins have running until this holds of
+    /// the one with this number.
+    fn until(&mut self, id: u64, holds: impl Fn(&Errand) -> bool) -> &Errand {
+        let started = std::time::Instant::now();
+        loop {
+            self.send(Message::PluginNews);
+            if self.app.errands.iter().any(|e| e.id == id && holds(e)) {
+                return self.errand(id);
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{:?}",
+                self.app.errands
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn errand(&self, id: u64) -> &Errand {
+        self.app
+            .errands
+            .iter()
+            .find(|errand| errand.id == id)
+            .expect("the errand is kept")
+    }
+
     /// Saves a plugin beside the config file and lets the watcher find it.
     fn write_plugin(&mut self, name: &str, source: &str) {
         let dir = self.config.parent().unwrap().join("plugins");
@@ -8557,4 +8589,532 @@ fn the_administrator_replaces_and_finishes_what_was_begun() {
     assert!(!root.join("beta/thing").exists());
 
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Whether a program with this number is still running.
+fn still_running(pid: &str) -> bool {
+    fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+        .is_ok_and(|stat| !stat.contains(") Z "))
+}
+
+fn has_gone(pid: &str) -> bool {
+    let started = std::time::Instant::now();
+    while still_running(pid) {
+        if started.elapsed() > Duration::from_secs(10) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+#[test]
+fn a_plugin_leaves_a_program_running_and_what_it_says_can_be_read() {
+    use crate::errand::How;
+
+    let mut h = Harness::new();
+    h.write_config("[general]\nnotify_after = 0\n");
+    h.write_plugin(
+        "jobs.lua",
+        r#"
+        local last
+        dhd.command { name = "quiet", key = "g 1", run = function()
+            last = dhd.job { "sh", "-c", "echo $$; exec sleep 300", title = "Building" }
+        end }
+        dhd.command { name = "shown", key = "g 2", run = function()
+            dhd.job { "sh", "-c", "echo one; echo two", title = "Listing", show = true,
+                text = "Before. ",
+                keys = {
+                    { key = "x", title = "Shout", run = function() dhd.notify("shouted") end },
+                    { key = "q", title = "Taken", run = function() end },
+                } }
+        end }
+        dhd.command { name = "again", key = "g 3", run = function() dhd.show(last) end }
+        dhd.command { name = "fails", key = "g 4", run = function()
+            dhd.job { "sh", "-c", "exit 3", title = "Failing" }
+        end }
+        dhd.command { name = "gone", key = "g 5", run = function() dhd.show(99) end }
+        "#,
+    );
+    assert_eq!(h.app.status.text, "Plugins reloaded");
+
+    // Left running, it is listed with what else is running, and a click
+    // on it there shows what it has had to say.
+    h.keys("g 1");
+    assert_eq!(h.app.reading, None);
+    assert_eq!(h.app.errands_on_show().len(), 1);
+    let _ = h.app.view();
+    h.send(Message::ReadErrand(1));
+    assert_eq!(h.app.reading, Some(1));
+    assert!(h.app.errands_on_show().is_empty(), "it is on show already");
+    let pid = h.until(1, |errand| !errand.text.is_empty()).text.clone();
+    assert!(still_running(&pid));
+    assert_eq!(h.errand(1).state().split('…').next(), Some("Working"));
+    let _ = h.app.view();
+
+    // While it is on show the keys are its own: the list under it does
+    // not move, and ctrl+c stops what is being read.
+    let cursor = h.app.browser().cursor;
+    h.keys("j j k G g space d");
+    assert_eq!(h.app.browser().cursor, cursor);
+    assert!(h.app.prompt.is_none());
+    h.keys("ctrl+c");
+    assert!(h.errand(1).stopping);
+    let _ = h.app.view();
+    assert_eq!(h.until_ended(1).how, How::Stopped);
+    assert!(has_gone(&pid));
+    let _ = h.app.view();
+    h.keys("esc");
+    assert_eq!(h.app.reading, None);
+
+    // One that asks to be shown is, from what the plugin gave it to begin
+    // with. A key it may not have is said to be no good.
+    h.keys("g 2");
+    assert_eq!(h.app.reading, Some(2));
+    assert_eq!(
+        h.app.status.text,
+        "Listing: its output cannot answer to the key \"q\""
+    );
+    let listing = h.until_ended(2);
+    assert_eq!(listing.text, "Before. one\ntwo\n");
+    assert_eq!(listing.how, How::Done);
+    let keys: Vec<(usize, &str)> = listing
+        .keys
+        .iter()
+        .map(|key| (key.index, key.title.as_str()))
+        .collect();
+    assert_eq!(keys, [(0, "Shout")]);
+    let _ = h.app.view();
+    h.keys("x");
+    assert_eq!(h.app.status.text, "shouted");
+    COPIED.with_borrow_mut(Vec::clear);
+    h.keys("y");
+    assert_eq!(COPIED.with_borrow(Vec::clone), ["Before. one\ntwo\n"]);
+    assert_eq!(h.app.status.text, "Copied what it says");
+    h.send(Message::OutputScrolled(false));
+    assert!(!h.errand(2).follow);
+    h.keys("q");
+    assert_eq!(h.app.reading, None);
+
+    // The plugin can bring one back, for as long as it is kept.
+    h.keys("g 3");
+    assert_eq!(h.app.reading, Some(1));
+    h.send(Message::OutputClose);
+    h.keys("g 5");
+    assert_eq!(h.app.status.text, "dhd.show: that is no longer kept");
+
+    // One that ends out of sight says so, and while the window is not the
+    // one in front, to the desktop.
+    NOTIFIED.with_borrow_mut(Vec::clear);
+    h.keys("g 4");
+    assert_eq!(h.until_ended(3).how, How::Failed(Some(3)));
+    assert_eq!(h.app.status.text, "Failing: failed");
+    assert!(h.app.status.is_error);
+    assert!(NOTIFIED.with_borrow(Vec::is_empty));
+    h.send(Message::InFront(false));
+    h.keys("g 4");
+    h.until_ended(4);
+    assert_eq!(
+        NOTIFIED.with_borrow(Vec::clone),
+        [("Failing".to_string(), "Failed".to_string())]
+    );
+    h.send(Message::InFront(true));
+
+    // With no file operation running, the key that stops the newest of
+    // those stops the newest of these; and the panel's key hides them.
+    h.keys("g 1");
+    h.until(5, |errand| !errand.text.is_empty());
+    h.keys(", o");
+    assert!(h.app.errands_on_show().is_empty());
+    h.keys(", o");
+    assert_eq!(h.app.errands_on_show().len(), 1);
+    h.keys("ctrl+c");
+    assert_eq!(h.until_ended(5).how, How::Stopped);
+    assert_eq!(h.app.status.text, "Building: stopped");
+    h.keys("ctrl+c");
+    assert_eq!(h.app.status.text, "Nothing is running");
+
+    // Plugins that are loaded again take what they had running with them.
+    // What it had said can still be read.
+    h.keys("g 1");
+    let pid = h.until(6, |errand| !errand.text.is_empty()).text.clone();
+    h.write_plugin("other.lua", "");
+    assert_eq!(h.errand(6).how, How::Stopped);
+    assert!(has_gone(&pid));
+    assert!(h.errand(2).keys.is_empty());
+    h.send(Message::ReadErrand(2));
+    h.keys("x");
+    assert_eq!(h.app.status.text, "Plugins reloaded");
+    h.keys("esc");
+
+    // And nothing is left running when the window goes.
+    h.keys("g 1");
+    let pid = h.until(7, |errand| !errand.text.is_empty()).text.clone();
+    h.keys("q");
+    assert!(h.exited);
+    assert!(has_gone(&pid));
+}
+
+/// The Claude plugin as it is given in the examples, with stand-ins in a
+/// folder of the test's for Claude Code and for the terminal: nothing real
+/// is started, and nothing leaves the test. Returns that folder.
+fn claude_plugin(h: &mut Harness, claude: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let stand_ins = h.config.parent().unwrap().join("stand-ins");
+    fs::create_dir_all(&stand_ins).unwrap();
+    let script = |name: &str, text: &str| {
+        let path = stand_ins.join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // It notes how it was called, and answers as Claude Code does: a line
+    // of JSON for each thing that happens.
+    script(
+        "claude",
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+question=$(cat)
+{
+    printf '%s\n' "$@"
+    echo "cwd=$PWD"
+    echo "question=$question"
+    echo "config=$CLAUDE_CONFIG_DIR"
+    echo "--"
+} >> "$dir/called.txt"
+case "$question" in
+    fail) echo "Not logged in" >&2; echo "Run claude to sign in" >&2; exit 1 ;;
+    refused) cat "$dir/refused.jsonl"; exit 1 ;;
+    wait) cat "$dir/begun.jsonl"; exec sleep 300 ;;
+esac
+case "$*" in
+    *--resume*) cat "$dir/second.jsonl" ;;
+    *) sed "s|CWD|$PWD|g" "$dir/first.jsonl" ;;
+esac
+"#,
+    );
+    script(
+        "terminal",
+        "#!/bin/sh\n{ printf '%s\\n' \"$@\"; echo \"cwd=$PWD\"; } > \"$(dirname \"$0\")/terminal.txt\"\n",
+    );
+    fs::write(
+        stand_ins.join("first.jsonl"),
+        r#"{"type":"system","subtype":"hook_started","hook_name":"SessionStart:startup","session_id":"s-1"}
+{"type":"system","subtype":"init","cwd":"CWD","session_id":"s-1","tools":["Glob","Grep","Read"]}
+{"type":"stream_event","event":{"type":"message_start","message":{"role":"assistant","content":[]}},"session_id":"s-1"}
+{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"s-1"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Let me "}},"session_id":"s-1"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"look."}},"session_id":"s-1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Let me look."}]},"session_id":"s-1"}
+{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"Read","input":{}}},"session_id":"s-1"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":""}},"session_id":"s-1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"CWD/one.txt"}}]},"session_id":"s-1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"CWD/one.txt"}},{"type":"tool_use","id":"toolu_2","name":"Grep","input":{"pattern":"TODO","path":"CWD/alpha"}}]},"session_id":"s-1"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"1"}]},"session_id":"s-1"}
+{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"s-1"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"It holds a 1."}},"session_id":"s-1"}
+this line is not JSON, and is passed over
+{"type":"result","subtype":"success","is_error":false,"result":"It holds a 1.","session_id":"s-1"}
+"#,
+    )
+    .unwrap();
+    // Told without the pieces as they come, the answer is still shown.
+    fs::write(
+        stand_ins.join("second.jsonl"),
+        r#"{"type":"system","subtype":"init","session_id":"s-1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"And a 2."}]},"session_id":"s-1"}
+{"type":"result","subtype":"success","is_error":false,"result":"And a 2.","session_id":"s-1"}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        stand_ins.join("refused.jsonl"),
+        r#"{"type":"system","subtype":"init","session_id":"s-2"}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Credit balance is too low","session_id":"s-2"}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        stand_ins.join("begun.jsonl"),
+        r#"{"type":"system","subtype":"init","session_id":"s-3"}
+{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"s-3"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Thinking it over"}},"session_id":"s-3"}
+"#,
+    )
+    .unwrap();
+
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
+    let source = fs::read_to_string(examples.join("claude.lua")).unwrap();
+    // Every way the plugin has of starting something real is pointed at a
+    // stand-in. If the plugin's text has changed so that one is not, the
+    // test stops here, before anything is run.
+    let swap = |source: String, from: &str, to: &str| {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        source.replace(from, to)
+    };
+    let source = swap(
+        source,
+        "local claude = \"claude\"\n",
+        &format!("local claude = {claude:?}\n"),
+    );
+    let source = swap(
+        source,
+        "local preferred = os.getenv(\"TERMINAL\")\n",
+        "local preferred = nil\n",
+    );
+    // Whatever the test itself was started with, the stand-in is told
+    // where its settings are by the plugin.
+    let source = swap(
+        source,
+        "local config_dir = nil\n",
+        "local config_dir = \"/no/such/settings\"\n",
+    );
+    let (before, rest) = source.split_once("local terminals = {\n").unwrap();
+    let (listed, after) = rest.split_once("\n}\n").unwrap();
+    assert!(listed.contains("konsole") && !listed.contains("local "));
+    let terminal = stand_ins.join("terminal");
+    let source = format!("{before}local terminals = {{ {{ {terminal:?}, \"-e\" }} }}\n{after}");
+    assert!(!source.contains("kitty") && !source.contains("os.getenv"));
+    h.write_plugin("claude.lua", &source);
+    assert_eq!(h.app.status.text, "Plugins reloaded");
+    stand_ins
+}
+
+#[test]
+fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
+    use crate::errand::How;
+
+    let mut h = Harness::new();
+    let dir = h.config.parent().unwrap().to_path_buf();
+    let stand_ins = claude_plugin(&mut h, dir.join("stand-ins/claude").to_str().unwrap());
+    let called = || fs::read_to_string(stand_ins.join("called.txt")).unwrap_or_default();
+    let root = h.root.canonicalize().unwrap();
+
+    // The first time, where the question goes is said and has to be
+    // agreed to. Declined, nothing is asked and nothing started.
+    h.keys("g a");
+    assert_eq!(h.palette_titles(), ["Go on", "Not now"]);
+    assert_eq!(
+        h.palette().placeholder(),
+        "Your question and what Claude reads here go to Anthropic"
+    );
+    h.send(Message::PickerInput("not".to_string()));
+    h.send(Message::PickerSubmit);
+    assert!(h.app.picker.is_none() && h.app.prompt.is_none());
+    h.keys("g a esc");
+    assert!(h.app.picker.is_none() && h.app.prompt.is_none());
+    assert!(!dir.join("plugins/.claude-agreed").exists());
+
+    h.keys("g a");
+    h.send(Message::PickerInput("go".to_string()));
+    h.send(Message::PickerSubmit);
+    let Some(Prompt::Plugin { title, .. }) = &h.app.prompt else {
+        panic!("{:?}", h.app.prompt);
+    };
+    assert_eq!(title, "Ask Claude:");
+    assert!(dir.join("plugins/.claude-agreed").is_file());
+    assert!(h.app.errands.is_empty() && called().is_empty());
+
+    // The question goes to Claude Code in the folder being shown, and the
+    // answer is put on show: what was asked, what it wrote, and a line for
+    // each thing it looked at, once.
+    h.cursor_to("one.txt");
+    h.send(Message::PromptInput("-what is in here?".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.reading, Some(1));
+    let answer = h.until_ended(1);
+    assert_eq!(answer.title, "Claude");
+    assert_eq!(answer.how, How::Done);
+    assert_eq!(
+        answer.text,
+        "› -what is in here?\n\nLet me look.\n\n· Read one.txt\n· Grep TODO in alpha\n\nIt holds a 1."
+    );
+    let titles: Vec<&str> = answer.keys.iter().map(|key| key.title.as_str()).collect();
+    assert_eq!(titles, ["Ask more", "Carry on in a terminal"]);
+    let _ = h.app.view();
+
+    // It was given only what reads, none of the tools set up elsewhere,
+    // and the question to read: not as an argument, where this one would
+    // be taken for an option.
+    let first = called();
+    let words: Vec<&str> = first.lines().collect();
+    assert_eq!(
+        &words[..9],
+        [
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--tools",
+            "Read,Glob,Grep",
+            "--strict-mcp-config",
+            "--append-system-prompt",
+        ]
+    );
+    assert!(words[9].contains("You cannot change them or run commands"));
+    assert!(words[9].ends_with("Marked there, or under the cursor: one.txt."));
+    assert_eq!(
+        &words[10..],
+        [
+            format!("cwd={}", root.display()).as_str(),
+            "question=-what is in here?",
+            "config=/no/such/settings",
+            "--"
+        ]
+    );
+
+    // More can be asked in the same conversation: the answer goes on under
+    // what has been said. Nothing is asked without a question.
+    h.keys("a");
+    let Some(Prompt::Plugin { title, .. }) = &h.app.prompt else {
+        panic!("{:?}", h.app.prompt);
+    };
+    assert_eq!(title, "Ask more:");
+    let _ = h.app.view();
+    h.send(Message::PromptInput("  ".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.errands.len(), 1);
+    h.keys("a");
+    h.send(Message::PromptInput("And two.txt?".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.reading, Some(2));
+    assert_eq!(
+        h.until_ended(2).text,
+        "› -what is in here?\n\nLet me look.\n\n· Read one.txt\n· Grep TODO in alpha\n\nIt holds a 1.\n\n\
+         › And two.txt?\n\nAnd a 2."
+    );
+    let second = called();
+    let second: Vec<&str> = second[first.len()..].lines().collect();
+    assert_eq!(second[10..12], ["--resume", "s-1"]);
+    assert_eq!(second[13], "question=And two.txt?");
+
+    // Put away, the last answer can be had back; and the conversation
+    // carried on in a terminal, where it is Claude Code itself.
+    h.keys("esc");
+    assert_eq!(h.app.reading, None);
+    h.keys("g A");
+    assert_eq!(h.app.reading, Some(2));
+    h.keys("t");
+    let started = std::time::Instant::now();
+    let terminal = loop {
+        if let Ok(text) = fs::read_to_string(stand_ins.join("terminal.txt"))
+            && text.ends_with('\n')
+        {
+            break text;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        terminal,
+        format!(
+            "-e\n{}\n--resume\ns-1\ncwd={}\n",
+            stand_ins.join("claude").display(),
+            root.display()
+        )
+    );
+    h.keys("esc");
+
+    // It is not asked to agree twice. One that is stopped says so, and
+    // while it runs nothing more can be asked of it.
+    h.keys("g a");
+    assert!(h.app.picker.is_none());
+    h.send(Message::PromptInput("wait".to_string()));
+    h.send(Message::PromptSubmit);
+    h.until(3, |errand| errand.text.ends_with("over"));
+    h.keys("a");
+    assert!(h.app.prompt.is_none());
+    assert_eq!(
+        h.app.status.text,
+        "Claude is still answering: wait, or stop it with ctrl+c"
+    );
+    h.keys("t");
+    assert!(!called().contains("s-3\n"));
+    h.keys("ctrl+c");
+    let stopped = h.until_ended(3);
+    assert_eq!(stopped.how, How::Stopped);
+    assert_eq!(stopped.text, "› wait\n\nThinking it over\n\n[Stopped]\n");
+    h.keys("esc");
+
+    // Why Claude Code would not answer is shown, whichever way it says.
+    h.keys("g a");
+    h.send(Message::PromptInput("fail".to_string()));
+    h.send(Message::PromptSubmit);
+    let failed = h.until_ended(4);
+    assert_eq!(failed.how, How::Failed(Some(1)));
+    assert_eq!(
+        failed.text,
+        "› fail\n\n[Not logged in\nRun claude to sign in]\n"
+    );
+    assert_eq!(h.app.status.text, "Claude: Not logged in");
+    assert!(h.app.status.is_error);
+    h.keys("esc g a");
+    h.send(Message::PromptInput("refused".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(
+        h.until_ended(5).text,
+        "› refused\n\n[Credit balance is too low]\n"
+    );
+    h.keys("esc");
+
+    // Without Claude Code there is nothing to ask, and that is said.
+    claude_plugin(
+        &mut h,
+        dir.join("stand-ins/no-such-claude").to_str().unwrap(),
+    );
+    h.keys("g A");
+    assert_eq!(h.app.status.text, "Claude has not been asked anything yet");
+    h.keys("g a");
+    h.send(Message::PromptInput("anyone?".to_string()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(
+        h.app.status.text,
+        "Claude Code was not found: install it, or say where it is at the top of claude.lua"
+    );
+    assert_eq!(h.app.reading, None);
+}
+
+/// Draws what a plugin's program has to say, without opening a window, for
+/// looking at. Run with
+///
+/// ```text
+/// ICED_TEST_BACKEND=tiny-skia cargo test -p dhd -- --ignored renders_the_output
+/// ```
+#[test]
+#[ignore = "writes pictures to target/screenshots for looking at"]
+fn renders_the_output_of_a_plugins_program() {
+    let mut h = readme_scene("miller");
+    let dir = h.config.parent().unwrap().to_path_buf();
+    claude_plugin(&mut h, dir.join("stand-ins/claude").to_str().unwrap());
+    fs::write(dir.join("plugins/.claude-agreed"), "").unwrap();
+
+    // A short answer, as tall as it is.
+    h.keys("g a");
+    h.send(Message::PromptInput("What is in one.txt?".to_string()));
+    h.send(Message::PromptSubmit);
+    h.until_ended(1);
+    shoot_sized(&h, "output-short", README_WINDOW);
+
+    // One still being written, and long enough to scroll.
+    h.keys("esc g a");
+    h.send(Message::PromptInput("wait".to_string()));
+    h.send(Message::PromptSubmit);
+    h.until(2, |errand| errand.text.ends_with("over"));
+    if let Some(errand) = h.app.errands.last_mut() {
+        for line in 1..=40 {
+            errand.add(&format!(
+                "\nLine {line} of an answer long enough to need scrolling, which goes on for \
+                 a while so that it also has to wrap at the edge of the panel it is shown in."
+            ));
+        }
+    }
+    shoot_sized(&h, "output-long", README_WINDOW);
+
+    // And listed with what else is running, once it is put away.
+    h.keys("esc");
+    shoot_sized(&h, "output-listed", README_WINDOW);
+    h.keys("ctrl+c");
+    h.until_ended(2);
 }

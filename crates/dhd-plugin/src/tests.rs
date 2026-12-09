@@ -416,7 +416,11 @@ fn the_example_plugin_loads() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
     let host = Host::start(&examples, &[]);
     assert_eq!(host.errors(), &[] as &[String]);
-    assert_eq!(host.commands()[0].name, "copy-stem");
+    assert!(
+        host.commands()
+            .iter()
+            .any(|command| command.name == "copy-stem")
+    );
     assert_eq!(host.previewer_for(Path::new("/x/library.sqlite")), Some(0));
 }
 
@@ -652,7 +656,16 @@ fn the_example_plugins_load() {
         .iter()
         .map(|command| command.name.as_str())
         .collect();
-    assert_eq!(names, ["copy-stem", "new-from-template", "terminal-here"]);
+    assert_eq!(
+        names,
+        [
+            "claude-ask",
+            "claude-answer",
+            "copy-stem",
+            "new-from-template",
+            "terminal-here"
+        ]
+    );
     assert_eq!(host.previewers().len(), 1);
 }
 
@@ -839,4 +852,396 @@ fn a_command_says_whether_the_menu_offers_it() {
             refused.errors()
         );
     }
+}
+
+/// Everything the host has to say until the job with this number has
+/// ended.
+fn until_ended(host: &Host, job: u64) -> Vec<Update> {
+    let started = Instant::now();
+    let mut updates = Vec::new();
+    loop {
+        updates.extend(host.updates());
+        if updates
+            .iter()
+            .any(|update| matches!(update, Update::Ended { id, .. } if *id == job))
+        {
+            return updates;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "job {job} did not end: {updates:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What the job with this number was given to show, in one piece.
+fn shown(updates: &[Update], job: u64) -> String {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::Output { id, text } if *id == job => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a process with this number is still there.
+fn alive(pid: &str) -> bool {
+    // A program that has ended and not been waited for is still listed,
+    // but as a zombie.
+    fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+        .is_ok_and(|stat| !stat.contains(") Z "))
+}
+
+fn gone(pid: &str) -> bool {
+    let started = Instant::now();
+    while alive(pid) {
+        if started.elapsed() > Duration::from_secs(10) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+#[test]
+fn a_job_runs_on_and_hands_over_what_it_prints() {
+    let dir = plugins(&[(
+        "job.lua",
+        r#"
+        dhd.command { name = "go", run = function(ctx)
+            local job = assert(dhd.job {
+                "sh", "-c", 'pwd; echo "$WORD"; echo oops >&2; read said; echo "heard $said"; exit 4',
+                title = "Listening", show = true, text = "So far. ", input = "a word\n",
+                env = { WORD = "set" },
+                line = function(line)
+                    if line == "set" then return nil end
+                    return "<" .. line .. ">"
+                end,
+                done = function(result)
+                    dhd.notify("ended with " .. tostring(result.code))
+                    return " code " .. result.code .. " " .. tostring(result.stopped) .. " " .. result.stderr
+                end,
+                keys = { { key = "t", title = "Tell", run = function() end } },
+            })
+            dhd.notify("started " .. job)
+        end }
+        dhd.command { name = "plain", run = function(ctx)
+            dhd.job { "printf", "one\ntwo\r\nthree" }
+        end }
+        dhd.command { name = "missing", run = function()
+            local job, problem = dhd.job { "dhd-no-such-program" }
+            dhd.notify(tostring(job) .. ": " .. problem)
+        end }
+        "#,
+    )]);
+    let host = Host::start(dir.path(), &[]);
+    assert_eq!(host.errors(), &[] as &[String]);
+    let cwd = dir.path().canonicalize().unwrap();
+    let here = Context {
+        cwd: cwd.clone(),
+        ..Context::default()
+    };
+
+    // The command is back at once: the program runs on without it.
+    assert_eq!(
+        host.run("go", here.clone()),
+        Ok(vec![Effect::Notify("started 1".into())])
+    );
+    let updates = until_ended(&host, 1);
+    assert_eq!(
+        updates[0],
+        Update::Started {
+            id: 1,
+            title: "Listening".into(),
+            show: true,
+            text: "So far. ".into(),
+            keys: vec![JobKey {
+                key: "t".into(),
+                title: "Tell".into()
+            }],
+        }
+    );
+    assert_eq!(
+        shown(&updates, 1),
+        format!("<{}><heard a word> code 4 false oops\n", cwd.display())
+    );
+    // How it ended comes along, and last what its functions asked for,
+    // so that what they say of it is what is left showing.
+    let last: Vec<&Update> = updates.iter().rev().take(2).collect();
+    assert_eq!(
+        last,
+        [
+            &Update::Effects(vec![Effect::Notify("ended with 4".into())]),
+            &Update::Ended {
+                id: 1,
+                code: Some(4),
+                stopped: false
+            },
+        ]
+    );
+
+    // With nothing to make anything of them, the lines are shown as they
+    // are, under the program's own name.
+    host.run("plain", here.clone()).unwrap();
+    let updates = until_ended(&host, 2);
+    assert_eq!(
+        updates[0],
+        Update::Started {
+            id: 2,
+            title: "printf".into(),
+            show: false,
+            text: String::new(),
+            keys: Vec::new(),
+        }
+    );
+    assert_eq!(shown(&updates, 2), "one\ntwo\nthree\n");
+
+    let missing = host.run("missing", here).unwrap();
+    let Effect::Notify(text) = &missing[0] else {
+        panic!("{missing:?}")
+    };
+    assert!(text.starts_with("nil: dhd-no-such-program: "), "{text}");
+    assert_eq!(host.updates(), []);
+}
+
+#[test]
+fn a_job_can_be_stopped_with_all_it_started() {
+    let dir = plugins(&[(
+        "stop.lua",
+        r#"
+        local last
+        dhd.command { name = "go", run = function()
+            last = dhd.job { "sh", "-c", "sleep 300 & echo $!; wait", title = "Waiting",
+                done = function(result) return "stopped " .. tostring(result.stopped) end }
+        end }
+        -- One that will not go when asked.
+        dhd.command { name = "stubborn", run = function()
+            last = dhd.job { "sh", "-c", "trap '' TERM; echo $$; sleep 300", title = "Stubborn" }
+        end }
+        dhd.command { name = "stop", run = function()
+            dhd.notify(tostring(dhd.stop(last)) .. " " .. tostring(dhd.stop(99)))
+        end }
+        dhd.command { name = "many", run = function()
+            local problems = {}
+            for _ = 1, 9 do
+                local job, problem = dhd.job { "sleep", "300" }
+                problems[#problems + 1] = problem
+            end
+            dhd.notify(table.concat(problems, ","))
+        end }
+        "#,
+    )]);
+    let host = Host::start(dir.path(), &[]);
+    assert_eq!(host.errors(), &[] as &[String]);
+
+    // From the front end: the program it started goes with it.
+    host.run("go", context("/")).unwrap();
+    let pid = loop {
+        let said = shown(&host.updates(), 1);
+        if !said.is_empty() {
+            break said;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(alive(&pid));
+    host.stop(1);
+    let updates = until_ended(&host, 1);
+    assert_eq!(shown(&updates, 1), "stopped true");
+    assert_eq!(
+        updates.last(),
+        Some(&Update::Ended {
+            id: 1,
+            code: None,
+            stopped: true
+        })
+    );
+    assert!(gone(&pid));
+
+    // From the plugin. One that does not go when asked is killed.
+    host.run("stubborn", context("/")).unwrap();
+    let pid = loop {
+        let said = shown(&host.updates(), 2);
+        if !said.is_empty() {
+            break said;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let asked = Instant::now();
+    assert_eq!(
+        host.run("stop", context("/")),
+        Ok(vec![Effect::Notify("true false".into())])
+    );
+    until_ended(&host, 2);
+    assert!(
+        asked.elapsed() >= Duration::from_secs(1),
+        "it was given time"
+    );
+    assert!(gone(&pid));
+
+    // Only so many at once; and when the last handle goes, so do they.
+    assert_eq!(
+        host.run("many", context("/")),
+        Ok(vec![Effect::Notify("8 are running already".into())])
+    );
+    let shared = host.hold.0.clone();
+    assert!(shared.get(10).is_some());
+    drop(host);
+    assert!(shared.get(10).is_none());
+}
+
+#[test]
+fn nothing_is_started_while_plugins_load_or_by_a_previewer() {
+    let dir = plugins(&[
+        ("early.lua", r#"dhd.job { "true" }"#),
+        (
+            "peek.lua",
+            r#"
+            dhd.previewer { name = "peek", extensions = { "txt" }, preview = function(file)
+                dhd.job { "true" }
+            end }
+            "#,
+        ),
+    ]);
+    let host = Host::start(dir.path(), &[]);
+    assert_eq!(
+        host.errors(),
+        ["plugin early: dhd.job cannot be used while the plugin loads"]
+    );
+    assert_eq!(
+        host.preview(0, Path::new("/tmp/notes.txt")),
+        Err("peek: dhd.job cannot be used from a previewer".into())
+    );
+    assert_eq!(host.updates(), []);
+}
+
+#[test]
+fn a_failing_line_function_ends_the_job() {
+    let dir = plugins(&[(
+        "broken.lua",
+        r#"
+        dhd.command { name = "go", run = function()
+            dhd.job { "sh", "-c", "echo one; echo two; sleep 300", title = "Broken",
+                line = function(line) error("cannot read " .. line) end,
+                done = function(result) error("nor end") end }
+        end }
+        "#,
+    )]);
+    let host = Host::start(dir.path(), &[]);
+    assert_eq!(host.errors(), &[] as &[String]);
+    host.run("go", context("/")).unwrap();
+    let updates = until_ended(&host, 1);
+    let problems: Vec<&str> = updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::Effects(effects) => Some(effects),
+            _ => None,
+        })
+        .flatten()
+        .map(|effect| match effect {
+            Effect::Error(text) => text.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "Broken: broken/broken.lua:4: cannot read one",
+            "Broken: broken/broken.lua:5: nor end"
+        ]
+    );
+    assert_eq!(shown(&updates, 1), "");
+    assert!(updates.contains(&Update::Ended {
+        id: 1,
+        code: None,
+        stopped: true
+    }));
+}
+
+#[test]
+fn the_keys_of_a_job_run_like_commands_and_outlive_it() {
+    let dir = plugins(&[(
+        "keys.lua",
+        r#"
+        dhd.command { name = "go", run = function()
+            local job
+            job = dhd.job { "true", title = "Short",
+                keys = {
+                    { key = "a", title = "Ask", run = function(ctx)
+                        local said = dhd.prompt("More:")
+                        dhd.notify(said .. " in " .. ctx.cwd)
+                    end },
+                    { key = "s", run = function() dhd.show(job) end },
+                    { key = "x", title = "Fail", run = function() error("no") end },
+                } }
+        end }
+        "#,
+    )]);
+    let host = Host::start(dir.path(), &[]);
+    assert_eq!(host.errors(), &[] as &[String]);
+    host.run("go", context("/")).unwrap();
+    let updates = until_ended(&host, 1);
+    let Update::Started { keys, .. } = &updates[0] else {
+        panic!("{updates:?}")
+    };
+    // A key with no title is listed as itself.
+    let titles: Vec<&str> = keys.iter().map(|key| key.title.as_str()).collect();
+    assert_eq!(titles, ["Ask", "s", "Fail"]);
+
+    // It has ended, and its keys still answer: a question may be asked.
+    let asked = host.press(1, 0, context("/tmp")).unwrap();
+    let [Effect::Prompt { id, title, .. }] = asked.as_slice() else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(title, "More:");
+    assert_eq!(
+        host.answer(*id, Answer::Text("this".into()), context("/tmp")),
+        Ok(vec![Effect::Notify("this in /tmp".into())])
+    );
+    assert_eq!(host.press(1, 1, context("/")), Ok(vec![Effect::ShowJob(1)]));
+    assert_eq!(
+        host.press(1, 2, context("/")),
+        Err("Short: keys/keys.lua:11: no".into())
+    );
+    let nothing = Err("that key no longer does anything".to_string());
+    assert_eq!(host.press(1, 3, context("/")), nothing);
+    assert_eq!(host.press(7, 0, context("/")), nothing);
+
+    // Only the last few that ended are remembered.
+    for job in 0..KEPT as u64 {
+        host.run("go", context("/")).unwrap();
+        until_ended(&host, job + 2);
+    }
+    assert_eq!(host.press(1, 1, context("/")), nothing);
+    assert_eq!(host.press(2, 1, context("/")), Ok(vec![Effect::ShowJob(2)]));
+}
+
+#[test]
+fn json_is_read_into_tables() {
+    let (host, _dir) = host(&[(
+        "json.lua",
+        r#"
+        dhd.command { name = "read", run = function()
+            local value = assert(dhd.json.decode(
+                '{"type":"delta","n":3,"half":0.5,"on":true,"none":null,"list":[1,"two",{"deep":[]}],"text":"a\\nb \\u00e9"}'))
+            dhd.notify(table.concat({
+                value.type, math.type(value.n), value.half, tostring(value.on), tostring(value.none),
+                #value.list, value.list[2], type(value.list[3].deep), value.text,
+            }, "|"))
+            local nothing, problem = dhd.json.decode("{ not json")
+            dhd.notify(tostring(nothing) .. ": " .. problem)
+            dhd.notify(tostring(dhd.json.decode("7")))
+        end }
+        "#,
+    )]);
+    assert_eq!(host.errors(), &[] as &[String]);
+    assert_eq!(
+        host.run("read", context("/")),
+        Ok(vec![
+            Effect::Notify("delta|integer|0.5|true|nil|3|two|table|a\nb é".into()),
+            Effect::Notify("nil: key must be a string at line 1 column 3".into()),
+            Effect::Notify("7".into()),
+        ])
+    );
 }

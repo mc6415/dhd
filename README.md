@@ -351,10 +351,18 @@ local kind = dhd.pick("Kind:", { "note", "script" })
 A plugin can also be told when the folder in front changes, when the cursor moves, a file is
 opened or an operation ends; put text in the status bar; mark files; and add folders to the
 sidebar, among your places or under a heading of its own (`dhd.place { group = "Work", … }`).
-`examples/plugins/` has four to copy: `example.lua` (copy a name, a database previewer, and the
+A plugin can leave a program running, too: a build, a sync, anything that takes a while. It
+is listed with the file operations that are running, it can be stopped, and what it prints
+can be read as it comes (`dhd.job`).
+
+`examples/plugins/` has five to copy: `example.lua` (copy a name, a database previewer, and the
 whole API in a comment), `terminal.lua` (a terminal here, as a plugin: DHD has its own on
-`g s`), `templates.lua` (a new file from `~/Templates`, on `g n`) and `git-branch.lua` (the git
-branch in the status bar).
+`g s`), `templates.lua` (a new file from `~/Templates`, on `g n`), `git-branch.lua` (the git
+branch in the status bar) and `claude.lua`: press `g a`, ask
+[Claude Code](https://claude.com/claude-code) a question about the folder being shown, and
+read the answer as it is written. It may read the folder and nothing more, and it is only
+there if you copy it in;
+[what it sends and what it may do](wiki/Plugin-examples.md#claudelua) is written down.
 
 ## Picking files for other programs
 

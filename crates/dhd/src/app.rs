@@ -21,13 +21,14 @@ use dhd_core::remote::{self, Remote};
 use dhd_core::undo::{Bin, Undo};
 use dhd_core::walk::{self, Walk};
 use dhd_core::{Control, Entry, ListOptions, Name, Place, SortKey, ops, search};
-use dhd_plugin::{Custom, Effect, Host};
+use dhd_plugin::{Custom, Effect, Host, Update};
 use iced::keyboard::{self, Key, Modifiers};
-use iced::widget::operation::{self, AbsoluteOffset};
+use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
 use iced::{Event, Point, Subscription, Task, Theme, event, mouse, window};
 
 use crate::Args;
 use crate::browser::{Browser, BrowserId, Focus, History, Listing, Peek, Tab, modified};
+use crate::errand::{self, Errand, OUTPUT_ID};
 use crate::format::{self, count};
 use crate::keys::chord_from;
 use crate::pick::{self, Pick};
@@ -43,6 +44,9 @@ pub const BULK_REPLACE_ID: &str = "bulk-replace";
 /// How often the config file and the directories on screen are checked for
 /// changes made outside the app.
 const WATCH_INTERVAL: Duration = Duration::from_millis(750);
+/// How often the programs plugins have running are heard from: often
+/// enough for what they say to be read as it comes.
+const NEWS_INTERVAL: Duration = Duration::from_millis(80);
 /// How often the progress of a running operation is redrawn.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 /// How often the desktop is told how an operation it shows is going.
@@ -217,6 +221,21 @@ pub enum Message {
     },
     /// A plugin command finished: what it asked for, or why it failed.
     PluginRan(Result<Vec<Effect>, String>),
+    /// Time to hear from the programs plugins have running.
+    PluginNews,
+    /// Put what one of them has had to say on show.
+    ReadErrand(u64),
+    /// The stop button of one of them was pressed.
+    StopErrand(u64),
+    /// The output on show is put away.
+    OutputClose,
+    /// What the output on show says goes to the clipboard.
+    OutputCopy,
+    /// One of the keys the plugin gave the output on show, by its place
+    /// among them.
+    OutputKey(usize),
+    /// The output on show was scrolled: whether its end is in sight.
+    OutputScrolled(bool),
     /// What the plugins that listen asked for on being told something.
     PluginEvent(Told, Result<Vec<Effect>, String>),
     /// The mouse is over this row, or has left it.
@@ -1558,6 +1577,13 @@ pub struct App {
     pub(crate) hover: Option<Hover>,
     /// What plugins have put in the status bar, by the names they gave.
     pub(crate) segments: std::collections::BTreeMap<String, String>,
+    /// The programs plugins have running, and the last few that ended,
+    /// oldest first.
+    pub(crate) errands: Vec<Errand>,
+    /// The one whose output is on show, by the window's number for it.
+    pub(crate) reading: Option<u64>,
+    /// The number the last of them was given.
+    errand_ids: u64,
     /// The folder plugins were last told is in front.
     event_cwd: Option<PathBuf>,
     /// The entry plugins were last told the cursor is on.
@@ -1859,6 +1885,9 @@ impl App {
             server_at: None,
             hover: None,
             segments: std::collections::BTreeMap::new(),
+            errands: Vec::new(),
+            reading: None,
+            errand_ids: 0,
             event_cwd: None,
             event_hovered: None,
             hover_being_told: false,
@@ -1948,6 +1977,9 @@ impl App {
         ];
         if !self.jobs.is_empty() {
             subscriptions.push(iced::time::every(PROGRESS_INTERVAL).map(|_| Message::Progress));
+        }
+        if self.errands.iter().any(Errand::running) {
+            subscriptions.push(iced::time::every(NEWS_INTERVAL).map(|_| Message::PluginNews));
         }
         if self.config.general.drag_and_drop {
             subscriptions.push(Subscription::run_with(self.drops.clone(), dropped));
@@ -2916,7 +2948,8 @@ impl App {
                     _ if self.prompt.is_some()
                         || self.picker.is_some()
                         || self.menu.is_some()
-                        || self.props.is_some() =>
+                        || self.props.is_some()
+                        || self.reading.is_some() =>
                     {
                         Task::none()
                     }
@@ -3029,6 +3062,25 @@ impl App {
             Message::PluginRan(Ok(effects)) => self.apply(effects),
             Message::PluginRan(Err(message)) => {
                 self.status = Status::error(message);
+                // It may have started something before it failed.
+                self.plugin_news()
+            }
+            Message::PluginNews => self.plugin_news(),
+            Message::ReadErrand(id) => self.read_errand(id),
+            Message::StopErrand(id) => {
+                self.stop_errand(id);
+                Task::none()
+            }
+            Message::OutputClose => {
+                self.reading = None;
+                Task::none()
+            }
+            Message::OutputCopy => self.copy_output(),
+            Message::OutputKey(index) => self.press_output_key(index),
+            Message::OutputScrolled(at_end) => {
+                if let Some(errand) = self.read() {
+                    errand.follow = at_end;
+                }
                 Task::none()
             }
         }
@@ -4805,6 +4857,248 @@ impl App {
         )
     }
 
+    // --- What plugins left running ---------------------------------------
+
+    /// Hears from the programs plugins have running: which have started,
+    /// what they have had to say since last time, what their plugins ask
+    /// for, and which have ended.
+    fn plugin_news(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for update in self.plugins.updates() {
+            match update {
+                Update::Started {
+                    id,
+                    title,
+                    show,
+                    text,
+                    keys,
+                } => {
+                    let mut usable = Vec::new();
+                    for (index, key) in keys.into_iter().enumerate() {
+                        match Chord::parse(&key.key) {
+                            Ok(chord) if !errand::own_key(&chord) => usable.push(errand::Key {
+                                index,
+                                chord,
+                                title: key.title,
+                            }),
+                            _ => {
+                                self.status = Status::error(format!(
+                                    "{title}: its output cannot answer to the key {:?}",
+                                    key.key
+                                ));
+                            }
+                        }
+                    }
+                    self.errand_ids += 1;
+                    let own = self.errand_ids;
+                    self.errands.push(Errand::new(own, id, title, text, usable));
+                    if show {
+                        tasks.push(self.read_errand(own));
+                    }
+                }
+                Update::Output { id, text } => {
+                    let reading = self.reading;
+                    if let Some(errand) = self.errand_of(id) {
+                        errand.add(&text);
+                        if reading == Some(errand.id) && errand.follow {
+                            tasks.push(operation::snap_to(OUTPUT_ID, RelativeOffset::END));
+                        }
+                    }
+                }
+                Update::Effects(effects) => tasks.push(self.apply_effects(effects)),
+                Update::Ended { id, code, stopped } => {
+                    tasks.push(self.errand_ended(id, code, stopped));
+                }
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    /// Notes that a program a plugin had running has ended, and says so
+    /// where it would otherwise go unseen.
+    fn errand_ended(&mut self, job: u64, code: Option<i32>, stopped: bool) -> Task<Message> {
+        let reading = self.reading;
+        let Some(errand) = self.errand_of(job) else {
+            return Task::none();
+        };
+        let in_sight = reading == Some(errand.id);
+        errand.end(code, stopped);
+        let (title, ending, ran) = (errand.title.clone(), errand.ending(), errand.ran());
+        let failed = matches!(errand.how, errand::How::Failed(_));
+
+        // Only what the last few had to say is kept.
+        let mut ended = self
+            .errands
+            .iter()
+            .filter(|errand| !errand.running())
+            .count();
+        let reading = self.reading;
+        self.errands.retain(|errand| {
+            let goes = ended > dhd_plugin::KEPT && !errand.running() && reading != Some(errand.id);
+            if goes {
+                ended -= 1;
+            }
+            !goes
+        });
+
+        if !in_sight {
+            let said = format!("{title}: {}", ending.to_lowercase());
+            self.status = if failed {
+                Status::error(said)
+            } else {
+                Status::info(said)
+            };
+        }
+        let general = &self.config.general;
+        if general.notify && !self.in_front && ran >= Duration::from_secs(general.notify_after) {
+            notify(title, ending.to_string())
+        } else {
+            Task::none()
+        }
+    }
+
+    /// The one the plugins know by this number.
+    fn errand_of(&mut self, job: u64) -> Option<&mut Errand> {
+        self.errands
+            .iter_mut()
+            .find(|errand| errand.job == Some(job))
+    }
+
+    /// The one whose output is on show.
+    fn read(&mut self) -> Option<&mut Errand> {
+        let id = self.reading?;
+        self.errands.iter_mut().find(|errand| errand.id == id)
+    }
+
+    /// Puts what one of them has had to say on show: from the top when it
+    /// has ended, and keeping up with it while it runs.
+    fn read_errand(&mut self, id: u64) -> Task<Message> {
+        let Some(errand) = self.errands.iter_mut().find(|errand| errand.id == id) else {
+            return Task::none();
+        };
+        errand.follow = errand.running();
+        let to = if errand.follow {
+            RelativeOffset::END
+        } else {
+            RelativeOffset::START
+        };
+        self.reading = Some(id);
+        self.menu = None;
+        self.pending.clear();
+        operation::snap_to(OUTPUT_ID, to)
+    }
+
+    /// Asks one of them to stop. How it ended comes with the news.
+    fn stop_errand(&mut self, id: u64) {
+        if let Some(errand) = self.errands.iter_mut().find(|errand| errand.id == id)
+            && errand.running()
+            && let Some(job) = errand.job
+        {
+            errand.stopping = true;
+            self.plugins.stop(job);
+        }
+    }
+
+    fn copy_output(&mut self) -> Task<Message> {
+        let Some(errand) = self.read() else {
+            return Task::none();
+        };
+        let text = errand.text.clone();
+        self.status = Status::info("Copied what it says");
+        copy_to_clipboard(text)
+    }
+
+    /// Runs what the plugin gave a key of the output on show to. What it
+    /// asks for arrives as [`Message::PluginRan`].
+    fn press_output_key(&mut self, index: usize) -> Task<Message> {
+        let Some(id) = self.read().and_then(|errand| errand.job) else {
+            return Task::none();
+        };
+        let context = self.plugin_context();
+        let plugins = self.plugins.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || plugins.press(id, index, context))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            Message::PluginRan,
+        )
+    }
+
+    /// A key while output is on show: it moves through the text, copies
+    /// it, stops the program, puts the output away, or is one the plugin
+    /// gave it.
+    fn on_output_key(&mut self, chord: Chord) -> Task<Message> {
+        use dhd_config::KeyName;
+
+        let line = self.style.font_size * 1.4;
+        let Some(errand) = self.read() else {
+            self.reading = None;
+            return Task::none();
+        };
+        let id = errand.id;
+        if let Some(key) = errand.keys.iter().find(|key| key.chord == chord) {
+            let index = key.index;
+            return self.press_output_key(index);
+        }
+        if !errand::own_key(&chord) {
+            return Task::none();
+        }
+        let by = |lines: f32| {
+            operation::scroll_by(
+                OUTPUT_ID,
+                AbsoluteOffset {
+                    x: 0.0,
+                    y: lines * line,
+                },
+            )
+        };
+        match chord.key {
+            KeyName::Char('c') if chord.ctrl => {
+                self.stop_errand(id);
+                Task::none()
+            }
+            KeyName::Escape | KeyName::Char('q') => {
+                self.reading = None;
+                Task::none()
+            }
+            KeyName::Char('y') => self.copy_output(),
+            KeyName::Down | KeyName::Char('j') => by(3.0),
+            KeyName::Up | KeyName::Char('k') => {
+                errand.follow = false;
+                by(-3.0)
+            }
+            KeyName::PageDown | KeyName::Space => by(18.0),
+            KeyName::PageUp => {
+                errand.follow = false;
+                by(-18.0)
+            }
+            KeyName::Home | KeyName::Char('g') => {
+                errand.follow = false;
+                operation::snap_to(OUTPUT_ID, RelativeOffset::START)
+            }
+            KeyName::End | KeyName::Char('G') => {
+                errand.follow = true;
+                operation::snap_to(OUTPUT_ID, RelativeOffset::END)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// The programs plugins have running that the panel lists: all of
+    /// them, but for the one whose output is on show anyway.
+    pub(crate) fn errands_on_show(&self) -> Vec<&Errand> {
+        let listed = match self.progress_panel {
+            Some(listed) => listed,
+            None => self.config.general.progress_panel,
+        };
+        self.errands
+            .iter()
+            .filter(|errand| listed && errand.running() && self.reading != Some(errand.id))
+            .collect()
+    }
+
     /// What a plugin's command is told about where the keyboard is.
     fn plugin_context(&self) -> dhd_plugin::Context {
         let browser = self.browser();
@@ -4832,8 +5126,14 @@ impl App {
         )
     }
 
-    /// Does what a plugin command asked for, in the order it asked.
+    /// Does what a plugin command asked for, in the order it asked, and
+    /// hears of any program it started.
     fn apply(&mut self, effects: Vec<Effect>) -> Task<Message> {
+        let asked = self.apply_effects(effects);
+        Task::batch([asked, self.plugin_news()])
+    }
+
+    fn apply_effects(&mut self, effects: Vec<Effect>) -> Task<Message> {
         let mut tasks = Vec::new();
         let mut said = None;
         for effect in effects {
@@ -4897,6 +5197,10 @@ impl App {
                     self.picker = Some(picker);
                     tasks.push(operation::focus(picker::INPUT_ID));
                 }
+                Effect::ShowJob(job) => match self.errand_of(job).map(|errand| errand.id) {
+                    Some(id) => tasks.push(self.read_errand(id)),
+                    None => said = Some(Status::error("dhd.show: that is no longer kept")),
+                },
                 Effect::Run(name) => match Action::from_name(&name) {
                     Some(action) => tasks.push(self.run(action)),
                     None => {
@@ -4919,6 +5223,16 @@ impl App {
     /// Loads the plugins again after one was added, removed or saved.
     fn reload_plugins(&mut self) {
         self.plugins = load_plugins(self.plugin_dir.as_deref());
+        // The programs the plugins as they were had running went with
+        // them. What they had said by then can still be read, but their
+        // keys have nothing left to answer.
+        for errand in &mut self.errands {
+            if errand.running() {
+                errand.end(None, true);
+            }
+            errand.keys.clear();
+            errand.job = None;
+        }
         // What the plugins as they were put in the window goes with them,
         // and the ones there now are told where they are.
         self.places = places_for(&self.config.sidebar, &self.plugins, &self.bin.home());
@@ -4985,6 +5299,9 @@ impl App {
         }
         if self.prompt.is_some() {
             return self.on_prompt_key(chord);
+        }
+        if self.reading.is_some() {
+            return self.on_output_key(chord);
         }
         // A focused widget (the prompt's text input) already used this key.
         if captured {
@@ -6154,10 +6471,11 @@ impl App {
             | Action::RightOrOpen => Task::none(),
             Action::ToggleGrid => self.toggle_grid(),
             Action::ToggleProgress => {
-                if self.jobs.is_empty() {
+                if self.jobs.is_empty() && !self.errands.iter().any(Errand::running) {
                     self.status = Status::info("Nothing is running");
                 } else {
-                    self.progress_panel = Some(self.jobs_on_show().is_empty());
+                    self.progress_panel =
+                        Some(self.jobs_on_show().is_empty() && self.errands_on_show().is_empty());
                 }
                 Task::none()
             }
@@ -6734,12 +7052,17 @@ impl App {
                 Task::none()
             }
             Action::Stop => {
-                self.status = match self.jobs.last() {
-                    Some(job) => {
+                let errand = self.errands.iter().rev().find(|errand| errand.running());
+                self.status = match (self.jobs.last(), errand.map(|errand| errand.id)) {
+                    (Some(job), _) => {
                         job.control.cancel();
                         Status::default()
                     }
-                    None => Status::info("Nothing is running"),
+                    (None, Some(id)) => {
+                        self.stop_errand(id);
+                        Status::default()
+                    }
+                    (None, None) => Status::info("Nothing is running"),
                 };
                 Task::none()
             }
@@ -7134,6 +7457,10 @@ impl App {
     fn quit(&mut self) -> Task<Message> {
         if self.jobs.is_empty() {
             self.save_session();
+            // What plugins left running is not left behind.
+            for job in self.errands.iter().filter_map(|errand| errand.job) {
+                self.plugins.stop(job);
+            }
             if let Some(dir) = &self.unpacked {
                 let _ = std::fs::remove_dir_all(dir);
             }

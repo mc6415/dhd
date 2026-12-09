@@ -1,6 +1,6 @@
 # Plugin examples
 
-A walk through the four plugins in `examples/plugins/`, then some short recipes to copy. For
+A walk through the five plugins in `examples/plugins/`, then some short recipes to copy. For
 the functions they use, see the [Plugin API](Plugin-API.md).
 
 To try an example, copy it into your plugins folder. It loads within a second:
@@ -16,6 +16,7 @@ cp examples/plugins/git-branch.lua ~/.config/dhd/plugins/
 | `terminal.lua` | a terminal in the folder being shown, on `g S` | start a program and not wait for it |
 | `templates.lua` | a new file from a template, on `g n` | ask the user two questions in a row |
 | `git-branch.lua` | the git branch in the status bar | act without being asked, on an event |
+| `claude.lua` | a question to Claude about the folder being shown, on `g a` | leave a program running and show what it says as it comes |
 
 ## example.lua
 
@@ -189,6 +190,76 @@ end)
 - Outside a git repository `git` fails, `branch` stays empty, and `dhd.segment("git", nil)`
   takes the text away. Without that the last repository's branch would stay up.
 - If you have gone on to another folder before `git` answers, DHD drops the result.
+
+## claude.lua
+
+Asks [Claude Code](https://claude.com/claude-code) about the folder being shown. Press `g a`,
+type a question, and the answer is written into a panel as it comes:
+
+```
+› Which of these are safe to delete?
+
+· Glob *.log
+· Read build/README
+
+The three .log files are from last week's builds and nothing reads them. …
+```
+
+It needs Claude Code installed and signed in. DHD keeps no keys and no logins: the plugin
+only runs the `claude` program, as you would in a terminal.
+
+| Key | |
+| --- | --- |
+| `g a` | ask about the folder being shown |
+| `g A` | bring the last answer back |
+| `a`, on an answer | ask more, in the same conversation |
+| `t`, on an answer | carry the conversation on in a terminal |
+| `y` `ctrl+c` `esc`, on an answer | copy it, stop it, put it away |
+
+**What leaves your computer.** The question, the names of what is marked (or of the entry
+under the cursor), and whatever Claude reads of the folder to answer. That goes to Anthropic,
+under the terms of your own Claude account. The first time you ask, the plugin says so and
+waits for you to agree; it remembers that in `.claude-agreed` beside the plugins. Nothing is
+sent until you ask a question.
+
+**What Claude may do.** Read files, list them and search them. The plugin gives it no way to
+change a file or run a command (`--tools Read,Glob,Grep`), and none of the tools and
+connectors you have set up for Claude Code elsewhere (`--strict-mcp-config`). Your own
+Claude Code settings, hooks and `CLAUDE.md` files still apply. To let it do more, press `t`:
+the same conversation opens in a terminal as Claude Code itself, which asks before it
+changes anything.
+
+The top of the file has what you may want to change:
+
+```lua
+local claude = "claude"          -- a whole path, if DHD cannot find it
+local model = nil                -- "sonnet", "opus", "haiku"; nil leaves it to Claude Code
+local config_dir = nil           -- CLAUDE_CONFIG_DIR, for a second login
+local tools = "Read,Glob,Grep"   -- what Claude may use
+```
+
+Started from a desktop's menu, DHD may not have `~/.local/bin` on its `PATH`. If the plugin
+says Claude Code was not found though it is installed, give `claude` its whole path.
+
+How it works:
+
+- The question is asked with `dhd.prompt`, and the program started with
+  [`dhd.job`](Plugin-API.md#dhdjob), so the ten seconds a command has do not matter: the
+  command is over as soon as Claude Code has started.
+- Claude Code is run as `claude -p --output-format stream-json`, which prints a line of JSON
+  for each thing that happens. The job's `line` function reads each with `dhd.json.decode`
+  and gives back the piece of the answer in it, or a line such as `· Read notes.txt` for
+  something Claude looked at, or nothing.
+- The question goes in as `input`, not as an argument, where one beginning with a dash would
+  be taken for an option.
+- The first line of JSON names the conversation. "Ask more" starts another job with
+  `--resume` and that name, and with `text` set to all that has been said, so the new answer
+  goes on under the old.
+- `done` adds why it ended, where it did not end well: "[Stopped]", or what Claude Code
+  printed as an error, such as not being signed in.
+
+What it does not do: the answer is plain text, so Markdown is not drawn (Claude is asked to
+write without it); and the question is one line.
 
 ## Recipes
 

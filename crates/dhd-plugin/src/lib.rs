@@ -9,11 +9,19 @@
 //! Lua lives on a thread of its own. [`Host`] is a cheap handle to it whose
 //! calls block until Lua answers, so the front end makes them off its UI
 //! thread.
+//!
+//! A plugin can also leave a program running (`dhd.job`) and be handed what
+//! it prints as it comes. News of those is not an answer to anything the
+//! front end asked, so it is collected instead, with [`Host::updates`].
 
 mod api;
 mod exec;
+mod jobs;
+
+pub use jobs::{AT_ONCE, JobKey, Update};
 
 use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -44,6 +52,16 @@ const EVENT_LIMIT: Duration = Duration::from_secs(2);
 pub const EVENTS: &[&str] = &["cd", "hover", "open", "done"];
 /// How long one preview may take.
 const PREVIEW_LIMIT: Duration = Duration::from_secs(3);
+/// How long a job's function may take over one line, or over the end.
+const JOB_LIMIT: Duration = Duration::from_secs(2);
+/// How often what running jobs have printed is collected.
+const JOB_POLL: Duration = Duration::from_millis(30);
+/// How many lines of one job are handed over before the others, and
+/// whatever the front end is asking for, get a turn.
+const JOB_BATCH: usize = 256;
+/// How many jobs that have ended go on answering their keys, the newest
+/// ones. The front end keeps what as many had to say.
+pub const KEPT: usize = 12;
 
 /// What a command is told about the window it was run from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -105,6 +123,8 @@ pub enum Effect {
         title: String,
         items: Vec<Choice>,
     },
+    /// `dhd.show(job)`: put what this job has had to say on show.
+    ShowJob(u64),
 }
 
 /// A folder a plugin added to the sidebar with `dhd.place`.
@@ -250,14 +270,32 @@ enum Request {
         context: Context,
         reply: mpsc::Sender<Result<Vec<Effect>, String>>,
     },
+    Press {
+        job: u64,
+        key: usize,
+        context: Context,
+        reply: mpsc::Sender<Result<Vec<Effect>, String>>,
+    },
 }
 
 /// A handle to the loaded plugins. Cloning is cheap; Lua stops when the last
-/// handle is dropped.
+/// handle is dropped, and so does every program the plugins had running.
 #[derive(Clone, Default)]
 pub struct Host {
     requests: Option<mpsc::Sender<Request>>,
     registry: Arc<Registry>,
+    hold: Arc<Hold>,
+}
+
+/// What only the handles have: when the last of them goes, nobody is left
+/// to hear from the programs the plugins started, and they are stopped.
+#[derive(Default)]
+struct Hold(Arc<jobs::Shared>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.kill_all();
+    }
 }
 
 impl fmt::Debug for Host {
@@ -284,9 +322,11 @@ impl Host {
         let (ready, loaded) = mpsc::channel();
         let dir = dir.to_path_buf();
         let reserved: Vec<String> = reserved.iter().map(|name| name.to_string()).collect();
-        let spawned = thread::Builder::new()
-            .name("dhd-plugins".into())
-            .spawn(move || serve(&dir, &files, reserved, &ready, &inbox));
+        let shared = Arc::new(jobs::Shared::default());
+        let spawned = thread::Builder::new().name("dhd-plugins".into()).spawn({
+            let shared = shared.clone();
+            move || serve(&dir, &files, reserved, &ready, &inbox, &shared)
+        });
 
         let registry = match spawned {
             Ok(_) => loaded.recv().unwrap_or_else(|_| Registry {
@@ -301,7 +341,36 @@ impl Host {
         Self {
             requests: Some(requests),
             registry: Arc::new(registry),
+            hold: Arc::new(Hold(shared)),
         }
+    }
+
+    /// News of the programs plugins have running since this was last
+    /// asked, in the order it happened. Does not block.
+    pub fn updates(&self) -> Vec<Update> {
+        self.hold.0.updates()
+    }
+
+    /// Asks a program a plugin started to stop. It is killed a little
+    /// later if it has not. Does not block: how it ended comes with the
+    /// [`Host::updates`].
+    pub fn stop(&self, job: u64) {
+        self.hold.0.stop(job);
+    }
+
+    /// Runs what a job gave one of its keys to, by the key's place in
+    /// [`Update::Started`], and returns what it asks for. Blocks.
+    pub fn press(&self, job: u64, key: usize, context: Context) -> Result<Vec<Effect>, String> {
+        let (reply, result) = mpsc::channel();
+        self.ask(
+            Request::Press {
+                job,
+                key,
+                context,
+                reply,
+            },
+            &result,
+        )
     }
 
     pub fn commands(&self) -> &[Command] {
@@ -479,6 +548,31 @@ struct State {
     waiting: Option<Waiting>,
     /// The number the last question went out under.
     asked: u64,
+    /// The programs started with `dhd.job`, by number: those running, and
+    /// the last few that ended, which still answer their keys.
+    jobs: HashMap<u64, Job>,
+    /// Those of them that have ended, oldest first.
+    ended: VecDeque<u64>,
+    /// A previewer is being asked: nothing may be started from it.
+    previewing: bool,
+}
+
+/// A program started with `dhd.job`, as Lua knows it.
+struct Job {
+    /// What it is called, for saying what went wrong with it.
+    title: String,
+    /// The folder it runs in, which its functions' relative paths are
+    /// taken from.
+    cwd: Option<PathBuf>,
+    running: bool,
+    /// What to call with each line it prints.
+    line: Option<Function>,
+    /// What to call when it ends.
+    done: Option<Function>,
+    /// What its keys do, in the order they were given.
+    keys: Vec<Function>,
+    /// Its `line` function failed, so no more lines go to it.
+    deaf: bool,
 }
 
 /// A question a command asked, and what to do with the answer.
@@ -513,8 +607,10 @@ fn serve(
     reserved: Vec<String>,
     ready: &mpsc::Sender<Registry>,
     inbox: &mpsc::Receiver<Request>,
+    shared: &Arc<jobs::Shared>,
 ) {
     let lua = Lua::new();
+    lua.set_app_data(shared.clone());
     let deadline = Deadline(Rc::new(Cell::new(Instant::now() + LOAD_LIMIT)));
     lua.set_app_data(State {
         loading: None,
@@ -528,6 +624,9 @@ fn serve(
         in_command: false,
         waiting: None,
         asked: 0,
+        jobs: HashMap::new(),
+        ended: VecDeque::new(),
+        previewing: false,
     });
 
     let mut errors = Vec::new();
@@ -559,37 +658,73 @@ fn serve(
     }
 
     // Ends when every handle is gone.
-    for request in inbox {
-        match request {
-            Request::Run {
-                command,
-                context,
-                reply,
-            } => {
-                let _ = reply.send(run(&lua, &deadline, &command, &context));
+    loop {
+        let busy = lua
+            .app_data_ref::<State>()
+            .expect("state is set")
+            .jobs
+            .values()
+            .any(|job| job.running);
+        // While programs run, what they print is collected between
+        // requests, and often enough to be read as it comes.
+        let request = if busy {
+            match inbox.recv_timeout(JOB_POLL) {
+                Ok(request) => Some(request),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            Request::Preview {
-                previewer,
-                path,
-                reply,
-            } => {
-                let _ = reply.send(preview(&lua, &deadline, previewer, &path));
+        } else {
+            match inbox.recv() {
+                Ok(request) => Some(request),
+                Err(_) => break,
             }
-            Request::Answer {
-                id,
-                answer,
-                context,
-                reply,
-            } => {
-                let _ = reply.send(answered(&lua, &deadline, id, answer, &context));
-            }
-            Request::Emit {
-                event,
-                context,
-                reply,
-            } => {
-                let _ = reply.send(emit(&lua, &deadline, &event, &context));
-            }
+        };
+        if let Some(request) = request {
+            answer(&lua, &deadline, request);
+        }
+        tend(&lua, &deadline, shared);
+    }
+}
+
+/// Does what the front end asked, and sends back what came of it.
+fn answer(lua: &Lua, deadline: &Deadline, request: Request) {
+    match request {
+        Request::Run {
+            command,
+            context,
+            reply,
+        } => {
+            let _ = reply.send(run(lua, deadline, &command, &context));
+        }
+        Request::Preview {
+            previewer,
+            path,
+            reply,
+        } => {
+            let _ = reply.send(preview(lua, deadline, previewer, &path));
+        }
+        Request::Answer {
+            id,
+            answer,
+            context,
+            reply,
+        } => {
+            let _ = reply.send(answered(lua, deadline, id, answer, &context));
+        }
+        Request::Emit {
+            event,
+            context,
+            reply,
+        } => {
+            let _ = reply.send(emit(lua, deadline, &event, &context));
+        }
+        Request::Press {
+            job,
+            key,
+            context,
+            reply,
+        } => {
+            let _ = reply.send(press(lua, deadline, job, key, &context));
         }
     }
 }
@@ -800,13 +935,18 @@ fn preview(
     fill().map_err(fail)?;
 
     deadline.set(PREVIEW_LIMIT);
-    let made: Value = function.call(file).map_err(fail)?;
-    // Anything the previewer asked for by mistake is not carried into the
-    // next command.
     lua.app_data_mut::<State>()
         .expect("state is set")
-        .effects
-        .clear();
+        .previewing = true;
+    let made = function.call::<Value>(file);
+    // Anything the previewer asked for by mistake is not carried into the
+    // next command.
+    {
+        let mut state = lua.app_data_mut::<State>().expect("state is set");
+        state.previewing = false;
+        state.effects.clear();
+    }
+    let made = made.map_err(fail)?;
 
     let table = match made {
         Value::Nil => return Ok(None),
@@ -835,6 +975,176 @@ fn preview(
         Err(format!(
             "{name}: returned a table without text, image or message"
         ))
+    }
+}
+
+/// Runs what a job gave one of its keys to, as a command is run: it may
+/// ask questions.
+fn press(
+    lua: &Lua,
+    deadline: &Deadline,
+    job: u64,
+    key: usize,
+    context: &Context,
+) -> Result<Vec<Effect>, String> {
+    let (title, function) = {
+        let mut state = lua.app_data_mut::<State>().expect("state is set");
+        state.effects.clear();
+        state.cwd = Some(context.cwd.clone());
+        state
+            .jobs
+            .get(&job)
+            .and_then(|job| Some((job.title.clone(), job.keys.get(key)?.clone())))
+    }
+    .ok_or_else(|| "that key no longer does anything".to_string())?;
+
+    let called = context_table(lua, context).and_then(|table| {
+        deadline.set(COMMAND_LIMIT);
+        drive(lua, lua.create_thread(function)?, table)
+    });
+    let effects = std::mem::take(&mut lua.app_data_mut::<State>().expect("state is set").effects);
+    match called {
+        Ok(()) => Ok(effects),
+        Err(error) => Err(format!("{title}: {}", brief(&error))),
+    }
+}
+
+/// What a job's function gave back, as text to show. Nothing and `false`
+/// show nothing.
+fn said(shown: &mut String, value: &Value) {
+    match value {
+        Value::Nil | Value::Boolean(false) => {}
+        Value::String(text) => shown.push_str(&text.to_string_lossy()),
+        other => shown.push_str(&other.to_string().unwrap_or_default()),
+    }
+}
+
+/// Hands the plugins what their programs have printed since last time, a
+/// line at a time, and how any that ended went. What they give back to
+/// show, and what they ask for, is left for the front end to collect.
+fn tend(lua: &Lua, deadline: &Deadline, shared: &jobs::Shared) {
+    let mut ids: Vec<u64> = {
+        let state = lua.app_data_ref::<State>().expect("state is set");
+        state
+            .jobs
+            .iter()
+            .filter(|(_, job)| job.running)
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    ids.sort_unstable();
+
+    for id in ids {
+        let Some(running) = shared.get(id) else {
+            continue;
+        };
+        let (lines, end) = running.collect(JOB_BATCH);
+        if lines.is_empty() && end.is_none() {
+            continue;
+        }
+        let (title, line, deaf) = {
+            let mut state = lua.app_data_mut::<State>().expect("state is set");
+            state.effects.clear();
+            let Some(job) = state.jobs.get(&id) else {
+                continue;
+            };
+            let known = (job.title.clone(), job.line.clone(), job.deaf);
+            state.cwd = job.cwd.clone();
+            known
+        };
+        let problem = |lua: &Lua, error: &mlua::Error| {
+            lua.app_data_mut::<State>()
+                .expect("state is set")
+                .effects
+                .push(Effect::Error(format!("{title}: {}", brief(error))));
+        };
+
+        let mut shown = String::new();
+        for text in lines.iter().filter(|_| !deaf) {
+            let Some(function) = &line else {
+                // Nobody to make anything of it: it is shown as it is.
+                shown.push_str(&String::from_utf8_lossy(text));
+                shown.push('\n');
+                continue;
+            };
+            deadline.set(JOB_LIMIT);
+            let called = lua
+                .create_string(text)
+                .and_then(|text| function.call::<Value>(text));
+            match called {
+                Ok(value) => said(&mut shown, &value),
+                // A function that fails would fail on every line after:
+                // the program is stopped, and how it ended is still told.
+                Err(error) => {
+                    problem(lua, &error);
+                    if let Some(job) = lua
+                        .app_data_mut::<State>()
+                        .expect("state is set")
+                        .jobs
+                        .get_mut(&id)
+                    {
+                        job.deaf = true;
+                    }
+                    running.stop();
+                    break;
+                }
+            }
+        }
+
+        let mut ended = None;
+        if let Some(end) = end {
+            shared.forget(id);
+            let done = {
+                let mut state = lua.app_data_mut::<State>().expect("state is set");
+                let done = state.jobs.get_mut(&id).and_then(|job| {
+                    job.running = false;
+                    job.line = None;
+                    job.done.take()
+                });
+                // It goes on answering its keys until enough have ended
+                // after it.
+                state.ended.push_back(id);
+                while state.ended.len() > KEPT {
+                    if let Some(old) = state.ended.pop_front() {
+                        state.jobs.remove(&old);
+                    }
+                }
+                done
+            };
+            if let Some(done) = done {
+                deadline.set(JOB_LIMIT);
+                let called = (|| {
+                    let result = lua.create_table()?;
+                    result.set("code", end.code)?;
+                    result.set("stopped", end.stopped)?;
+                    result.set("stderr", lua.create_string(&end.errors)?)?;
+                    done.call::<Value>(result)
+                })();
+                match called {
+                    Ok(value) => said(&mut shown, &value),
+                    Err(error) => problem(lua, &error),
+                }
+            }
+            ended = Some(Update::Ended {
+                id,
+                code: end.code,
+                stopped: end.stopped,
+            });
+        }
+
+        let mut news = Vec::new();
+        if !shown.is_empty() {
+            news.push(Update::Output { id, text: shown });
+        }
+        news.extend(ended);
+        // Last, so that what the plugin has to say of how it went is what
+        // is left showing.
+        let effects =
+            std::mem::take(&mut lua.app_data_mut::<State>().expect("state is set").effects);
+        if !effects.is_empty() {
+            news.push(Update::Effects(effects));
+        }
+        shared.tell(news);
     }
 }
 
