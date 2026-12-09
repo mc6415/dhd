@@ -111,7 +111,9 @@ the sliders for hue, saturation and lightness. A fourth, **Opacity**, makes the 
 at 100% it is solid, and below that what is under it shows through. For the background, what
 is under it is your desktop; see [See-through windows](#see-through-windows). While the
 background is see-through the sample is drawn over a made-up wallpaper, so there is something
-to see through to. Only background, text and accent have to
+to see through to. **Blur what shows through the window**, under the colours, is whether the
+desktop is asked to blur it; the sample's wallpaper is drawn soft or sharp to match, which is
+a likeness of your desktop's blur and not the thing itself. Only background, text and accent have to
 be given. The other seven can be left for DHD to work out from those: "Work it out" does that,
 and the row then says "worked out" and shows what it came to. Under the list the editor says
 when two colours that sit on one another are too alike to read, text on the background for
@@ -173,8 +175,13 @@ In the [theme editor](#the-theme-editor) that is the Opacity slider under each c
   in a window that opened solid and DHD says so in the status bar and stays solid; the next
   window shows it. A window that rounds its own corners is already see-through, so there it
   shows at once.
-- DHD does not blur what is behind it. If your compositor can blur behind a window, that is
-  set up there.
+- **What shows through is blurred**, where the desktop can do that for a window that asks:
+  KWin and niri (26.04 and later) both can. It makes text over a busy wallpaper readable at
+  an opacity that would not be otherwise. How strong the blur is belongs to the desktop:
+  Plasma's is under Desktop Effects, niri's in its `blur { }` section. A theme that wants
+  the desktop sharp says `--blur: off`, and `blur = false` under `[theme]` in the config
+  turns it off for every theme. On a desktop that does not blur for windows that ask,
+  nothing is blurred and nothing is said.
 - On niri the focus ring or border may be drawn as a block behind the whole window, and
   then shows through it. niri's `prefer-no-csd`, or a window rule with
   `draw-border-with-background false`, draws it around the window only.

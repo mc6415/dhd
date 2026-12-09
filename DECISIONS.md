@@ -1249,6 +1249,33 @@ Asked for: "could we add some opacity sliders at all?" **(Claude)** for what fol
 - **Contrast is judged with thin colours laid over what is under them**, the background
   taken as solid. With a see-through background the editor adds that how things read also
   depends on what is behind the window.
-- **No blur.** Blur behind a window is the compositor's, through protocols the toolkit
-  does not speak.
+- **No blur**, at first: see the next section.
 - Not seen in a real window, on either desktop.
+
+## Blur behind a see-through window (2026-12-09)
+
+Asked for: "to make the opacity a little more usable we should add a blur as well".
+**(Claude)** for what follows.
+
+- **The desktop blurs; DHD asks.** A window cannot blur what is behind it itself. It asks
+  with `ext-background-effect-v1`, which this machine's KWin (6.8.3) and niri (26.04) both
+  offer. KWin here does not offer the older `org_kde_kwin_blur`, which is the only one the
+  window toolkit knows, so its own `blur` setting would have done nothing. DHD speaks the
+  protocol itself, on the window's own connection, as drag and drop already does
+  (`crates/dhd/src/blur.rs`).
+- **On unless the theme says off.** `--blur: off` in a theme, `blur = false` under
+  `[theme]` in the config. A see-through theme that says nothing is blurred, since that is
+  what makes one usable; wanting the wallpaper sharp is the exception to spell out.
+- **On or off only.** The protocol has no strength: how blurred is the desktop's setting.
+- **Blurred behind the window's own shape.** Where DHD rounds its corners the region is
+  built a row at a time through the corners, so nothing is blurred outside them. It is
+  redone when the window is resized or maximised, and when the theme changes.
+- **Asked for once, when first wanted.** A second asking for the same window is a protocol
+  error that ends the program, so it is guarded. Where the desktop does not offer it,
+  nothing happens and nothing is said.
+- **The sample imitates it.** The editor cannot borrow the desktop's blur, so its wallpaper
+  is drawn two ways: sharp (a sun, stars, hard-edged hills) or as blur would leave it.
+- **Not seen in a real window.** The shape is tested; the asking can only be tried for
+  real. This is the least-tried thing in the editor work: if a DHD window dies on opening
+  with a see-through theme, `blur = false` under `[theme]` is the way round it, and I would
+  want to hear.

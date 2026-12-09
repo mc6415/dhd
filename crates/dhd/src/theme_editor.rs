@@ -134,6 +134,8 @@ pub enum Msg {
     Chosen(Setting, String),
     /// Whether the theme sets this itself.
     Own(Setting, bool),
+    /// Whether what shows through the window is blurred.
+    Blur(bool),
     Save,
     /// Save, and have DHD wear it.
     Use,
@@ -365,22 +367,41 @@ pub(crate) fn contrast(one: Color, other: Color) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// A made-up wallpaper for behind a sample that is see-through: a sky at
-/// dusk over two lines of hills, so there is dark, bright and colour to
-/// see things against.
-fn wallpaper() -> gradient::Linear {
+/// The sky and hills of the made-up wallpaper, from the top down: a sky
+/// at dusk over two lines of hills, so there is dark, bright and colour to
+/// see things against. Blurred, the hills have no edge.
+fn sky(blurred: bool) -> gradient::Linear {
     let at = iced::Color::from_rgb8;
-    // From the top down. Two stops a hair apart make an edge.
+    // Two stops a hair apart make an edge; further apart, a soft one.
+    let edge = if blurred { 0.05 } else { 0.003 };
     gradient::Linear::new(Radians(std::f32::consts::PI))
         .add_stop(0.0, at(0x16, 0x22, 0x4a))
         .add_stop(0.34, at(0x6f, 0x4a, 0x8e))
         .add_stop(0.58, at(0xe8, 0x87, 0x5d))
-        .add_stop(0.72, at(0xf6, 0xd2, 0x8a))
-        .add_stop(0.723, at(0x3a, 0x2f, 0x5f))
-        .add_stop(0.86, at(0x33, 0x2a, 0x56))
-        .add_stop(0.863, at(0x1c, 0x1b, 0x36))
+        .add_stop(0.72 - edge / 2.0, at(0xf6, 0xd2, 0x8a))
+        .add_stop(0.72 + edge / 2.0, at(0x3a, 0x2f, 0x5f))
+        .add_stop(0.86 - edge / 2.0, at(0x33, 0x2a, 0x56))
+        .add_stop(0.86 + edge / 2.0, at(0x1c, 0x1b, 0x36))
         .add_stop(1.0, at(0x14, 0x14, 0x2a))
 }
+
+/// What is in the wallpaper's sky, each as (how far across, how far down,
+/// how wide): a sun low over the hills, and stars.
+const SUN: (f32, f32, f32) = (0.66, 0.44, 150.0);
+const STARS: [(f32, f32, f32); 12] = [
+    (0.06, 0.07, 4.0),
+    (0.15, 0.22, 3.0),
+    (0.24, 0.05, 3.0),
+    (0.33, 0.16, 5.0),
+    (0.41, 0.30, 3.0),
+    (0.50, 0.09, 4.0),
+    (0.58, 0.21, 3.0),
+    (0.69, 0.06, 5.0),
+    (0.77, 0.26, 3.0),
+    (0.85, 0.12, 4.0),
+    (0.93, 0.31, 3.0),
+    (0.97, 0.04, 3.0),
+];
 
 /// One colour as it looks over another that is solid.
 pub(crate) fn laid_over(over: Color, under: Color) -> Color {
@@ -736,6 +757,11 @@ impl Editor {
                 if generation != self.generation {
                     return Task::none();
                 }
+                // The window the sample would be handed is the editor's:
+                // nothing is to be dragged out of it or blurred behind it.
+                if matches!(*message, app::Message::Native(_) | app::Message::Surface(_)) {
+                    return Task::none();
+                }
                 let task = self.sample.update(*message);
                 self.of_sample(task)
             }
@@ -846,6 +872,13 @@ impl Editor {
                 self.changed();
                 Task::none()
             }
+            Msg::Blur(blur) => {
+                // Blurred is how it is when a theme says nothing, so only
+                // a theme built on one that says otherwise has to say so.
+                self.draft.blur = (!blur || self.draft.import.is_some()).then_some(blur);
+                self.changed();
+                Task::none()
+            }
             Msg::Own(setting, own) => {
                 let shown = &self.shown;
                 match setting {
@@ -919,12 +952,7 @@ impl Editor {
         // A theme that is see-through is shown over something to see: a
         // made-up wallpaper, as the desktop would be behind the window.
         let behind: Element<'_, Msg> = if self.sample.is_see_through() {
-            container(Space::new().width(Length::Fill).height(Length::Fill))
-                .style(|_| container::Style {
-                    background: Some(Background::Gradient(wallpaper().into())),
-                    ..container::Style::default()
-                })
-                .into()
+            self.wallpaper()
         } else {
             Space::new().width(Length::Fill).height(Length::Fill).into()
         };
@@ -945,6 +973,69 @@ impl Editor {
             });
 
         row![panel, line, desk].into()
+    }
+
+    /// A made-up wallpaper for behind a sample that is see-through, as the
+    /// desktop would be behind the window. Where the theme has what shows
+    /// through blurred, it is drawn as blurring would leave it: no edges,
+    /// no stars, the sun a glow. That is a likeness, not the desktop's own
+    /// blur, which the editor has no way to borrow.
+    fn wallpaper(&self) -> Element<'_, Msg> {
+        let blurred = self.sample.style.blur;
+        let size = self.sample_size();
+        let (across, down) = (size.width + 2.0 * DESK_EDGE, size.height + 2.0 * DESK_EDGE);
+        let disc = |(x, y, wide): (f32, f32, f32), colour: iced::Color| {
+            let disc =
+                container(Space::new().width(wide).height(wide)).style(move |_| container::Style {
+                    background: Some(colour.into()),
+                    border: Border {
+                        radius: (wide / 2.0).into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                });
+            container(disc)
+                .padding(iced::Padding {
+                    left: (x * across - wide / 2.0).max(0.0),
+                    top: (y * down - wide / 2.0).max(0.0),
+                    ..iced::Padding::ZERO
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+        };
+        let mut layers = iced::widget::Stack::new().push(
+            container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
+                container::Style {
+                    background: Some(Background::Gradient(sky(blurred).into())),
+                    ..container::Style::default()
+                }
+            }),
+        );
+        let sunlight = iced::Color::from_rgb8(0xff, 0xf1, 0xc9);
+        if blurred {
+            let (x, y, wide) = SUN;
+            for (grown, strength) in [
+                (2.2, 0.05),
+                (1.9, 0.06),
+                (1.6, 0.07),
+                (1.3, 0.09),
+                (1.0, 0.12),
+            ] {
+                layers = layers.push(disc(
+                    (x, y, wide * grown),
+                    iced::Color {
+                        a: strength,
+                        ..sunlight
+                    },
+                ));
+            }
+        } else {
+            layers = layers.push(disc(SUN, sunlight));
+            for star in STARS {
+                layers = layers.push(disc(star, iced::Color::WHITE));
+            }
+        }
+        layers.into()
     }
 
     /// The buttons that say what the sample shows, in two rows.
@@ -1037,6 +1128,18 @@ impl Editor {
         }
         for warning in self.hard_to_read() {
             panel = panel.push(text(warning).size(12).color(chrome::WARNING));
+        }
+        panel = panel.push(
+            checkbox(self.shown.blur)
+                .label("Blur what shows through the window")
+                .size(16)
+                .text_size(13)
+                .on_toggle(Msg::Blur),
+        );
+        if !self.sample.is_see_through() {
+            panel = panel.push(small(
+                "Nothing shows through yet: lower the background's opacity.".to_string(),
+            ));
         }
 
         panel = panel.push(Space::new().height(6));

@@ -37,6 +37,8 @@ pub struct Draft {
     pub radius: Option<f32>,
     pub syntax: Option<String>,
     pub icons: Option<String>,
+    /// Whether what shows through the window is blurred. Left out, it is.
+    pub blur: Option<bool>,
 }
 
 /// A name or a font as it can be written between quotes: without what
@@ -97,6 +99,7 @@ impl Draft {
             radius: sheet.radius,
             syntax: sheet.syntax.as_deref().map(plain),
             icons: sheet.icons.as_deref().map(plain),
+            blur: sheet.blur,
         })
     }
 
@@ -145,6 +148,9 @@ impl Draft {
         if let Some(icons) = &self.icons {
             css.push_str(&format!("  --icons: \"{}\";\n", plain(icons)));
         }
+        if let Some(blur) = self.blur {
+            css.push_str(&format!("  --blur: {};\n", if blur { "on" } else { "off" }));
+        }
         css.push_str("}\n");
         css
     }
@@ -182,6 +188,13 @@ impl Draft {
                 "font" => draft.font = Some(text()?),
                 "syntax" => draft.syntax = Some(text()?),
                 "icons" => draft.icons = Some(text()?),
+                "blur" => {
+                    draft.blur = Some(match value {
+                        "on" => true,
+                        "off" => false,
+                        _ => return None,
+                    })
+                }
                 "font-size" => draft.font_size = Some(size(FONT_SIZE)?),
                 "row-height" => draft.row_height = Some(size(ROW_HEIGHT)?),
                 "radius" => draft.radius = Some(size(RADIUS)?),
@@ -209,6 +222,7 @@ mod tests {
             radius: Some(0.0),
             syntax: Some("Nord".to_string()),
             icons: Some("desktop".to_string()),
+            blur: Some(false),
         };
         draft.colors[0] = Some(Color::rgb(0x2e, 0x34, 0x40));
         draft.colors[2] = Some(Color::rgb(0xd8, 0xde, 0xe9));
@@ -238,6 +252,7 @@ mod tests {
         assert_eq!(sheet.radius, Some(0.0));
         assert_eq!(sheet.syntax.as_deref(), Some("Nord"));
         assert_eq!(sheet.icons.as_deref(), Some("desktop"));
+        assert_eq!(sheet.blur, Some(false));
         // What was left out is worked out, and stays left out in a copy.
         assert_eq!(Draft::of(&sheet), Some(draft));
 

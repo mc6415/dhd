@@ -468,6 +468,9 @@ pub struct Theme {
     /// the built-in drawings, `desktop` for the desktop's icon theme, or
     /// the name of an installed icon theme.
     pub icons: String,
+    /// Whether the desktop is asked to blur what shows through the window,
+    /// where the background lets anything through.
+    pub blur: bool,
 
     /// Background of the file list.
     pub background: Color,
@@ -503,6 +506,7 @@ impl Default for Theme {
             written: Vec::new(),
             radius: 7.0,
             icons: "dhd".to_string(),
+            blur: true,
             background: Color::rgb(0x14, 0x18, 0x1d),
             surface: Color::rgb(0x1a, 0x20, 0x27),
             text: Color::rgb(0xd7, 0xdd, 0xe5),

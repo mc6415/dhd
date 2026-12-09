@@ -766,6 +766,17 @@ Things I could not judge from a picture and would like to hear about:
    window: `prefer-no-csd`, or a window rule with `draw-border-with-background false`.
 4. In a DHD window that opened with a solid theme on niri, pick the see-through one with
    `T`: it should stay solid and say that it shows in the next window.
+
+**Blur, added after that.** What shows through a see-through theme is blurred by the
+desktop, unless the theme has "Blur what shows through the window" unticked.
+
+1. With the see-through theme from above, a new DHD window should show the desktop
+   blurred, on Plasma and on niri. Resize it and maximise it: the blur should keep to the
+   window, round corners included.
+2. Untick the box in the editor, save: the open DHD window should go sharp within a second;
+   tick and save, blurred again.
+3. If a window dies as it opens with that theme, put `blur = false` under `[theme]` in the
+   config and tell me: this talks to the compositor directly and I could not try it.
 - On niri, whether the window tiles sensibly.
 
 What is deliberately not there yet: restyling single parts of the window (rules). That is

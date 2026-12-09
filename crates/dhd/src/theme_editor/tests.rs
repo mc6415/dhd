@@ -586,6 +586,55 @@ fn a_colour_can_be_made_see_through() {
 }
 
 #[test]
+fn what_shows_through_is_blurred_unless_the_theme_says_not() {
+    let mut b = Bench::with("", &[], Some("nord"));
+    // Blurred is how it is; a solid theme has nothing to blur behind.
+    assert!(b.editor.shown.blur);
+    assert!(b.editor.sample.style.blur);
+    assert_eq!(b.editor.sample.blur_wanted(), None);
+    b.send(Msg::Colour(0));
+    b.send(Msg::Opacity(0.7));
+    b.send(Msg::Resized(Size::new(1200.0, 700.0)));
+    let wide = (1200.0 - PANEL - 2.0 * (GAP + DESK_EDGE)) as i32;
+    let high = (700.0 - SCENES - 2.0 * (GAP + DESK_EDGE)) as i32;
+    assert_eq!(b.editor.sample.blur_wanted(), Some((wide, high, 10)));
+    let _ = b.editor.view();
+
+    // Turned off, the theme says so, and the sample shows it sharp.
+    b.send(Msg::Blur(false));
+    assert_eq!(b.editor.draft.blur, Some(false));
+    assert!(!b.editor.sample.style.blur);
+    assert_eq!(b.editor.sample.blur_wanted(), None);
+    let _ = b.editor.view();
+    b.send(Msg::Save);
+    let css = fs::read_to_string(b.theme_file("my-nord")).unwrap();
+    assert!(css.contains("--blur: off;"), "{css}");
+    assert_eq!(Draft::read(&css), Some(b.editor.draft.clone()));
+    assert!(!b.as_dhd_sees("my-nord").theme.blur);
+    // On again, there is nothing to say.
+    b.send(Msg::Blur(true));
+    assert_eq!(b.editor.draft.blur, None);
+    assert!(b.editor.sample.style.blur);
+    b.send(Msg::Save);
+    assert!(b.as_dhd_sees("my-nord").theme.blur);
+
+    // A theme built on one that turns it off has to say to turn it on.
+    let sharp = ":root { --background: #10141880; --text: #e6e6e6; --accent: #ff8800;\n  \
+        --blur: off; }\n.sidebar { background: #203040; }\n";
+    let mut b = Bench::with("", &[("sharp", sharp)], Some("sharp"));
+    assert!(!b.editor.shown.blur);
+    b.send(Msg::Blur(true));
+    assert_eq!(b.editor.draft.blur, Some(true));
+    assert!(b.editor.sample.style.blur);
+    b.send(Msg::Save);
+    assert!(b.as_dhd_sees("my-sharp").theme.blur);
+
+    // The config's word wins, and is listed as pinned.
+    let b = Bench::with("[theme]\nname = \"nord\"\nblur = false\n", &[], None);
+    assert_eq!(b.editor.pinned, ["blur"]);
+}
+
+#[test]
 fn the_sample_folder_goes_with_the_editor() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("all").join("77");
@@ -663,4 +712,7 @@ fn draws_the_theme_editor() {
     shoot(&thin, "theme-editor-see-through");
     thin.send(Msg::Show(Scene::Menu));
     shoot(&thin, "theme-editor-see-through-menu");
+    thin.send(Msg::Show(Scene::Files));
+    thin.send(Msg::Blur(false));
+    shoot(&thin, "theme-editor-see-through-sharp");
 }

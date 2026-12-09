@@ -55,6 +55,8 @@ pub struct Style {
     pub danger: Color,
     pub marked: Color,
 
+    /// Whether the desktop is asked to blur what shows through the window.
+    pub blur: bool,
     /// The colour theme for code previews, by name.
     pub syntax: String,
     /// Set when the configured syntax theme does not exist.
@@ -115,6 +117,7 @@ impl Style {
             border: color(theme.border),
             marked: color(theme.marked),
             danger: color(theme.danger),
+            blur: theme.blur,
             syntax,
             syntax_warning,
         }

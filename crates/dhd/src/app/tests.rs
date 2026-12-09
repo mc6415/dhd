@@ -6174,6 +6174,41 @@ fn a_see_through_theme_opens_a_see_through_window() {
     assert_eq!(h.app.style.background.a, 128.0 / 255.0);
     assert_eq!(h.app.clear_colour(), iced::Color::TRANSPARENT);
 
+    // What shows through is blurred, behind the window's own shape: round
+    // corners where it rounds them, square once it fills the screen.
+    assert_eq!(h.app.blur_wanted(), Some((1100, 700, 10)));
+    h.send(Message::Resized(iced::Size::new(801.4, 600.0)));
+    assert_eq!(h.app.blur_wanted(), Some((801, 600, 10)));
+    h.app.maximized = true;
+    assert_eq!(h.app.blur_wanted(), Some((801, 600, 0)));
+    h.app.maximized = false;
+    // Without a compositor to ask, nothing is said to be blurred.
+    assert_eq!(h.app.blurred, None);
+    assert!(h.app.blur.is_none());
+    // A theme can ask for it not to be.
+    fs::write(
+        dir.join("themes/sharp.css"),
+        ":root { --background: #10141880; --text: #e6e6e6; --accent: #ff8800; --blur: off; }\n",
+    )
+    .unwrap();
+    h.app.chosen_theme = Some("sharp".to_string());
+    assert_eq!(h.app.theme_edited(), None);
+    assert!(h.app.is_see_through());
+    assert_eq!(h.app.blur_wanted(), None);
+    fs::write(
+        dir.join("themes/odd.css"),
+        ":root { --background: #101418; --text: #e6e6e6; --accent: #ff8800; --blur: some; }\n",
+    )
+    .unwrap();
+    h.app.chosen_theme = Some("odd".to_string());
+    let said = h.app.theme_edited().unwrap();
+    assert!(
+        said.ends_with("odd.css: --blur: expected on or off, found \"some\""),
+        "{said}"
+    );
+    h.app.chosen_theme = Some("thin".to_string());
+    assert_eq!(h.app.theme_edited(), None);
+
     // One that was not stays solid, and says why the theme looks as it does.
     h.app.see_through = false;
     let said = h.app.theme_edited().unwrap();
@@ -6185,6 +6220,8 @@ fn a_see_through_theme_opens_a_see_through_window() {
         h.app.clear_colour(),
         iced::Color::from_rgb8(0x10, 0x14, 0x18)
     );
+    // A solid window has nothing behind it to blur.
+    assert_eq!(h.app.blur_wanted(), None);
     h.app.chosen_theme = Some("nord".to_string());
     assert_eq!(h.app.theme_edited(), None);
 }

@@ -110,6 +110,9 @@ name = "auto"
 # of its folder: "breeze", "Papirus". A theme may name its own (--icons),
 # which this overrides.
 # icons = "dhd"
+# Where a theme's background is see-through, ask the desktop to blur what
+# shows. A theme may say for itself (--blur), which this overrides.
+# blur = true
 #
 # Colours are #rgb, #rrggbb or #rrggbbaa. These are dhd-dark's.
 # background = "#14181d"  # file list

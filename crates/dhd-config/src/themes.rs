@@ -109,6 +109,8 @@ pub struct Sheet {
     pub syntax: Option<String>,
     /// The icons to use: `dhd`, `desktop` or an icon theme's name.
     pub icons: Option<String>,
+    /// Whether what shows through the window is blurred: `on` or `off`.
+    pub blur: Option<bool>,
     /// The rules for parts of the window, as written.
     pub(crate) rules: Vec<RawRule>,
     /// Every custom property, as written, for the rules to draw on.
@@ -420,6 +422,17 @@ impl Defined {
             .map_err(|_| format!("--{name}: expected a number such as 14px, found {value:?}"))
     }
 
+    fn flag(&self, name: &str) -> Result<Option<bool>, String> {
+        let Some(value) = self.string(&[name]) else {
+            return Ok(None);
+        };
+        match value.to_ascii_lowercase().as_str() {
+            "on" | "true" | "yes" => Ok(Some(true)),
+            "off" | "false" | "no" | "none" => Ok(Some(false)),
+            _ => Err(format!("--{name}: expected on or off, found {value:?}")),
+        }
+    }
+
     fn string(&self, names: &[&str]) -> Option<String> {
         names
             .iter()
@@ -531,6 +544,7 @@ impl Defined {
             radius: self.number(&["radius"])?,
             syntax: self.string(&["syntax"]),
             icons: self.string(&["icons"]),
+            blur: self.flag("blur")?,
             rules: self.rules.clone(),
             defined: self.values.clone(),
         }))
@@ -833,6 +847,11 @@ impl Theme {
             && !wrote(&written, "icons")
         {
             self.icons = icons.clone();
+        }
+        if let Some(blur) = sheet.blur
+            && !wrote(&written, "blur")
+        {
+            self.blur = blur;
         }
     }
 }

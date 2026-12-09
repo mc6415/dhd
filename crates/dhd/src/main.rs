@@ -1,6 +1,7 @@
 //! DHD: a keyboard-first, themeable file manager for Wayland.
 
 mod app;
+mod blur;
 mod browser;
 #[cfg_attr(test, allow(dead_code))]
 mod clip;

@@ -106,6 +106,9 @@ pub enum Message {
     /// The window's Wayland display and surface, for drag and drop.
     #[cfg_attr(test, allow(dead_code))]
     Native(Option<(usize, usize)>),
+    /// The same, for asking the desktop to blur what shows through.
+    #[cfg_attr(test, allow(dead_code))]
+    Surface(Option<(usize, usize)>),
     /// The mouse has moved far enough with the button down, which went
     /// down at this moment, to be dragging something.
     DragBegin(std::time::Instant),
@@ -1446,6 +1449,16 @@ pub struct App {
     dnd: Option<crate::dnd::Dnd>,
     /// It has been asked for, whether or not it came.
     dnd_asked: bool,
+    /// The compositor's ear for blurring what shows through the window,
+    /// once it has been asked for and where there is one.
+    blur: Option<crate::blur::Blur>,
+    /// It has been asked for, whether or not it came.
+    blur_asked: bool,
+    /// What is blurred behind now: a window this wide, this high, with
+    /// corners this round. `None` is nothing.
+    blurred: Option<(i32, i32, i32)>,
+    /// The window has been heard from, so there is one to ask things of.
+    window_up: bool,
     drops: Drops,
     /// The file list that files being dragged over the window would land
     /// in, while they are over one.
@@ -1779,6 +1792,10 @@ impl App {
             props: None,
             dnd: None,
             dnd_asked: false,
+            blur: None,
+            blur_asked: false,
+            blurred: None,
+            window_up: false,
             drops: Drops::new(),
             drop_over: None,
             drop_place: None,
@@ -2040,8 +2057,66 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
         // Whatever happened, the entry under the cursor may be a different
-        // one now, and so may the folder in front.
-        Task::batch([task, self.sync_preview(), self.announce()])
+        // one now, and so may the folder in front; and the window may have
+        // another shape, or a theme that shows more or less through it.
+        Task::batch([
+            task,
+            self.sync_preview(),
+            self.announce(),
+            self.blur_behind(),
+        ])
+    }
+
+    /// What should be blurred behind the window now: a window this wide,
+    /// this high, with corners this round. `None` for nothing: the theme
+    /// is solid or does not want it, or the window cannot be seen through.
+    pub(crate) fn blur_wanted(&self) -> Option<(i32, i32, i32)> {
+        (self.see_through && self.style.blur && self.is_see_through()).then(|| {
+            (
+                self.window_width.round() as i32,
+                self.window_height.round() as i32,
+                self.window_radius().round() as i32,
+            )
+        })
+    }
+
+    /// Has the desktop blur what shows through the window, or stop, when
+    /// what is wanted is not what there is.
+    fn blur_behind(&mut self) -> Task<Message> {
+        let wanted = self.blur_wanted();
+        if wanted == self.blurred {
+            return Task::none();
+        }
+        match (&self.blur, wanted) {
+            (Some(blur), Some((width, height, radius))) => {
+                blur.behind(width, height, radius as f32);
+                self.blurred = wanted;
+            }
+            (Some(blur), None) => {
+                blur.off();
+                self.blurred = None;
+            }
+            // Asked for the first time it is wanted, and not before there
+            // is a window to ask.
+            (None, Some(_)) if self.window_up && !self.blur_asked => {
+                self.blur_asked = true;
+                return self.ask_for_surface();
+            }
+            (None, _) => {}
+        }
+        Task::none()
+    }
+
+    /// Asks the window for what blurring behind it needs of it.
+    #[cfg(not(test))]
+    fn ask_for_surface(&self) -> Task<Message> {
+        with_window(|id| window::run(id, native)).map(Message::Surface)
+    }
+
+    /// Tests have no window, and must not reach the desktop.
+    #[cfg(test)]
+    fn ask_for_surface(&self) -> Task<Message> {
+        Task::none()
     }
 
     /// Tells the plugins that listen for it that the folder in front has
@@ -2230,6 +2305,7 @@ impl App {
             Message::Resized(size) => {
                 self.window_width = size.width;
                 self.window_height = size.height;
+                self.window_up = true;
                 for browser in self.tabs.iter_mut().flat_map(|tab| tab.panes.iter_mut()) {
                     browser.viewport_height = None;
                 }
@@ -2617,6 +2693,17 @@ impl App {
             }
             Message::Native(handles) => {
                 self.start_dnd(handles);
+                Task::none()
+            }
+            Message::Surface(handles) => {
+                // Once only: the compositor takes a second asking for the
+                // same window as an error, and ends the program for it.
+                if let (None, Some((display, surface))) = (&self.blur, handles) {
+                    // SAFETY: these are the live window's own display and
+                    // surface, handed over by the window toolkit, and the
+                    // window lasts as long as the program does.
+                    self.blur = unsafe { crate::blur::Blur::start(display, surface) };
+                }
                 Task::none()
             }
             Message::DragBegin(pressed_at) => {

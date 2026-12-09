@@ -580,6 +580,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "wayland-client",
+ "wayland-protocols",
  "wl-clipboard-rs",
 ]
 

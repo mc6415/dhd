@@ -89,6 +89,7 @@ wins over whatever the theme says**, and a key left out is the theme's to set. S
 | `row_height` | number, 12 to 200 | `28` | Height of a row in the file list and the sidebar: the density. |
 | `radius` | number, 0 to 24 | `7` | How round highlights and buttons are. `0` is square. |
 | `icons` | text | `"dhd"` | Where icons of files, folders and places come from: `"dhd"` for DHD's own drawings, tinted by the theme; `"desktop"` for your desktop's icon theme; or an installed theme by the name of its folder, such as `"breeze"` or `"Papirus"`. See [Icons](Icons.md). |
+| `blur` | true/false | `true` | Where a theme's background lets the desktop show, ask the desktop to blur it. `false` leaves it sharp. See [See-through windows](Themes.md#see-through-windows). |
 | `syntax` | text | `"auto"` | Colours for code in the preview pane. `"auto"` picks a dark or a light set to suit the surface colour; or name one, such as `"Nord"` or `"Dracula"`. A wrong name lists them all in the status bar. |
 
 The ten colours, each `#rgb`, `#rrggbb` or `#rrggbbaa`. The defaults shown are the built-in
