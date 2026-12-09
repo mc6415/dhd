@@ -623,3 +623,9 @@ Built in the order in `BRIEF.md`, one commit each, not pushed. Choices of mine a
   with `y`, then `p` in a real folder. `archives = "open"` gives the old behaviour. Things to
   try for real: a big `.tar.gz` (the first listing reads the whole file), a `.7z` and a `.rar`
   if you have them (tests cover zip and tar only), and an archive with a password.
+- **The grid** (done). `, g` in a folder of photos; `+` and `-` for size; `h`/`l` now move
+  along the row in a grid (`enter` and `backspace` open and go up). Things to judge by eye:
+  how the thumbnails look on your screen (they are made at 2× for HiDPI), whether 96 is the
+  right starting size, and whether `h`/`l` changing meaning in a grid feels right or wrong.
+  Thumbnails land in `~/.cache/thumbnails`, shared with Dolphin; a folder Dolphin has already
+  seen should fill in at once.

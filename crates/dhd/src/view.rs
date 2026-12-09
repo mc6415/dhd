@@ -28,6 +28,25 @@ use crate::style::Part;
 
 /// Rows rendered beyond each edge of the visible part of the file list.
 const OVERSCAN: usize = 4;
+/// In a grid: the room above a cell's picture, between it and the name,
+/// and under the name; and the gap round each cell.
+const CELL_TOP: f32 = 8.0;
+const CELL_GAP: f32 = 6.0;
+const CELL_BOTTOM: f32 = 6.0;
+const CELL_SPACE: f32 = 2.0;
+/// How many lines a name may take under its picture.
+const CELL_LINES: f32 = 2.0;
+
+/// The shape of a list drawn as a grid of icons.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Grid {
+    /// How many cells there are to a row.
+    pub columns: usize,
+    pub cell_width: f32,
+    pub cell_height: f32,
+    /// How many pixels across the pictures are.
+    pub icon: f32,
+}
 const SIDE_PADDING: f32 = 12.0;
 /// How far the rounded highlight of a row stops short of the pane's edges.
 const PILL_INSET: f32 = 6.0;
@@ -1117,6 +1136,80 @@ impl App {
         panes.get(index.min(panes.len() - 1)).map(|pane| pane.id)
     }
 
+    /// How far from the window's left edge a file list begins, worked out
+    /// as [`Self::pane_at`] works out which list is where.
+    pub(crate) fn pane_left(&self, id: crate::browser::BrowserId) -> Option<f32> {
+        let layout = &self.config.layout;
+        let side = |pane: &Pane| match pane {
+            Pane::Sidebar => layout.sidebar_width + 1.0,
+            Pane::Preview => layout.preview_width + 1.0,
+            Pane::Files => 0.0,
+        };
+        let before: f32 = layout
+            .panes
+            .iter()
+            .take_while(|pane| **pane != Pane::Files)
+            .map(side)
+            .sum();
+        let width = self.window_width - layout.panes.iter().map(side).sum::<f32>();
+        let panes = &self.tab().panes;
+        if !self.tab().is_split() && layout.mode == Mode::Miller {
+            return (self.tab().browser().id == id).then_some(before + layout.parent_width + 1.0);
+        }
+        let index = panes.iter().position(|pane| pane.id == id)?;
+        Some(before + width / panes.len() as f32 * index as f32)
+    }
+
+    /// The shape of the grid a list is drawn as, when it is drawn as one.
+    pub(crate) fn grid(&self, browser: &Browser) -> Option<Grid> {
+        if self.view_for(&browser.cwd) != dhd_config::View::Grid {
+            return None;
+        }
+        let icon = self.grid_icon as f32;
+        let room = (self.list_width() - 2.0 * PILL_INSET - SCROLLBAR_GUTTER).max(1.0);
+        // Room for the picture, and for a name to be told from the next.
+        let least = (icon + 4.0 * CELL_TOP).max(self.style.font_size * 7.0);
+        let columns = ((room / least) as usize).max(1);
+        Some(Grid {
+            columns,
+            cell_width: room / columns as f32,
+            cell_height: CELL_TOP
+                + icon
+                + CELL_GAP
+                + CELL_LINES * self.name_line()
+                + CELL_BOTTOM
+                + 2.0 * CELL_SPACE,
+            icon,
+        })
+    }
+
+    /// The height of a line of a name under its picture.
+    fn name_line(&self) -> f32 {
+        (self.style.font_size * 1.3).ceil()
+    }
+
+    /// The thing in a list at this place in the window, if one is there:
+    /// the row of a list, the cell of a grid.
+    pub(crate) fn entry_at(&self, pane: &Browser, at: Point) -> Option<usize> {
+        let top = self.list_top();
+        if at.y < top || at.y >= top + self.viewport_height(pane) {
+            return None;
+        }
+        let down = at.y - top + pane.scroll_y;
+        let index = match self.grid(pane) {
+            None => (down / self.style.row_height) as usize,
+            Some(grid) => {
+                let across = at.x - self.pane_left(pane.id)? - PILL_INSET;
+                let column = (across / grid.cell_width) as usize;
+                if across < 0.0 || column >= grid.columns {
+                    return None;
+                }
+                (down / grid.cell_height) as usize * grid.columns + column
+            }
+        };
+        (index < pane.entries.len()).then_some(index)
+    }
+
     /// The folder each line of the sidebar stands for, from the top as
     /// [`Self::sidebar`] draws them: nothing for a heading, or for a drive
     /// that is not mounted.
@@ -2143,6 +2236,7 @@ impl App {
                 .interaction(mouse::Interaction::Pointer)
                 .on_press(Message::SortBy(sort))
         };
+        let grid = self.grid(browser);
         let mut titles = row![click(
             container(title("Name", dhd_config::Sort::Name))
                 .padding(Padding {
@@ -2155,6 +2249,33 @@ impl App {
         )]
         .spacing(SIDE_PADDING)
         .align_y(Alignment::Center);
+        // A grid has no columns to head: the titles are only what it can
+        // be sorted by, side by side.
+        if grid.is_some() {
+            titles = row![
+                click(
+                    title("Name", dhd_config::Sort::Name).into(),
+                    dhd_config::Sort::Name
+                ),
+                click(
+                    title("Size", dhd_config::Sort::Size).into(),
+                    dhd_config::Sort::Size
+                ),
+                click(
+                    title("Modified", dhd_config::Sort::Modified).into(),
+                    dhd_config::Sort::Modified
+                ),
+            ]
+            .spacing(SIDE_PADDING * 1.5)
+            .align_y(Alignment::Center);
+        }
+        let columns = match grid {
+            Some(_) => Columns {
+                size: false,
+                date: false,
+            },
+            None => columns,
+        };
         if columns.size {
             titles = titles.push(click(
                 title("Size", dhd_config::Sort::Size)
@@ -2188,7 +2309,11 @@ impl App {
                 .into()
         } else {
             let id = browser.id;
-            scrollable(self.visible_rows(browser, focused))
+            let rows = match grid {
+                Some(grid) => self.visible_cells(browser, focused, grid),
+                None => self.visible_rows(browser, focused),
+            };
+            scrollable(rows)
                 .id(browser.scroll_id())
                 .on_scroll(move |viewport| Message::Scrolled {
                     browser: id,
@@ -2252,6 +2377,210 @@ impl App {
             rows = rows.push(self.file_row(browser, focused, first + index, entry));
         }
         rows.push(Space::new().height((total - last) as f32 * row_height))
+    }
+
+    /// As [`Self::visible_rows`], for a grid: only the rows of cells near
+    /// what is in sight are built.
+    fn visible_cells<'a>(
+        &'a self,
+        browser: &'a Browser,
+        focused: bool,
+        grid: Grid,
+    ) -> Column<'a, Message> {
+        let rows = browser.entries.len().div_ceil(grid.columns);
+        let first = ((browser.scroll_y / grid.cell_height) as usize)
+            .saturating_sub(1)
+            .min(rows);
+        let visible = (self.viewport_height(browser) / grid.cell_height).ceil() as usize + 2;
+        let last = (first + visible).min(rows);
+
+        let mut lines = Column::new().width(Length::Fill).padding(Padding {
+            left: PILL_INSET,
+            right: PILL_INSET + SCROLLBAR_GUTTER,
+            ..Padding::ZERO
+        });
+        lines = lines.push(Space::new().height(first as f32 * grid.cell_height));
+        for line in first..last {
+            let mut cells = Row::new().width(Length::Fill).height(grid.cell_height);
+            for column in 0..grid.columns {
+                let index = line * grid.columns + column;
+                cells = cells.push(match browser.entries.get(index) {
+                    Some(entry) => self.grid_cell(browser, focused, index, entry, grid),
+                    // The last row may be short.
+                    None => Space::new().width(Length::FillPortion(1)).into(),
+                });
+            }
+            lines = lines.push(cells);
+        }
+        lines.push(Space::new().height((rows - last) as f32 * grid.cell_height))
+    }
+
+    /// One thing in a grid: its picture or icon, and its name under it.
+    /// It is a `row` to the theme, with a row's states.
+    fn grid_cell<'a>(
+        &'a self,
+        browser: &'a Browser,
+        focused: bool,
+        index: usize,
+        entry: &'a Entry,
+        grid: Grid,
+    ) -> Element<'a, Message> {
+        let marked = browser.marked.contains(&entry.path);
+        let mut states: Vec<&str> = Vec::with_capacity(5);
+        if index == browser.cursor {
+            states.push("selected");
+        }
+        if !focused {
+            states.push("unfocused");
+        }
+        if marked {
+            states.push("marked");
+        }
+        if entry.is_dir {
+            states.push("folder");
+        }
+        if self.hover == Some(Hover::Row(browser.id, index)) {
+            states.push("hover");
+        }
+        if self.drop_over == Some((browser.id, Some(index))) {
+            states.push("drop");
+        }
+        let row: [Node<'_>; 2] = [("files", &[]), ("row", &states)];
+        let look = self.part(&row);
+        let inside = |leaf: &'static str| self.part(&[row[0], row[1], (leaf, &[])]);
+
+        // The picture of what the file holds, where there is one.
+        let drawn = inside("icon");
+        let thumb = self
+            .thumbs
+            .get(&entry.path)
+            .and_then(|thumb| thumb.handle.clone());
+        let picture: Element<'a, Message> = match thumb {
+            Some(handle) => iced::widget::image(handle)
+                .width(grid.icon)
+                .height(grid.icon)
+                .content_fit(iced::ContentFit::Contain)
+                .into(),
+            None => self.big_icon(entry, drawn.color, grid.icon),
+        };
+        let mut pictured = Stack::new().push(
+            container(picture)
+                .width(Length::Fill)
+                .height(grid.icon)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        );
+        // A tick in the corner once it is marked.
+        if marked {
+            let under = self.part(&[row[0]]);
+            pictured = pictured.push(
+                container(self.icon(Icon::Check, drawn.color))
+                    .padding(3)
+                    .style(move |_| container::Style {
+                        background: under.fill(),
+                        border: border::rounded(999.0),
+                        ..container::Style::default()
+                    }),
+            );
+        }
+
+        let name_look = inside("name");
+        let found = self
+            .active_query()
+            .and_then(|query| search::find(&entry.name, query));
+        let name: Element<'a, Message> = match found {
+            Some(range) => {
+                let spans: Vec<text::Span<'a, (), iced::Font>> = vec![
+                    span(&entry.name[..range.start]),
+                    marked_span(&entry.name[range.clone()], &inside("match")),
+                    span(&entry.name[range.end..]),
+                ];
+                rich_text(spans)
+                    .size(name_look.sized(0.0))
+                    .font(name_look.font)
+                    .color(name_look.color)
+                    .width(Length::Fill)
+                    .align_x(text::Alignment::Center)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .into()
+            }
+            None => self
+                .words(&name_look, entry.name.as_str())
+                .width(Length::Fill)
+                .align_x(text::Alignment::Center)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .into(),
+        };
+        // A name longer than its lines is cut off there.
+        let name = container(name)
+            .width(Length::Fill)
+            .height(CELL_LINES * self.name_line())
+            .clip(true);
+
+        let pill = container(column![pictured, name].spacing(CELL_GAP))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: CELL_TOP,
+                bottom: CELL_BOTTOM,
+                left: 4.0,
+                right: 4.0,
+            })
+            .clip(true)
+            .style(move |_| container::Style {
+                background: look.fill(),
+                border: look.border,
+                ..container::Style::default()
+            });
+        let cell = container(pill)
+            .width(Length::FillPortion(1))
+            .height(grid.cell_height)
+            .padding(CELL_SPACE);
+
+        let browser = browser.id;
+        mouse_area(cell)
+            .on_press(Message::RowPressed { browser, index })
+            .on_double_click(Message::RowOpened { browser, index })
+            .on_right_press(Message::MenuOpen(crate::app::MenuOn::Row {
+                browser,
+                index,
+            }))
+            .on_move(move |_| Message::Hovered(Hover::Row(browser, index)))
+            .on_exit(Message::Unhovered(Hover::Row(browser, index)))
+            .into()
+    }
+
+    /// The icon of a thing in a grid, `side` pixels across: the desktop's
+    /// at that size, or DHD's own drawn a little smaller, being a line
+    /// drawing that grows heavy.
+    fn big_icon<'a>(&self, entry: &Entry, color: Color, side: f32) -> Element<'a, Message> {
+        let themed = self.desktop_icons.as_ref().and_then(|desktop| {
+            if entry.is_dir {
+                desktop.folder(side as u32)
+            } else {
+                desktop.file(&entry.name, side as u32)
+            }
+        });
+        match themed {
+            Some(crate::icons::Shown::Drawing(handle)) => {
+                svg(handle).width(side).height(side).into()
+            }
+            Some(crate::icons::Shown::Picture(handle)) => {
+                iced::widget::image(handle).width(side).height(side).into()
+            }
+            None => {
+                let icon = match entry.is_dir {
+                    true => Icon::Folder,
+                    false => Icon::for_file(&entry.name),
+                };
+                let small = (side * 0.6).round();
+                svg(icon.handle())
+                    .width(small)
+                    .height(small)
+                    .style(move |_, _| svg::Style { color: Some(color) })
+                    .into()
+            }
+        }
     }
 
     /// The Miller column: the names in the parent folder, with the current

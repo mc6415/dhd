@@ -237,6 +237,47 @@ dirs_first = true
 sort_scope = "folder"    # "everywhere": one order for every folder, until DHD closes
 ```
 
+## The grid
+
+`, g` (`ctrl+shift+g`) shows the folder you are in as a grid of icons instead of a list, and
+again turns it back. "Show as a grid" in the folder's menu does the same. A folder you switch
+stays switched, this run and the next: a folder of photos can be a grid while the rest are
+lists. The folders switched are kept in `~/.local/state/dhd/views`. To have every folder start
+as a grid:
+
+```toml
+[layout]
+view = "grid"
+grid_icon_size = 96
+```
+
+**Pictures of what files hold.** Pictures and drawings show themselves, a PDF its first page,
+a video a frame (PDFs need `pdftoppm`, videos `ffmpegthumbnailer`). Everything else has its
+icon. The pictures are made in the background for what is in sight, and kept in
+`~/.cache/thumbnails`: the store your desktop's other programs use, so one that Dolphin or
+Gwenview made is not made again, and the other way round. None are made on servers and
+phones, where reading every file would be slow, nor inside archives.
+`[general] thumbnails = false` turns them off.
+
+**Size.** `+` and `-` (`ctrl+=`, `ctrl+-`) step the icons through 48, 64, 96, 128, 192 and
+256 pixels, for this run. `grid_icon_size` is where they start.
+
+**Keys.** A grid has left and right as well as up and down:
+
+| | Vim | Conventional |
+| --- | --- | --- |
+| Along the row | `h`, `l`, `left`, `right` | `left`, `right` |
+| Up and down a row | `k`, `j`, `up`, `down` | `up`, `down` |
+| Open, or go into a folder | `enter` | `enter` |
+| Up to the parent folder | `backspace` | `backspace`, `alt+up` |
+
+So in the vim keys `h` and `l` change their meaning in a grid: there they move along the row,
+and `backspace` and `enter` do what `h` and `l` do in a list. The end of a row leads on to
+the start of the next. Everything else is as in a list: marks, search, filter, the menus,
+dragging, and sorting, by the keys or by the three titles above the grid.
+
+A grid shows names only. Sizes and dates are in the preview pane and the status bar.
+
 ## Folder sizes
 
 The size column says what each folder holds: the sizes of every file in it, all the way down,

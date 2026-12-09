@@ -36,8 +36,10 @@ const SLOW: [u32; 9] = [
     0x7461_636F, // OCFS2
 ];
 
-/// Whether folders here are worth adding up.
-fn is_slow(folder: &Path) -> bool {
+/// Whether this folder is somewhere slow to read from: on a server or a
+/// phone, or not on a drive at all. Folders there are not added up, and no
+/// pictures are made of the files.
+pub fn is_slow(folder: &Path) -> bool {
     let Ok(stat) = rustix::fs::statfs(folder) else {
         return false;
     };

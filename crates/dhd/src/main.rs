@@ -80,6 +80,8 @@ pub struct Args {
     /// Directory for what can be made again: files unpacked from archives
     /// to be looked at.
     pub cache_dir: Option<PathBuf>,
+    /// The desktop's store of thumbnails, shared with its other programs.
+    pub thumbs_dir: Option<PathBuf>,
     /// The GTK 4 stylesheet whose colours are followed (Matugen and the
     /// like write them there).
     pub gtk_css: Option<PathBuf>,
@@ -254,6 +256,7 @@ impl Args {
             config_path: config_path.or_else(dhd_config::Config::default_path),
             state_dir: state_dir.or_else(|| dirs::state_dir().map(|dir| dir.join("dhd"))),
             cache_dir: dirs::cache_dir().map(|dir| dir.join("dhd")),
+            thumbs_dir: dirs::cache_dir().map(|dir| dir.join("thumbnails")),
             gtk_css: dirs::config_dir().map(|dir| dir.join("gtk-4.0").join("gtk.css")),
             apps: dhd_core::apps::Sources::system(),
             icons: dhd_core::icontheme::Sources::system(),

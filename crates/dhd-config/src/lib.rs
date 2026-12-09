@@ -165,6 +165,9 @@ pub struct General {
     pub folder_sizes: bool,
     /// What opening an archive does.
     pub archives: Archives,
+    /// Whether the grid shows pictures of what files hold, kept in the
+    /// desktop's shared thumbnail store.
+    pub thumbnails: bool,
 }
 
 /// The archive kinds `general.archive_format` accepts.
@@ -205,6 +208,7 @@ impl Default for General {
             notify: true,
             notify_after: 5,
             folder_sizes: true,
+            thumbnails: true,
             archives: Archives::Browse,
         }
     }
@@ -232,6 +236,20 @@ pub enum Mode {
     Miller,
 }
 
+/// How a file list is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    /// A line each, with size and date.
+    #[default]
+    List,
+    /// A grid of icons, with pictures of what the files hold.
+    Grid,
+}
+
+/// The icon sizes the grid steps through.
+pub const GRID_ICON_SIZES: [u32; 6] = [48, 64, 96, 128, 192, 256];
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Layout {
@@ -243,6 +261,10 @@ pub struct Layout {
     pub preview_width: f32,
     /// Width of the parent-folder column in `miller` mode.
     pub parent_width: f32,
+    /// How folders are shown that have not been switched with the keys.
+    pub view: View,
+    /// How many pixels across the icons of the grid are, to start with.
+    pub grid_icon_size: u32,
 }
 
 impl Default for Layout {
@@ -253,6 +275,8 @@ impl Default for Layout {
             sidebar_width: 180.0,
             preview_width: 300.0,
             parent_width: 200.0,
+            view: View::List,
+            grid_icon_size: 96,
         }
     }
 }
@@ -276,6 +300,9 @@ impl Layout {
             if !(60.0..=2000.0).contains(&width) {
                 return Err(format!("layout.{name} must be between 60 and 2000"));
             }
+        }
+        if !(32..=512).contains(&self.grid_icon_size) {
+            return Err("layout.grid_icon_size must be between 32 and 512".to_string());
         }
         Ok(())
     }

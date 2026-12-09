@@ -302,6 +302,13 @@ a guest share.
 Previews of PDFs need `pdftoppm`, of videos `ffmpegthumbnailer`, of archives `bsdtar`. Without
 the tool, the preview pane says so.
 
+### A file in the grid has an icon and no picture
+
+Pictures are made for pictures and drawings, PDFs (with `pdftoppm`) and videos (with
+`ffmpegthumbnailer`), and not on servers or phones, nor inside archives. A file that could not
+be read as a picture keeps its icon until it changes. `[general] thumbnails = false` in the
+config turns them all off.
+
 ### No notification when a long copy ends
 
 DHD sends one only when its window is not the one in front and the job ran for `notify_after`

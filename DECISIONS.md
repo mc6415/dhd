@@ -939,3 +939,34 @@ left to me in each, marked **(Claude)**.
 - Folder sizes are not shown inside archives, though the listing could give them cheaply.
 - Listing gives up after a minute. There is no way to stop it sooner by leaving: the listing
   of a folder has no stop of its own yet.
+
+### The grid **(Claude)**
+
+- The view is a folder's own, as the sort order is: `, g` switches the folder in front and it
+  stays switched (`~/.local/state/dhd/views`). `layout.view` says how the rest are shown.
+  There is no "everywhere" scope for the keys, as sorting has: set `view = "grid"` for that.
+- **`h` and `l` in a grid move along the row.** They cannot both do that and go up and in.
+  Two new actions, `left_or_parent` and `right_or_open`, are what `h`, `l` and the arrows are
+  bound to in the vim keys: left and right in a grid, up and in in a list. `enter` and
+  `backspace` are open and parent everywhere. (vifm's `lsview` does the same.) In the
+  conventional keys the arrows are bound to plain `cursor_left` and `cursor_right`, which do
+  nothing in a list, so that `right` never opens anything there.
+- A cell is a `.files .row` to themes, with the same states, so every theme works with the
+  grid unchanged. The price: a theme cannot style cells apart from rows.
+- Thumbnails follow the freedesktop thumbnail spec: `~/.cache/thumbnails/{normal,large,
+  x-large}/<md5 of the file's address>.png`, with the address and the file's date inside.
+  The size made is the smallest that is sharp at twice the icon's size, for HiDPI screens.
+  MD5 is written out in `thumbs.rs` (40 lines, tested against the known answers) rather than
+  adding a dependency for naming files.
+- The spec's `fail/` folder (a note that a file cannot be thumbnailed) is not written. A file
+  that fails is remembered for the run and tried again the next.
+- Made three at a time, only for what is in sight, and not on slow filesystems (the same test
+  folder sizes use) or inside archives. Pictures of folders no longer on screen are dropped
+  from memory.
+- The grid has a strip of three sort titles where a list has column headings, so that sorting
+  by mouse works the same and the list begins at the same height either way.
+- The size of the icons is for the run; `grid_icon_size` is where it starts. Not remembered
+  between runs, and not per folder.
+- Names take two lines at most and are cut off after that, without an ellipsis.
+- DHD's own line-drawn icons are drawn at 60% of the cell's picture size: scaled to fill it
+  they grow heavy. Icons from the desktop's theme fill it.

@@ -25,13 +25,17 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `cursor_bottom` | Go to the last item | `G`, `end` | `end` |
 | `page_down` | A page down | `ctrl+d`, `pagedown` | `pagedown` |
 | `page_up` | A page up | `ctrl+u`, `pageup` | `pageup` |
+| `cursor_left` | Move left, in a [grid](Getting-around.md#the-grid). Nothing in a list | | `left` |
+| `cursor_right` | Move right, in a grid. Nothing in a list | | `right` |
+| `left_or_parent` | In a grid, move left. In a list, go up to the parent folder | `h`, `left` | |
+| `right_or_open` | In a grid, move right. In a list, go into the folder or open the file | `l`, `right` | |
 
 ## Going places
 
 | Action | Does | Vim | Conventional |
 | --- | --- | --- | --- |
-| `open` | Go into the folder under the cursor, or open the file | `l`, `right`, `enter` | `enter` |
-| `parent_dir` | Go up to the parent folder | `h`, `left`, `backspace` | `backspace`, `alt+up` |
+| `open` | Go into the folder under the cursor, or open the file | `enter` (and `l`, `right` in a list) | `enter` |
+| `parent_dir` | Go up to the parent folder | `backspace` (and `h`, `left` in a list) | `backspace`, `alt+up` |
 | `back` | Go back to where you were | `H` | `alt+left` |
 | `forward` | Go forward again | `L` | `alt+right` |
 | `go_home` | Go to your home folder | `g h` | `alt+home` |
@@ -117,6 +121,9 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | --- | --- | --- | --- |
 | `toggle_hidden` | Show or hide hidden files | `.` | `ctrl+h` |
 | `toggle_preview` | Show or hide the preview pane, for this run | `, p` | `f11` |
+| `toggle_grid` | Show this folder as a grid of icons, or as a list again | `, g` | `ctrl+shift+g` |
+| `grid_bigger` | Bigger icons in the grid, for this run | `+`, `=` | `ctrl++`, `ctrl+=` |
+| `grid_smaller` | Smaller icons in the grid, for this run | `-` | `ctrl+-` |
 | `sort_name` | Sort by name; again to turn it round | `, n` | `ctrl+1` |
 | `sort_size` | Sort by size; again to turn it round | `, s` | `ctrl+2` |
 | `sort_modified` | Sort by date modified; again to turn it round | `, m` | `ctrl+3` |

@@ -157,6 +157,7 @@ impl Harness {
             config_path: Some(config.clone()),
             state_dir: Some(dir.path().join("state")),
             cache_dir: Some(dir.path().join("cache")),
+            thumbs_dir: Some(dir.path().join("thumbnails")),
             // Never the real desktop's colours: a file tests can write.
             gtk_css: Some(dir.path().join("gtk-4.0/gtk.css")),
             // Never the real desktop's applications: folders tests can fill.
@@ -224,6 +225,7 @@ impl Harness {
             config_path: Some(self.config.clone()),
             state_dir: Some(self.state.clone()),
             cache_dir: Some(dir.join("cache")),
+            thumbs_dir: Some(dir.join("thumbnails")),
             gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
             apps: dhd_core::apps::Sources {
                 data_dirs: vec![dir.join("share")],
@@ -362,6 +364,8 @@ fn key_message(token: &str, captured: bool) -> Message {
         "down" => Some(Named::ArrowDown),
         "left" => Some(Named::ArrowLeft),
         "right" => Some(Named::ArrowRight),
+        "home" => Some(Named::Home),
+        "end" => Some(Named::End),
         "f2" => Some(Named::F2),
         "f3" => Some(Named::F3),
         "f5" => Some(Named::F5),
@@ -5826,6 +5830,7 @@ fn everything_wrong_with_the_config_is_said_at_once() {
         config_path: Some(h.config.clone()),
         state_dir: Some(h.state.clone()),
         cache_dir: Some(dir.join("cache")),
+        thumbs_dir: Some(dir.join("thumbnails")),
         gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
         apps: dhd_core::apps::Sources::default(),
         icons: dhd_core::icontheme::Sources::default(),
@@ -7237,6 +7242,219 @@ fn menu_titles_after(h: &mut Harness, keys: &str) -> Vec<String> {
     let titles = menu_titles(h);
     h.keys("esc");
     titles
+}
+
+/// Writes a picture, for the grid to show small.
+fn photo(at: &Path, width: u32, height: u32, tint: [u8; 3]) {
+    let mut pixels = image::RgbaImage::new(width, height);
+    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+        let shade = ((x + y) * 255 / (width + height)) as u8;
+        *pixel = image::Rgba([
+            tint[0].saturating_add(shade / 3),
+            tint[1].saturating_add(shade / 3),
+            tint[2].saturating_add(shade / 3),
+            255,
+        ]);
+    }
+    pixels.save(at).unwrap();
+}
+
+#[test]
+fn a_folder_is_shown_as_a_grid_of_icons() {
+    let mut h = Harness::new();
+    for n in 0..40 {
+        fs::write(h.root.join(format!("file-{n:02}.txt")), "").unwrap();
+    }
+    photo(&h.root.join("a-photo.png"), 400, 200, [40, 90, 160]);
+    fs::write(h.root.join("a-wreck.png"), "not a picture").unwrap();
+    h.keys("ctrl+r");
+    assert!(h.app.grid(h.app.browser()).is_none());
+    assert!(h.app.thumbs.is_empty(), "a list has no pictures to make");
+
+    h.keys(", g");
+    let grid = h.app.grid(h.app.browser()).expect("it is a grid now");
+    let columns = grid.columns;
+    let total = h.names().len();
+    assert!(
+        columns > 1 && total > 3 * columns,
+        "{columns} across, {total} things"
+    );
+
+    // Left and right go along the row, and on to the next; up and down
+    // keep to the column.
+    h.keys("g g");
+    assert_eq!(h.app.browser().cursor, 0);
+    h.keys("k h");
+    assert_eq!(h.app.browser().cursor, 0, "there is nowhere further to go");
+    h.keys("l l");
+    assert_eq!(h.app.browser().cursor, 2);
+    h.keys("j");
+    assert_eq!(h.app.browser().cursor, columns + 2);
+    h.keys("h h h");
+    assert_eq!(
+        h.app.browser().cursor,
+        columns - 1,
+        "round the end of the row"
+    );
+    h.keys("down right left up");
+    assert_eq!(h.app.browser().cursor, columns - 1);
+    // Down from above a short last row lands on the last thing.
+    h.keys("G");
+    assert_eq!(h.app.browser().cursor, total - 1);
+    let last_row = (total - 1) / columns;
+    h.app.browser_mut().cursor = (last_row - 1) * columns + columns - 1;
+    h.keys("j");
+    assert_eq!(h.app.browser().cursor / columns, last_row);
+    h.keys("j");
+    assert_eq!(h.app.browser().cursor / columns, last_row);
+    // A page is whole rows.
+    h.keys("g g l ctrl+d");
+    assert_eq!(h.app.browser().cursor % columns, 1);
+    assert!(h.app.browser().cursor > columns);
+
+    // Nothing was opened or gone into by going right; enter still does.
+    assert!(OPENED.with_borrow(Vec::is_empty));
+    assert_eq!(h.app.browser().cwd, h.root);
+    h.cursor_to("alpha");
+    h.keys("enter");
+    assert_eq!(h.app.browser().cwd, h.root.join("alpha"));
+    // This folder was not switched: here the keys go up and in.
+    assert!(h.app.grid(h.app.browser()).is_none());
+    h.keys("h");
+    assert_eq!(h.app.browser().cwd, h.root);
+    assert_eq!(h.under_cursor(), "alpha");
+    h.keys("backspace");
+    assert_eq!(h.app.browser().cwd, h.root.parent().unwrap());
+    h.send(Message::GoTo(h.root.clone()));
+
+    // What is where in the window: the middle of each cell is that cell.
+    let grid = h.app.grid(h.app.browser()).unwrap();
+    let left = h.app.pane_left(h.app.browser().id).unwrap();
+    let top = h.app.list_top();
+    for index in [0, 1, columns - 1, columns, columns + 2] {
+        let at = Point::new(
+            left + 6.0 + ((index % columns) as f32 + 0.5) * grid.cell_width,
+            top + ((index / columns) as f32 + 0.5) * grid.cell_height - h.app.browser().scroll_y,
+        );
+        assert_eq!(h.app.entry_at(h.app.browser(), at), Some(index));
+    }
+
+    // The picture has a picture, kept where the desktop keeps them. What
+    // only looks like one by its name has its icon, and is not tried
+    // again.
+    let photo_path = h.root.join("a-photo.png");
+    assert!(h.app.thumbs[&photo_path].handle.is_some());
+    assert!(h.app.thumbs[&h.root.join("a-wreck.png")].handle.is_none());
+    assert!(!h.app.thumbs.contains_key(&h.root.join("file-00.txt")));
+    let store = h.config.parent().unwrap().join("thumbnails");
+    let kept = dhd_core::thumbs::place(&store, &photo_path, dhd_core::thumbs::Size::Large);
+    assert!(kept.is_file(), "{}", kept.display());
+    let _ = h.app.view();
+
+    // Bigger icons, fewer across; and no bigger than the biggest.
+    assert_eq!(h.app.grid_icon, 96);
+    h.keys("+");
+    assert_eq!(h.app.grid_icon, 128);
+    assert!(h.app.grid(h.app.browser()).unwrap().columns < columns);
+    h.keys("+ + + +");
+    assert_eq!(h.app.grid_icon, 256);
+    assert_eq!(h.app.status.text, "The icons are as big as they go");
+    h.keys("- - - - - - -");
+    assert_eq!(h.app.grid_icon, 48);
+    assert_eq!(h.app.status.text, "The icons are as small as they go");
+    let _ = h.app.view();
+
+    // The folder is a grid the next time too, and its neighbours are not.
+    assert_eq!(
+        fs::read_to_string(h.state.join("views")).unwrap(),
+        format!("grid\t{}\n", h.root.display())
+    );
+    h.reopen();
+    assert!(h.app.grid(h.app.browser()).is_some());
+    assert_eq!(h.app.grid_icon, 96, "the size was for that run");
+    h.keys(", g");
+    assert!(h.app.grid(h.app.browser()).is_none());
+    assert_eq!(fs::read_to_string(h.state.join("views")).unwrap(), "");
+    h.keys("+");
+    assert_eq!(
+        h.app.status.text,
+        "That is for the grid: , g shows this folder as one"
+    );
+
+    // Grids everywhere, by the config; this folder switched to a list.
+    h.write_config("[layout]\nview = \"grid\"\ngrid_icon_size = 64\n");
+    assert!(h.app.grid(h.app.browser()).is_some());
+    assert_eq!(h.app.grid_icon, 64);
+    h.keys(", g");
+    assert!(h.app.grid(h.app.browser()).is_none());
+    assert_eq!(
+        fs::read_to_string(h.state.join("views")).unwrap(),
+        format!("list\t{}\n", h.root.display())
+    );
+    h.cursor_to("alpha");
+    h.keys("l");
+    assert!(h.app.grid(h.app.browser()).is_some());
+
+    // Without pictures, none are made.
+    h.write_config("[general]\nthumbnails = false\n[layout]\nview = \"grid\"\n");
+    photo(&h.root.join("alpha/another.png"), 50, 50, [160, 60, 60]);
+    h.keys("ctrl+r");
+    assert_eq!(h.names(), ["another.png", "inner.txt"]);
+    assert!(!h.app.thumbs.contains_key(&h.root.join("alpha/another.png")));
+    let _ = h.app.view();
+}
+
+#[test]
+fn the_arrows_go_along_a_grid_and_nowhere_in_a_list() {
+    let mut h = Harness::new();
+    h.write_config("[keymap]\npreset = \"conventional\"\n");
+    h.cursor_to("alpha");
+    h.keys("right");
+    assert_eq!(h.app.browser().cwd, h.root, "right opens nothing in a list");
+    h.keys("left");
+    assert_eq!(h.app.browser().cwd, h.root);
+    h.keys("ctrl+G");
+    assert!(h.app.grid(h.app.browser()).is_some());
+    h.keys("home right right left");
+    assert_eq!(h.app.browser().cursor, 1);
+    h.keys("ctrl+=");
+    assert_eq!(h.app.grid_icon, 128);
+    h.keys("ctrl+-");
+    assert_eq!(h.app.grid_icon, 96);
+    h.keys("enter");
+    assert_eq!(h.app.browser().cwd, h.root.join("beta"));
+}
+
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn renders_screenshots_of_the_grid() {
+    let mut h = Harness::new();
+    fs::remove_file(h.root.join("three.tar.gz")).unwrap();
+    for (name, size, tint) in [
+        ("harbour.png", (640, 400), [30, 80, 150]),
+        ("orchard.png", (400, 640), [60, 130, 60]),
+        ("sunset over the long sands.png", (600, 600), [170, 80, 40]),
+        ("street.png", (800, 300), [110, 70, 140]),
+    ] {
+        photo(&h.root.join(name), size.0, size.1, tint);
+    }
+    fs::write(h.root.join("notes.md"), "# Notes\n").unwrap();
+    fs::write(
+        h.root
+            .join("a-very-long-name-that-goes-on-and-on-for-lines.txt"),
+        "",
+    )
+    .unwrap();
+    h.keys("ctrl+r , g");
+    h.cursor_to("orchard.png");
+    h.keys("space");
+    h.cursor_to("harbour.png");
+    shoot(&h, "grid");
+    h.keys("+");
+    shoot(&h, "grid-bigger");
+    h.keys("- -");
+    h.keys("w");
+    shoot(&h, "grid-split");
 }
 
 #[test]

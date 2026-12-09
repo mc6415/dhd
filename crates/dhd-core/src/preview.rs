@@ -117,6 +117,35 @@ fn kind_of(path: &Path) -> Kind {
     }
 }
 
+/// Whether a file of this name has a picture to show small in a grid: it
+/// is a picture or a drawing, or has a first page or a frame to show.
+pub fn has_thumbnail(name: &str) -> bool {
+    matches!(
+        kind_of(Path::new(name)),
+        Kind::Picture | Kind::Drawing | Kind::Pdf | Kind::Video
+    )
+}
+
+/// The picture of a file, shrunk to fit a square of `side` pixels. `None`
+/// for a file that has none, or whose picture cannot be read.
+pub fn thumbnail(path: &Path, side: u32) -> Option<Picture> {
+    let limits = Limits {
+        picture_side: side,
+        ..Limits::default()
+    };
+    let made = match kind_of(path) {
+        Kind::Picture => picture(path, &limits),
+        Kind::Drawing => drawing(path, &limits)?,
+        Kind::Pdf => pdf(path, &limits),
+        Kind::Video => video(path, &limits),
+        Kind::Archive | Kind::Unknown => return None,
+    };
+    match made {
+        Preview::Picture(picture) => Some(picture),
+        _ => None,
+    }
+}
+
 /// Builds the preview for `path`. `options` decides which names of a folder
 /// are shown and in what order.
 pub fn load(path: &Path, options: &ListOptions, limits: &Limits) -> Preview {

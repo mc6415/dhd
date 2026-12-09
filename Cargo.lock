@@ -601,6 +601,7 @@ dependencies = [
  "dirs",
  "image",
  "nucleo-matcher",
+ "png 0.18.1",
  "regex",
  "resvg",
  "rustix 1.1.6",

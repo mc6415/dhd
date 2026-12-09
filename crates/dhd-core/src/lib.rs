@@ -27,6 +27,7 @@ pub mod run;
 pub mod search;
 pub mod sizes;
 pub mod space;
+pub mod thumbs;
 pub mod undo;
 pub mod walk;
 

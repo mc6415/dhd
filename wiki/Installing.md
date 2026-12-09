@@ -47,8 +47,8 @@ Optional, each for one thing. Without it, that thing is missing and the rest wor
 | a Vulkan loader and driver | drawing on the graphics card; without it DHD draws on the processor |
 | `udisksctl` (UDisks2) | mounting and ejecting drives |
 | kio-fuse (asked through `busctl`), or `gio` with gvfs | connecting to servers (SFTP, SMB, …) |
-| `pdftoppm` (poppler) | previews of PDFs |
-| `ffmpegthumbnailer` | previews of videos |
+| `pdftoppm` (poppler) | previews of PDFs, and their pictures in the grid |
+| `ffmpegthumbnailer` | previews of videos, and their pictures in the grid |
 | `notify-send` (libnotify) | a notification when a long operation ends out of sight |
 | xdg-desktop-portal | Open/Save dialogs of other programs through DHD |
 | a terminal | "open a terminal here" and running a program in a terminal |
@@ -202,6 +202,7 @@ given with `--state-dir`). Each is a small text file and can be deleted at any t
 | `servers` | the addresses of servers you connected to, without passwords |
 | `letters` | the folders given a letter |
 | `sorts` | the sort order chosen for a folder |
+| `views` | the folders switched to a grid, or to a list |
 | `open-with` | the applications last chosen in "open with" |
 | `theme` | the theme picked in the theme picker |
 | `session` | the tabs and splits the last run closed with; written only with `restore_tabs = true` |
@@ -213,6 +214,9 @@ not to a folder of DHD's own.
 Files you look at or open from inside an archive are unpacked into `~/.cache/dhd/unpacked/`,
 in a folder for each run of DHD that is emptied when that run ends (what a crash leaves is
 cleared at the next start). Nothing else is cached there.
+
+The pictures the grid shows are kept in `~/.cache/thumbnails`, the desktop's shared store.
+It belongs to every program that uses it, so uninstalling DHD leaves it alone.
 
 `portal.sh enable` writes `~/.config/xdg-desktop-portal/<desktop>-portals.conf`, marked on its
 first line as DHD's.

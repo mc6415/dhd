@@ -50,6 +50,10 @@ actions! {
     CursorBottom, "cursor_bottom", "Go to last item";
     PageDown, "page_down", "Page down";
     PageUp, "page_up", "Page up";
+    CursorLeft, "cursor_left", "Move left, in a grid";
+    CursorRight, "cursor_right", "Move right, in a grid";
+    LeftOrParent, "left_or_parent", "Move left in a grid; in a list, go to parent folder";
+    RightOrOpen, "right_or_open", "Move right in a grid; in a list, open";
     Open, "open", "Open";
     OpenWith, "open_with", "Open with another application";
     OpenFolderWith, "open_folder_with", "Open this folder with an application";
@@ -91,6 +95,9 @@ actions! {
     Compress, "compress", "Compress to archive";
     ToggleHidden, "toggle_hidden", "Show or hide hidden files";
     TogglePreview, "toggle_preview", "Show or hide the preview pane";
+    ToggleGrid, "toggle_grid", "Show this folder as a grid of icons, or as a list";
+    GridBigger, "grid_bigger", "Bigger icons in the grid";
+    GridSmaller, "grid_smaller", "Smaller icons in the grid";
     SortName, "sort_name", "Sort by name";
     SortSize, "sort_size", "Sort by size";
     SortModified, "sort_modified", "Sort by date modified";
@@ -303,11 +310,11 @@ impl Preset {
                 ("pagedown", PageDown),
                 ("ctrl+u", PageUp),
                 ("pageup", PageUp),
-                ("l", Open),
-                ("right", Open),
+                ("l", RightOrOpen),
+                ("right", RightOrOpen),
                 ("enter", Open),
-                ("h", ParentDir),
-                ("left", ParentDir),
+                ("h", LeftOrParent),
+                ("left", LeftOrParent),
                 ("backspace", ParentDir),
                 ("g h", GoHome),
                 ("g d", Devices),
@@ -359,6 +366,10 @@ impl Preset {
                 ("E", Compress),
                 (".", ToggleHidden),
                 (", p", TogglePreview),
+                (", g", ToggleGrid),
+                ("+", GridBigger),
+                ("=", GridBigger),
+                ("-", GridSmaller),
                 ("ctrl+r", Refresh),
                 ("/", Search),
                 (", f", Filter),
@@ -383,6 +394,8 @@ impl Preset {
             Preset::Conventional => &[
                 ("down", CursorDown),
                 ("up", CursorUp),
+                ("left", CursorLeft),
+                ("right", CursorRight),
                 ("home", CursorTop),
                 ("end", CursorBottom),
                 ("pagedown", PageDown),
@@ -440,6 +453,10 @@ impl Preset {
                 ("ctrl+shift+e", Compress),
                 ("ctrl+h", ToggleHidden),
                 ("f11", TogglePreview),
+                ("ctrl+shift+g", ToggleGrid),
+                ("ctrl++", GridBigger),
+                ("ctrl+=", GridBigger),
+                ("ctrl+-", GridSmaller),
                 ("f5", Refresh),
                 ("ctrl+f", Search),
                 ("ctrl+i", Filter),

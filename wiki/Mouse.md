@@ -113,7 +113,8 @@ right click on one of several **marked** rows is about all of them.
 
 New folder…, New file…, Paste, Paste as links (when something copied or cut in DHD is
 waiting), Open a terminal here, Open this folder with…, Bookmark this folder (or Remove the
-bookmark), Mark all items, Mark by a pattern…, Show (or Hide) hidden files, Refresh, and
+bookmark), Mark all items, Mark by a pattern…, Show (or Hide) hidden files, Show as a grid
+(or as a list), Refresh, and
 Properties of this folder: of the folder the list shows, not of the row the cursor is on.
 
 ### In the trash

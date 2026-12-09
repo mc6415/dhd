@@ -221,8 +221,16 @@ impl Browser {
 
     /// Adjusts the scroll offset just far enough to show the cursor row.
     /// Returns the new offset when it changed.
-    pub fn reveal(&mut self, row_height: f32, viewport_height: f32) -> Option<f32> {
-        let top = self.cursor as f32 * row_height;
+    /// `columns` is how many things there are to a row: one, except in a
+    /// grid.
+    pub fn reveal_in(
+        &mut self,
+        row_height: f32,
+        columns: usize,
+        viewport_height: f32,
+    ) -> Option<f32> {
+        let columns = columns.max(1);
+        let top = (self.cursor / columns) as f32 * row_height;
         let bottom = top + row_height;
 
         let mut y = self.scroll_y;
@@ -231,7 +239,8 @@ impl Browser {
         } else if bottom > y + viewport_height {
             y = bottom - viewport_height;
         }
-        let max = (self.entries.len() as f32 * row_height - viewport_height).max(0.0);
+        let rows = self.entries.len().div_ceil(columns);
+        let max = (rows as f32 * row_height - viewport_height).max(0.0);
         y = y.clamp(0.0, max);
 
         if (y - self.scroll_y).abs() < 0.5 {

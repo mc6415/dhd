@@ -54,6 +54,10 @@ notify_after = 5
 # The size column says what each folder holds, added up in the background a
 # folder at a time. false leaves a dash there, as for a link to a folder.
 folder_sizes = true
+# The grid shows pictures of what files hold: pictures, the first page of a
+# PDF, a frame of a video. They are kept in ~/.cache/thumbnails, which other
+# file managers and viewers share. false shows icons only.
+thumbnails = true
 # What opening an archive does. "browse" goes inside it as into a folder, to
 # look round and copy things out; "open" starts the desktop's application for
 # archives, which "open with" does either way.
@@ -139,6 +143,12 @@ mode = "single"
 sidebar_width = 180
 preview_width = 300
 parent_width = 200    # the parent column in "miller" mode
+# How a folder is shown until you switch it with ", g" (ctrl+shift+g):
+# "list" or "grid". A folder you switch stays switched.
+view = "list"
+# How many pixels across the grid's icons start out; + and - change it for
+# the run.
+grid_icon_size = 96
 
 [sidebar]
 # The places at the top of the sidebar, in order. Left out, they are Home,
@@ -162,6 +172,7 @@ preset = "vim"
 # or shift+. Separate the keys of a sequence with spaces ("g g").
 #
 # Actions: cursor_down cursor_up cursor_top cursor_bottom page_down page_up
+# cursor_left cursor_right left_or_parent right_or_open
 # open open_with open_folder_with parent_dir go_home go_to devices places
 # bookmark set_letter go_to_letter terminal eject connect choose next_filter
 # go_trash restore empty_trash menu properties
@@ -169,6 +180,7 @@ preset = "vim"
 # yank cut paste paste_link copy_path copy_name trash delete undo redo rename
 # new_dir new_file extract extract_to extract_trash compress
 # toggle_hidden toggle_preview sort_name sort_size sort_modified sort_reverse
+# toggle_grid grid_bigger grid_smaller
 # refresh search search_next search_prev filter new_tab close_tab next_tab prev_tab
 # toggle_split switch_pane find_file find_in_files jump command_palette themes
 # stop cancel quit.

@@ -159,6 +159,13 @@ pub enum Message {
     /// A folder in a list has been added up: the folder, when it was last
     /// changed as the list had it, and what came of it.
     Sized(PathBuf, Option<SystemTime>, dhd_core::sizes::Outcome),
+    /// A picture of a file for the grid was made, or could not be.
+    Thumbed {
+        path: PathBuf,
+        modified: Option<SystemTime>,
+        size: dhd_core::thumbs::Size,
+        made: Thumbed,
+    },
     /// The kind of file "Open with" was asked for, and the applications
     /// that can open it.
     Apps(String, Vec<dhd_core::apps::App>),
@@ -514,6 +521,31 @@ pub(crate) enum Touched {
     /// There is no telling from here.
     Anything,
 }
+
+/// What came of making a picture of a file for the grid.
+#[derive(Debug, Clone)]
+pub enum Thumbed {
+    Picture(preview::Picture),
+    /// The file has no picture to show.
+    Nothing,
+    /// The file is somewhere slow, where pictures are not made.
+    Slow,
+}
+
+/// The picture of a file in the grid.
+#[derive(Debug, Clone)]
+pub(crate) struct Thumb {
+    /// Nothing for a file with no picture to show: it gets its icon.
+    pub(crate) handle: Option<iced::widget::image::Handle>,
+    /// When the file was last changed, as the list said when this was
+    /// made, and how big it was made: another date or size means making
+    /// it again.
+    modified: Option<SystemTime>,
+    size: dhd_core::thumbs::Size,
+}
+
+/// How many pictures for the grid are made at a time.
+const THUMBS_AT_ONCE: usize = 3;
 
 /// What a folder in a list holds, as last added up.
 #[derive(Debug, Clone, Copy)]
@@ -1036,6 +1068,20 @@ pub struct App {
     /// The folders sorted their own way, and how.
     folder_sorts: std::collections::HashMap<PathBuf, (dhd_config::Sort, bool)>,
     sorts_file: Option<PathBuf>,
+    /// Folders switched to a grid or to a list with the keys, kept between
+    /// runs. The others are shown as `layout.view` says.
+    folder_views: std::collections::HashMap<PathBuf, dhd_config::View>,
+    views_file: Option<PathBuf>,
+    /// How many pixels across the icons of the grid are.
+    pub(crate) grid_icon: u32,
+    /// Pictures of the files in the grids on screen.
+    pub(crate) thumbs: std::collections::HashMap<PathBuf, Thumb>,
+    /// The files whose pictures are being made now.
+    thumbing: std::collections::HashSet<PathBuf>,
+    /// Folders where no pictures are made: on a server or a phone.
+    unthumbed_in: std::collections::HashSet<PathBuf>,
+    /// The desktop's store of thumbnails.
+    thumbs_dir: Option<PathBuf>,
     /// Where the tabs open at the end of a run are kept for the next.
     session_file: Option<PathBuf>,
     pub(crate) status: Status,
@@ -1175,6 +1221,8 @@ impl App {
         let bookmarks_file = args.state_dir.as_ref().map(|dir| dir.join("bookmarks"));
         let servers_file = args.state_dir.as_ref().map(|dir| dir.join("servers"));
         let sorts_file = args.state_dir.as_ref().map(|dir| dir.join("sorts"));
+        let views_file = args.state_dir.as_ref().map(|dir| dir.join("views"));
+        let grid_icon = config.layout.grid_icon_size;
         let recent_apps_file = args.state_dir.as_ref().map(|dir| dir.join("open-with"));
         let letters_file = args.state_dir.as_ref().map(|dir| dir.join("letters"));
         let bin = the_bin(args.state_dir.as_deref());
@@ -1311,6 +1359,13 @@ impl App {
             frecency_file,
             folder_sorts: sorts_file.as_deref().map(read_sorts).unwrap_or_default(),
             sorts_file,
+            folder_views: views_file.as_deref().map(read_views).unwrap_or_default(),
+            views_file,
+            grid_icon,
+            thumbs: std::collections::HashMap::new(),
+            thumbing: std::collections::HashSet::new(),
+            unthumbed_in: std::collections::HashSet::new(),
+            thumbs_dir: args.thumbs_dir.clone(),
             session_file,
             status,
             places,
@@ -1715,7 +1770,7 @@ impl App {
                 // A window that fills the screen has square corners.
                 let maximized = with_window(window::is_maximized).map(Message::Maximized);
                 // The window is up, so drag and drop can be asked for.
-                Task::batch([maximized, self.want_dnd()])
+                Task::batch([maximized, self.want_dnd(), self.load_thumbs()])
             }
             Message::Maximized(maximized) => {
                 self.maximized = maximized;
@@ -1794,7 +1849,12 @@ impl App {
             },
             Message::Watch => {
                 let watched = self.watch();
-                Task::batch([watched, self.want_dnd(), self.measure_sizes()])
+                Task::batch([
+                    watched,
+                    self.want_dnd(),
+                    self.measure_sizes(),
+                    self.load_thumbs(),
+                ])
             }
             // Nothing changes; the update makes the window redraw.
             Message::Progress => Task::none(),
@@ -1932,6 +1992,37 @@ impl App {
                     Task::none()
                 }
             },
+            Message::Thumbed {
+                path,
+                modified,
+                size,
+                made,
+            } => {
+                self.thumbing.remove(&path);
+                let handle = match made {
+                    Thumbed::Picture(picture) => Some(iced::widget::image::Handle::from_rgba(
+                        picture.width,
+                        picture.height,
+                        picture.rgba,
+                    )),
+                    Thumbed::Nothing => None,
+                    Thumbed::Slow => {
+                        if let Some(folder) = path.parent() {
+                            self.unthumbed_in.insert(folder.to_path_buf());
+                        }
+                        return Task::none();
+                    }
+                };
+                self.thumbs.insert(
+                    path,
+                    Thumb {
+                        handle,
+                        modified,
+                        size,
+                    },
+                );
+                self.load_thumbs()
+            }
             Message::Sized(folder, modified, outcome) => {
                 use dhd_core::sizes::Outcome;
                 self.sizing = None;
@@ -1975,7 +2066,7 @@ impl App {
                     browser.scroll_y = y;
                     browser.viewport_height = Some(height);
                 }
-                Task::none()
+                self.load_thumbs()
             }
             Message::Held(held) => {
                 self.held = held;
@@ -3131,17 +3222,6 @@ impl App {
         top
     }
 
-    /// The row of a list at this distance down the window, if one is
-    /// there.
-    fn row_at(&self, pane: &Browser, y: f32) -> Option<usize> {
-        let top = self.list_top();
-        if y < top || y >= top + self.viewport_height(pane) {
-            return None;
-        }
-        let index = ((y - top + pane.scroll_y) / self.style.row_height) as usize;
-        (index < pane.entries.len()).then_some(index)
-    }
-
     /// Where files dragged to this place in the window would land: in the
     /// folder whose row they are over, or else in the list they are over.
     /// Off the lists it is the one in front. For a drag that began in this
@@ -3177,7 +3257,7 @@ impl App {
         let dragging = self.dragging.as_ref().filter(|_| own);
         let over_list = self.pane_at(at.x) == Some(id);
         let row = self
-            .row_at(pane, at.y)
+            .entry_at(pane, at)
             .filter(|_| over_list)
             .filter(|index| {
                 let entry = &pane.entries[*index];
@@ -3530,6 +3610,14 @@ impl App {
                 "Show hidden files"
             },
             Action::ToggleHidden,
+        ));
+        items.push(self.menu_item(
+            if self.grid(self.browser()).is_some() {
+                "Show as a list"
+            } else {
+                "Show as a grid"
+            },
+            Action::ToggleGrid,
         ));
         items.push(self.menu_action(Action::Refresh));
         items.push(MenuItem::Line);
@@ -4435,6 +4523,212 @@ impl App {
         self.sorted()
     }
 
+    /// How a folder is shown: as it was switched to with the keys, else as
+    /// the config has folders shown.
+    pub(crate) fn view_for(&self, folder: &Path) -> dhd_config::View {
+        self.folder_views
+            .get(folder)
+            .copied()
+            .unwrap_or(self.config.layout.view)
+    }
+
+    /// Shows the folder in front the other way, a grid or a list, and
+    /// remembers it so.
+    fn toggle_grid(&mut self) -> Task<Message> {
+        use dhd_config::View;
+        let cwd = self.browser().cwd.clone();
+        let now = match self.view_for(&cwd) {
+            View::List => View::Grid,
+            View::Grid => View::List,
+        };
+        // Back to the usual view, a folder needs no remembering.
+        if now == self.config.layout.view {
+            self.folder_views.remove(&cwd);
+        } else {
+            self.folder_views.insert(cwd, now);
+        }
+        if let Some(file) = &self.views_file {
+            let mut lines: Vec<String> = self
+                .folder_views
+                .iter()
+                .map(|(folder, view)| {
+                    let view = match view {
+                        View::List => "list",
+                        View::Grid => "grid",
+                    };
+                    format!("{view}\t{}\n", folder.display())
+                })
+                .collect();
+            lines.sort();
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(error) = std::fs::write(file, lines.concat()) {
+                self.status = Status::error(format!("Could not save the view: {error}"));
+            }
+        }
+        self.laid_out_again()
+    }
+
+    /// Makes the icons of the grid bigger or smaller, a step at a time.
+    fn resize_grid(&mut self, bigger: bool) -> Task<Message> {
+        if self.grid(self.browser()).is_none() {
+            let keys = self.keymap.keys_for(Action::ToggleGrid);
+            self.status = Status::info(match keys.first() {
+                Some(key) => format!("That is for the grid: {key} shows this folder as one"),
+                None => "That is for the grid".to_string(),
+            });
+            return Task::none();
+        }
+        let sizes = dhd_config::GRID_ICON_SIZES;
+        let now = self.grid_icon;
+        let next = if bigger {
+            sizes.iter().copied().find(|size| *size > now)
+        } else {
+            sizes.iter().rev().copied().find(|size| *size < now)
+        };
+        let Some(next) = next else {
+            self.status = Status::info(if bigger {
+                "The icons are as big as they go"
+            } else {
+                "The icons are as small as they go"
+            });
+            return Task::none();
+        };
+        self.grid_icon = next;
+        self.laid_out_again()
+    }
+
+    /// After the lists on screen have changed shape: scrolls each to where
+    /// its cursor now is, and asks for the pictures now in sight.
+    fn laid_out_again(&mut self) -> Task<Message> {
+        self.hover = None;
+        let estimate = self.estimated_viewport();
+        let mut tasks = Vec::new();
+        for index in 0..self.tab().panes.len() {
+            let pane = &self.tab().panes[index];
+            let (pitch, columns) = self.pitch(pane);
+            let height = pane.viewport_height.unwrap_or(estimate);
+            let rows = pane.entries.len().div_ceil(columns);
+            let most = (rows as f32 * pitch - height).max(0.0);
+            // The cursor's row in the middle, where there is room.
+            let y =
+                ((pane.cursor / columns) as f32 * pitch - (height - pitch) / 2.0).clamp(0.0, most);
+            let active = self.active;
+            let pane = &mut self.tabs[active].panes[index];
+            pane.scroll_y = y;
+            tasks.push(operation::scroll_to(
+                pane.scroll_id(),
+                AbsoluteOffset { x: 0.0, y },
+            ));
+        }
+        tasks.push(self.load_thumbs());
+        Task::batch(tasks)
+    }
+
+    /// How far apart the rows of a list are, and how many things are in a
+    /// row: one, except in a grid.
+    fn pitch(&self, browser: &Browser) -> (f32, usize) {
+        match self.grid(browser) {
+            Some(grid) => (grid.cell_height, grid.columns),
+            None => (self.style.row_height, 1),
+        }
+    }
+
+    /// Whether pictures are made of the files in this list.
+    fn thumbs_wanted_in(&self, browser: &Browser) -> bool {
+        self.config.general.thumbnails
+            // What is inside an archive is not a file to make a picture of.
+            && browser.within.is_none()
+            && !self.unthumbed_in.contains(&browser.cwd)
+    }
+
+    /// Makes the pictures the grids on screen are missing, a few at a
+    /// time and in the background: those in sight, the list with the
+    /// keyboard first.
+    fn load_thumbs(&mut self) -> Task<Message> {
+        let room = THUMBS_AT_ONCE.saturating_sub(self.thumbing.len());
+        if room == 0 {
+            return Task::none();
+        }
+        let tab = self.tab();
+        let front = tab.browser();
+        let mut wanted = Vec::new();
+        for browser in
+            std::iter::once(front).chain(tab.panes.iter().filter(|browser| browser.id != front.id))
+        {
+            let Some(grid) = self
+                .grid(browser)
+                .filter(|_| self.thumbs_wanted_in(browser))
+            else {
+                continue;
+            };
+            let size = dhd_core::thumbs::Size::for_side(grid.icon as u32);
+            let total = browser.entries.len();
+            let first = ((browser.scroll_y / grid.cell_height) as usize * grid.columns).min(total);
+            let rows = (self.viewport_height(browser) / grid.cell_height).ceil() as usize + 1;
+            let last = (first + rows * grid.columns).min(total);
+            for entry in &browser.entries[first..last] {
+                let known = self
+                    .thumbs
+                    .get(&entry.path)
+                    .is_some_and(|thumb| thumb.modified == entry.modified && thumb.size == size);
+                if !entry.is_dir
+                    && !known
+                    && preview::has_thumbnail(&entry.name)
+                    && !self.thumbing.contains(&entry.path)
+                {
+                    wanted.push((entry.path.clone(), entry.modified, size));
+                }
+            }
+        }
+        wanted.truncate(room);
+        let mut tasks = Vec::new();
+        for (path, modified, size) in wanted {
+            self.thumbing.insert(path.clone());
+            let store = self.thumbs_dir.clone();
+            tasks.push(Task::perform(
+                async move {
+                    let asked = path.clone();
+                    let made = tokio::task::spawn_blocking(move || {
+                        if asked.parent().is_some_and(dhd_core::sizes::is_slow) {
+                            return Thumbed::Slow;
+                        }
+                        match dhd_core::thumbs::of(store.as_deref(), &asked, size) {
+                            Some(picture) => Thumbed::Picture(picture),
+                            None => Thumbed::Nothing,
+                        }
+                    })
+                    .await
+                    .unwrap_or(Thumbed::Nothing);
+                    (path, made)
+                },
+                move |(path, made)| Message::Thumbed {
+                    path,
+                    modified,
+                    size,
+                    made,
+                },
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Moves the cursor by rows: in a grid, to the same place in another
+    /// row, or to the last thing where the last row is short.
+    fn move_rows(&mut self, rows: isize) -> Task<Message> {
+        let browser = self.browser();
+        let (_, columns) = self.pitch(browser);
+        let total = browser.entries.len();
+        if columns == 1 || total == 0 {
+            return self.move_cursor(rows);
+        }
+        let last_row = ((total - 1) / columns) as isize;
+        let row = ((browser.cursor / columns) as isize + rows).clamp(0, last_row) as usize;
+        let to = (row * columns + browser.cursor % columns).min(total - 1);
+        self.set_cursor(to)
+    }
+
     /// Keeps the folders' own orders for the next run: a line a folder.
     fn save_sorts(&mut self) {
         let Some(file) = &self.sorts_file else {
@@ -5034,6 +5328,13 @@ impl App {
     // --- Actions ----------------------------------------------------------
 
     fn run(&mut self, action: Action) -> Task<Message> {
+        // The keys that go left and right in a grid go up and in, in a list.
+        let in_grid = self.grid(self.browser()).is_some();
+        let action = match action {
+            Action::LeftOrParent if !in_grid => Action::ParentDir,
+            Action::RightOrOpen if !in_grid => Action::Open,
+            other => other,
+        };
         // The trash is looked into, not worked in: things are put back or
         // deleted from it, and that is all.
         let home = self.bin.home();
@@ -5092,15 +5393,25 @@ impl App {
             }
         }
         match action {
-            Action::CursorDown => self.move_cursor(1),
-            Action::CursorUp => self.move_cursor(-1),
+            Action::CursorDown => self.move_rows(1),
+            Action::CursorUp => self.move_rows(-1),
+            Action::CursorLeft | Action::LeftOrParent if in_grid => self.move_cursor(-1),
+            Action::CursorRight | Action::RightOrOpen if in_grid => self.move_cursor(1),
+            // In a list there is no left or right to go.
+            Action::CursorLeft
+            | Action::CursorRight
+            | Action::LeftOrParent
+            | Action::RightOrOpen => Task::none(),
+            Action::ToggleGrid => self.toggle_grid(),
+            Action::GridBigger => self.resize_grid(true),
+            Action::GridSmaller => self.resize_grid(false),
             Action::CursorTop => self.set_cursor(0),
             Action::CursorBottom => {
                 let last = self.browser().entries.len().saturating_sub(1);
                 self.set_cursor(last)
             }
-            Action::PageDown => self.move_cursor(self.page_rows()),
-            Action::PageUp => self.move_cursor(-self.page_rows()),
+            Action::PageDown => self.move_rows(self.page_rows()),
+            Action::PageUp => self.move_rows(-self.page_rows()),
 
             Action::Open => {
                 let Some(entry) = self.browser().current().cloned() else {
@@ -6321,7 +6632,17 @@ impl App {
             }
         }
 
-        let mut tasks = vec![self.reveal_cursor(listing.browser)];
+        // The pictures of folders no longer on screen are let go.
+        let shown: std::collections::HashSet<&Path> = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes.iter())
+            .map(|pane| pane.cwd.as_path())
+            .collect();
+        self.thumbs
+            .retain(|path, _| path.parent().is_some_and(|folder| shown.contains(folder)));
+
+        let mut tasks = vec![self.reveal_cursor(listing.browser), self.load_thumbs()];
         // Somewhere inside an archive is not a folder to come back to
         // from the list of folders visited.
         if arrived && !within {
@@ -6657,6 +6978,10 @@ impl App {
         if config.sidebar != self.config.sidebar {
             self.places = places_for(&config.sidebar, &self.plugins, &self.bin.home());
         }
+        // So does a size of icon chosen for the grid.
+        if config.layout.grid_icon_size != self.config.layout.grid_icon_size {
+            self.grid_icon = config.layout.grid_icon_size;
+        }
         // A sort order chosen while running holds until the config's changes.
         if (
             config.general.sort,
@@ -6723,7 +7048,8 @@ impl App {
 
     fn page_rows(&self) -> isize {
         let height = self.viewport_height(self.browser());
-        ((height / self.style.row_height) as isize - 1).max(1)
+        let (pitch, _) = self.pitch(self.browser());
+        ((height / pitch) as isize - 1).max(1)
     }
 
     fn move_cursor(&mut self, delta: isize) -> Task<Message> {
@@ -6742,13 +7068,18 @@ impl App {
 
     /// Scrolls a file list just far enough to show its cursor row.
     fn reveal_cursor(&mut self, id: BrowserId) -> Task<Message> {
-        let row_height = self.style.row_height;
         let estimate = self.estimated_viewport();
-        let Some(browser) = self.browser_by_id(id) else {
+        let pitch = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes.iter())
+            .find(|browser| browser.id == id)
+            .map(|browser| self.pitch(browser));
+        let (Some((row_height, columns)), Some(browser)) = (pitch, self.browser_by_id(id)) else {
             return Task::none();
         };
         let height = browser.viewport_height.unwrap_or(estimate);
-        match browser.reveal(row_height, height) {
+        match browser.reveal_in(row_height, columns, height) {
             Some(y) => operation::scroll_to(browser.scroll_id(), AbsoluteOffset { x: 0.0, y }),
             None => Task::none(),
         }
@@ -6873,6 +7204,23 @@ fn copy_to_clipboard(text: String) -> Task<Message> {
 }
 
 /// Reads what [`App::save_sorts`] wrote.
+/// Reads the folders that were switched to a grid or a list: a line each.
+fn read_views(file: &Path) -> std::collections::HashMap<PathBuf, dhd_config::View> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (view, folder) = line.split_once('\t')?;
+            let view = match view {
+                "list" => dhd_config::View::List,
+                "grid" => dhd_config::View::Grid,
+                _ => return None,
+            };
+            Some((PathBuf::from(folder), view))
+        })
+        .collect()
+}
+
 fn read_sorts(file: &Path) -> std::collections::HashMap<PathBuf, (dhd_config::Sort, bool)> {
     let mut sorts = std::collections::HashMap::new();
     for line in std::fs::read_to_string(file).unwrap_or_default().lines() {

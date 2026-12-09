@@ -165,7 +165,7 @@ icon: only `color` and the font properties do anything on them, and DHD says so 
 | `.files .title` | yes | `focused` | The folder's path over each list of a split tab. `focused` is the pane with the keyboard |
 | `.files .heading` | | `sorted` | A column title. `sorted` is the column the list is sorted by |
 | `.files .note` | | | "Empty folder" |
-| `.files .row` | yes | `hover`, `selected`, `unfocused`, `marked`, `folder`, `drop` | One entry. `selected` is the row under the cursor; `unfocused` goes with it in the pane without the keyboard; `drop` is a folder's row while files being dragged would go into that folder |
+| `.files .row` | yes | `hover`, `selected`, `unfocused`, `marked`, `folder`, `drop` | One entry: a row of a list, or a cell of a [grid](Getting-around.md#the-grid), which has no size or date. `selected` is the row under the cursor; `unfocused` goes with it in the pane without the keyboard; `drop` is a folder's row while files being dragged would go into that folder |
 | `.files .row .icon` | | | Its icon |
 | `.files .row .name` | | | Its name |
 | `.files .row .size` | | | Its size |

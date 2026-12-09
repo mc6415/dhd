@@ -65,6 +65,7 @@ start: everything under `[window]`, and turning `drag_and_drop` off.
 | `clipboard` | true/false | `true` | Files copied and cut go on the desktop's clipboard as well, and files copied in another file manager are pasted. `false` keeps copy and paste inside DHD. See [Files and folders](Files-and-folders.md#other-file-managers). |
 | `notify` | true/false | `true` | Ask the desktop to show a notification when a copy, a move or any other operation finishes while DHD's window is not the one in front. See [Files and folders](Files-and-folders.md#while-it-runs). |
 | `notify_after` | whole number, seconds | `5` | An operation must have run at least this long to send one. `0` sends one for every operation that ends out of sight. |
+| `thumbnails` | true/false | `true` | The grid shows pictures of what files hold, kept in `~/.cache/thumbnails`, which other file managers and viewers share. `false` shows icons only. See [Getting around](Getting-around.md#the-grid). |
 | `folder_sizes` | true/false | `true` | The size column says what each folder holds, added up in the background. `false` shows a dash for folders. See [Getting around](Getting-around.md#folder-sizes). |
 | `archives` | `"browse"`, `"open"` | `"browse"` | What opening an archive does. `"browse"` goes inside it as into a folder, to look round and copy things out; `"open"` starts the desktop's application for archives. See [Files and folders](Files-and-folders.md#looking-inside-an-archive). |
 
@@ -124,6 +125,8 @@ Read when the window opens: changes here wait for the next start.
 | `sidebar_width` | number, 60 to 2000 | `180` | Width of the sidebar. |
 | `preview_width` | number, 60 to 2000 | `300` | Width of the preview pane. |
 | `parent_width` | number, 60 to 2000 | `200` | Width of the parent column in `"miller"` mode. |
+| `view` | `"list"`, `"grid"` | `"list"` | How a folder is shown until you switch it: a line for each thing, or a grid of icons. A folder switched with `, g` (`ctrl+shift+g`) stays switched. See [Getting around](Getting-around.md#the-grid). |
+| `grid_icon_size` | number, 32 to 512 | `96` | How many pixels across the icons of the grid start out. `+` and `-` (`ctrl+=`, `ctrl+-`) change it for the run. |
 
 Changing `mode` to or from `"dual"` splits or unsplits the tabs that are open. A single view
 can also be split at any time with the split key, whatever `mode` says.

@@ -17,7 +17,7 @@ Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best
 - **Lua plugins** add commands, previewers, places in the sidebar and items in the menus.
 - **Finding things**: fuzzy file finding, search inside files, frecency jumping, a filter on
   names, a command palette.
-- **Room to work**: tabs, split panes, Miller columns, previews of text, code, pictures, PDFs,
+- **Room to work**: tabs, split panes, Miller columns, a grid of thumbnails, previews of text, code, pictures, PDFs,
   video and archives.
 - **Part of the desktop**: drives and servers, the trash, drag and drop, a clipboard shared with
   other programs. It can stand in for the system's Open and Save dialogs.
