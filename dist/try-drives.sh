@@ -4,6 +4,9 @@
 #
 #   dist/try-drives.sh [KIND...]      vfat, exfat, ext4; all three if none
 #
+# Run it as yourself, not with sudo: it needs no password, and as root it
+# would try something else than what DHD does for you, with root's tools.
+#
 # What it does, for each kind in turn, and undoes again:
 #
 #   1. makes a 64 MiB file in a new folder under $TMPDIR (or /tmp);
@@ -115,8 +118,20 @@ try() {
 }
 
 [ "$#" -gt 0 ] || set -- vfat exfat ext4
+if [ "$(id -u)" = 0 ]; then
+    echo "Run this as yourself, without sudo: it needs no password." >&2
+    echo "As root nothing a drive refuses you would be refused, and the build is not root's." >&2
+    exit 1
+fi
 command -v udisksctl >/dev/null 2>&1 || {
     echo "udisksctl is not installed (udisks2): nothing to try drives with." >&2
+    exit 1
+}
+# The test is built before any drive is made, so that a build that fails
+# is not taken for a drive that did not hold.
+echo "Building the test..."
+(cd "$here" && cargo test --quiet -p dhd-core --lib --no-run) || {
+    echo "The test could not be built, so no drive was made or tried." >&2
     exit 1
 }
 
