@@ -8,8 +8,8 @@
 
 use std::path::Path;
 
-use crate::Color;
-use crate::themes::{self, COLORS, Sheet};
+use crate::themes::{self, COLORS, PLACED, Sheet};
+use crate::{Color, Place};
 
 /// The first line of every file the editor writes, and how it knows a file
 /// for its own.
@@ -39,6 +39,9 @@ pub struct Draft {
     pub icons: Option<String>,
     /// Whether what shows through the window is blurred. Left out, it is.
     pub blur: Option<bool>,
+    /// Where each of [`PLACED`] is put. Left out, it is where the config
+    /// or the theme this builds on has it.
+    pub places: [Option<Place>; 3],
 }
 
 /// A name or a font as it can be written between quotes: without what
@@ -100,6 +103,7 @@ impl Draft {
             syntax: sheet.syntax.as_deref().map(plain),
             icons: sheet.icons.as_deref().map(plain),
             blur: sheet.blur,
+            places: sheet.places,
         })
     }
 
@@ -151,6 +155,11 @@ impl Draft {
         if let Some(blur) = self.blur {
             css.push_str(&format!("  --blur: {};\n", if blur { "on" } else { "off" }));
         }
+        for (part, place) in PLACED.iter().zip(self.places) {
+            if let Some(place) = place {
+                css.push_str(&format!("  --{part}-position: {place};\n"));
+            }
+        }
         css.push_str("}\n");
         css
     }
@@ -198,6 +207,14 @@ impl Draft {
                 "font-size" => draft.font_size = Some(size(FONT_SIZE)?),
                 "row-height" => draft.row_height = Some(size(ROW_HEIGHT)?),
                 "radius" => draft.radius = Some(size(RADIUS)?),
+                placed if placed.ends_with("-position") => {
+                    let part = placed.strip_suffix("-position")?;
+                    let index = PLACED.iter().position(|known| *known == part)?;
+                    let place = Place::parse(value)?;
+                    // Only as the editor writes it.
+                    (place.name() == value).then_some(())?;
+                    draft.places[index] = Some(place);
+                }
                 color => {
                     let index = COLORS.iter().position(|known| *known == color)?;
                     draft.colors[index] = Some(Color::parse(value).ok()?);
@@ -223,6 +240,7 @@ mod tests {
             syntax: Some("Nord".to_string()),
             icons: Some("desktop".to_string()),
             blur: Some(false),
+            places: [Some(Place::TopLeft), None, Some(Place::Center)],
         };
         draft.colors[0] = Some(Color::rgb(0x2e, 0x34, 0x40));
         draft.colors[2] = Some(Color::rgb(0xd8, 0xde, 0xe9));
@@ -253,6 +271,11 @@ mod tests {
         assert_eq!(sheet.syntax.as_deref(), Some("Nord"));
         assert_eq!(sheet.icons.as_deref(), Some("desktop"));
         assert_eq!(sheet.blur, Some(false));
+        assert_eq!(
+            sheet.places,
+            [Some(Place::TopLeft), None, Some(Place::Center)]
+        );
+        assert!(css.contains("  --hints-position: top-left;\n"));
         // What was left out is worked out, and stays left out in a copy.
         assert_eq!(Draft::of(&sheet), Some(draft));
 

@@ -101,6 +101,9 @@ pub(crate) struct Columns {
 }
 /// Gap between the top of the window and the picker.
 const PICKER_TOP: f32 = 96.0;
+/// The room between the window's edge, or its bars, and a panel that floats
+/// in a corner or along a side.
+const FLOAT_EDGE: f32 = 14.0;
 
 impl App {
     pub fn view(&self) -> Element<'_, Message> {
@@ -157,8 +160,8 @@ impl App {
 
         let mut layers = Stack::new().push(base);
         // Under everything that asks for an answer, and out of the way of
-        // the key hints, which share its corner and are soon gone.
-        if self.key_hints().is_empty()
+        // the key hints where they share its corner: they are soon gone.
+        if (self.key_hints().is_empty() || self.style.hints_at != self.style.jobs_at)
             && let Some(jobs) = self.jobs_panel()
         {
             layers = layers.push(jobs);
@@ -288,19 +291,38 @@ impl App {
                 },
                 ..panel(&look)
             });
-        Some(
-            container(panel)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::End)
-                .align_y(Alignment::End)
-                .padding(Padding {
-                    right: 14.0,
-                    bottom: style.bar_height() + 14.0,
-                    ..Padding::ZERO
-                })
-                .into(),
-        )
+        Some(self.placed(panel.into(), style.hints_at).into())
+    }
+
+    /// Puts a panel that floats over the window in one of its nine places,
+    /// clear of the header, the tabs and the status bar.
+    fn placed<'a>(
+        &self,
+        panel: Element<'a, Message>,
+        place: dhd_config::Place,
+    ) -> iced::widget::Container<'a, Message> {
+        let style = &self.style;
+        let side = |at: i8| match at {
+            -1 => Alignment::Start,
+            0 => Alignment::Center,
+            _ => Alignment::End,
+        };
+        let tabs = if self.tabs.len() > 1 {
+            style.bar_height() + 1.0
+        } else {
+            0.0
+        };
+        container(panel)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(side(place.across()))
+            .align_y(side(place.down()))
+            .padding(Padding {
+                top: style.header_height() + tabs + FLOAT_EDGE,
+                right: FLOAT_EDGE,
+                bottom: style.bar_height() + FLOAT_EDGE,
+                left: FLOAT_EDGE,
+            })
     }
 
     /// What is running, in a panel in the corner: each operation with how
@@ -386,20 +408,7 @@ impl App {
                 },
                 ..panel(&look)
             });
-        Some(
-            container(opaque(panel))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::End)
-                .align_y(Alignment::End)
-                .padding(Padding {
-                    left: 14.0,
-                    right: 14.0,
-                    bottom: style.bar_height() + 14.0,
-                    ..Padding::ZERO
-                })
-                .into(),
-        )
+        Some(self.placed(opaque(panel), style.jobs_at).into())
     }
 
     /// A bar filled as far as the operation has got. Where that cannot be
@@ -1197,12 +1206,32 @@ impl App {
             .clip(true)
             .style(move |_| panel(&look));
 
+        // What is placed is the room the picker takes with a full list, and
+        // the picker hangs from the top of that: where it is typed into
+        // stays put as the list under it grows and shrinks.
+        let at = style.picker_at;
+        let full = (style.font_size + 1.0) * 1.3
+            + 16.0
+            + (picker::ROWS + 1) as f32 * style.row_height
+            + 1.0;
+        let top = match at.down() {
+            -1 => PICKER_TOP,
+            0 => ((self.window_height - full) / 2.0).max(FLOAT_EDGE),
+            _ => (self.window_height - full - style.bar_height() - FLOAT_EDGE).max(FLOAT_EDGE),
+        };
         let backdrop = container(opaque(panel))
-            .center_x(Length::Fill)
+            .width(Length::Fill)
             .height(Length::Fill)
+            .align_x(match at.across() {
+                -1 => Alignment::Start,
+                0 => Alignment::Center,
+                _ => Alignment::End,
+            })
             .padding(Padding {
-                top: PICKER_TOP,
-                ..Padding::ZERO
+                top,
+                right: FLOAT_EDGE,
+                bottom: 0.0,
+                left: FLOAT_EDGE,
             })
             .style({
                 // The dimming keeps to the window's rounded shape.

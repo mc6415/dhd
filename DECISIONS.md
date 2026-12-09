@@ -1326,3 +1326,24 @@ separate values for popups … it can look a bit off taking the opacity from oth
 - The dimming behind a dialog is unchanged: black at 45% over the whole window, which in a
   see-through window darkens the desktop showing through as well. That looked right in the
   picture, so I left it.
+
+## Where what floats comes up (2026-12-09)
+
+Asked for: "could we do positioning? For example moving stuff like the Key hints etc."
+**(Claude)** for what can be moved and how it is said.
+
+- **Three things can be placed:** the key hints, the list of running operations, and the
+  picker (command palette and finders). Each goes in one of nine places: the corners, the
+  middle of each side, and the centre. Dialogs stay in the middle and menus stay where
+  they were asked for; the sidebar and the panes are layout, and were not what was asked.
+- **Said like `--blur`:** a theme writes `--hints-position: top-left`, the config's
+  `hints_position` under `[theme]` wins over it, and the editor has "Where things come
+  up", a little window of nine places for each. Clicking one brings that thing up in the
+  sample, since there is nothing to see of it otherwise.
+- **They keep clear of the header, the tab bar and the status bar**, wherever they go.
+- **The picker's place is that of its full list.** It hangs from the top of that room, so
+  where you type stays put as the list grows and shrinks, at the bottom as at the top.
+- **Hints and progress still share a corner out of the box**, and the progress steps aside
+  for the hints only while they are in the same place.
+- Not done: placing by pixels or dragging. Nine places cover it, and survive a window
+  being resized.

@@ -89,6 +89,9 @@ wins over whatever the theme says**, and a key left out is the theme's to set. S
 | `row_height` | number, 12 to 200 | `28` | Height of a row in the file list and the sidebar: the density. |
 | `radius` | number, 0 to 24 | `7` | How round highlights and buttons are. `0` is square. |
 | `icons` | text | `"dhd"` | Where icons of files, folders and places come from: `"dhd"` for DHD's own drawings, tinted by the theme; `"desktop"` for your desktop's icon theme; or an installed theme by the name of its folder, such as `"breeze"` or `"Papirus"`. See [Icons](Icons.md). |
+| `hints_position` | a place | `"bottom-right"` | Where the key hints come up. One of `"top-left"`, `"top"`, `"top-right"`, `"left"`, `"center"`, `"right"`, `"bottom-left"`, `"bottom"`, `"bottom-right"`. A theme may say for itself (`--hints-position`), which this overrides. |
+| `jobs_position` | a place | `"bottom-right"` | Where the list of running operations comes up. In the same place as the key hints, it steps aside while they are up. |
+| `picker_position` | a place | `"top"` | Where the command palette and the finders come up. |
 | `blur` | true/false | `true` | Where a theme's background lets the desktop show, ask the desktop to blur it. `false` leaves it sharp. See [See-through windows](Themes.md#see-through-windows). |
 | `syntax` | text | `"auto"` | Colours for code in the preview pane. `"auto"` picks a dark or a light set to suit the surface colour; or name one, such as `"Nord"` or `"Dracula"`. A wrong name lists them all in the status bar. |
 

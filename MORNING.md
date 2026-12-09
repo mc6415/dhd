@@ -776,6 +776,10 @@ reasoned about.
 the surface made solid, so the properties dialog, menus and palette should be solid in a
 see-through theme without doing anything. Open it and lower its opacity to taste.
 
+**Where things come up** (bottom of the editor's panel): click one of nine places for the
+key hints, the progress list and the command palette. In DHD itself, the hints are worth
+trying in a real window at `top-left` with and without a second tab open.
+
 **Blur, added after that.** What shows through a see-through theme is blurred by the
 desktop, unless the theme has "Blur what shows through the window" unticked.
 

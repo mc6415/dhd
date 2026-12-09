@@ -1,6 +1,7 @@
 //! The resolved look of the app: iced colours, font and metrics built from
 //! the `[theme]` section of the config.
 
+use dhd_config::Place;
 use dhd_config::look::{Look, Node};
 use dhd_core::highlight;
 use std::collections::HashSet;
@@ -63,6 +64,10 @@ pub struct Style {
 
     /// Whether the desktop is asked to blur what shows through the window.
     pub blur: bool,
+    /// Where the key hints, the running operations and the pickers come up.
+    pub hints_at: Place,
+    pub jobs_at: Place,
+    pub picker_at: Place,
     /// The colour theme for code previews, by name.
     pub syntax: String,
     /// Set when the configured syntax theme does not exist.
@@ -124,6 +129,9 @@ impl Style {
             marked: color(theme.marked),
             danger: color(theme.danger),
             blur: theme.blur,
+            hints_at: theme.hints_position,
+            jobs_at: theme.jobs_position,
+            picker_at: theme.picker_position,
             syntax,
             syntax_warning,
         }

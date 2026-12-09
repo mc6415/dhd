@@ -214,6 +214,78 @@ fn without_colours_to_follow_the_look_is_built_in() {
 }
 
 #[test]
+fn a_theme_says_where_what_floats_comes_up() {
+    use crate::Place;
+
+    // Written a few ways, and read the same.
+    for (written, place) in [
+        ("top-left", Place::TopLeft),
+        ("left top", Place::TopLeft),
+        ("Bottom", Place::Bottom),
+        ("bottom-center", Place::Bottom),
+        ("centre", Place::Center),
+        ("center center", Place::Center),
+        ("right", Place::Right),
+        ("bottom_right", Place::BottomRight),
+    ] {
+        assert_eq!(Place::parse(written), Some(place), "{written}");
+    }
+    for wrong in ["", "up", "top-top", "left right", "top left corner"] {
+        assert_eq!(Place::parse(wrong), None, "{wrong}");
+    }
+    for place in Place::ALL {
+        assert_eq!(Place::parse(place.name()), Some(place));
+    }
+
+    let plain = Theme::default();
+    assert_eq!(plain.hints_position, Place::BottomRight);
+    assert_eq!(plain.jobs_position, Place::BottomRight);
+    assert_eq!(plain.picker_position, Place::Top);
+
+    let desk = Desk::new();
+    let themes = desk.config_dir().join("themes");
+    fs::create_dir_all(&themes).unwrap();
+    let colours = "--background: #101418; --text: #e6e6e6; --accent: #ff8800;";
+    fs::write(
+        themes.join("moved.css"),
+        format!(":root {{ {colours} --hints-position: top left; --picker-position: center; }}"),
+    )
+    .unwrap();
+    let found = desk.resolve("[theme]\nname = \"moved\"\n", None);
+    assert_eq!(found.complaint, None);
+    assert_eq!(found.theme.hints_position, Place::TopLeft);
+    assert_eq!(found.theme.picker_position, Place::Center);
+    // What it does not place stays where it was.
+    assert_eq!(found.theme.jobs_position, Place::BottomRight);
+
+    // The config's word wins over the theme's, and needs no theme.
+    let found = desk.resolve(
+        "[theme]\nname = \"moved\"\nhints_position = \"bottom\"\njobs_position = \"top-right\"\n",
+        None,
+    );
+    assert_eq!(found.theme.hints_position, Place::Bottom);
+    assert_eq!(found.theme.jobs_position, Place::TopRight);
+    assert_eq!(found.theme.picker_position, Place::Center);
+    assert!(Config::parse("[theme]\npicker_position = \"centre\"\n").is_ok());
+    assert!(Config::parse("[theme]\npicker_position = \"upstairs\"\n").is_err());
+
+    // A place that is none is said, and the theme is not worn.
+    fs::write(
+        themes.join("odd.css"),
+        format!(":root {{ {colours} --jobs-position: upstairs; }}"),
+    )
+    .unwrap();
+    let found = desk.resolve("[theme]\nname = \"odd\"\n", None);
+    let complaint = found.complaint.unwrap();
+    assert!(
+        complaint.ends_with(
+            "--jobs-position: expected a place such as top-left, bottom or center, found \"upstairs\""
+        ),
+        "{complaint}"
+    );
+}
+
+#[test]
 fn a_theme_is_a_css_file() {
     let desk = Desk::new();
     fs::write(desk.gtk(), MATUGEN_GTK).unwrap();

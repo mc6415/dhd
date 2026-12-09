@@ -28,7 +28,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::look::{Look, RawRule};
-use crate::{Color, Theme};
+use crate::{Color, Place, Theme};
+
+/// What floats over the window and can be put somewhere else in it: the
+/// key hints, the list of running operations, and the command palette
+/// with the other pickers. A theme writes `--hints-position`, the config
+/// `hints_position`, and so on.
+pub const PLACED: [&str; 3] = ["hints", "jobs", "picker"];
 
 /// The names of the colours, as written in `[theme]` and, with two dashes
 /// in front, in a theme file.
@@ -112,6 +118,8 @@ pub struct Sheet {
     pub icons: Option<String>,
     /// Whether what shows through the window is blurred: `on` or `off`.
     pub blur: Option<bool>,
+    /// Where each of [`PLACED`] is put, for those the theme places.
+    pub places: [Option<Place>; 3],
     /// The rules for parts of the window, as written.
     pub(crate) rules: Vec<RawRule>,
     /// Every custom property, as written, for the rules to draw on.
@@ -434,6 +442,19 @@ impl Defined {
         }
     }
 
+    fn place(&self, part: &str) -> Result<Option<Place>, String> {
+        let name = format!("{part}-position");
+        let Some(value) = self.string(&[&name]) else {
+            return Ok(None);
+        };
+        match Place::parse(&value) {
+            Some(place) => Ok(Some(place)),
+            None => Err(format!(
+                "--{name}: expected a place such as top-left, bottom or center, found {value:?}"
+            )),
+        }
+    }
+
     fn string(&self, names: &[&str]) -> Option<String> {
         names
             .iter()
@@ -552,6 +573,11 @@ impl Defined {
             syntax: self.string(&["syntax"]),
             icons: self.string(&["icons"]),
             blur: self.flag("blur")?,
+            places: [
+                self.place(PLACED[0])?,
+                self.place(PLACED[1])?,
+                self.place(PLACED[2])?,
+            ],
             rules: self.rules.clone(),
             defined: self.values.clone(),
         }))
@@ -861,6 +887,18 @@ impl Theme {
             && !wrote(&written, "blur")
         {
             self.blur = blur;
+        }
+        let slots = [
+            &mut self.hints_position,
+            &mut self.jobs_position,
+            &mut self.picker_position,
+        ];
+        for ((part, slot), place) in PLACED.iter().zip(slots).zip(sheet.places) {
+            if let Some(place) = place
+                && !wrote(&written, &format!("{part}_position"))
+            {
+                *slot = place;
+            }
         }
     }
 }

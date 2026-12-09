@@ -65,6 +65,9 @@ but not in these ten variables.
 | `--radius` | how round highlights and buttons are; `0` is square | `7px` or `7`; from 0 to 24 |
 | `--syntax` | the colours for code in the preview | `auto`, or a name such as `Nord`, `Dracula`, `gruvbox-dark`. A wrong name lists them all in the status bar |
 | `--icons` | the icons that go with the theme | `dhd`, `desktop`, or an icon theme's name. See [Icons](Icons.md) |
+| `--hints-position` | where the key hints come up | one of `top-left`, `top`, `top-right`, `left`, `center`, `right`, `bottom-left`, `bottom`, `bottom-right`; `bottom-right` if nothing is said. The two words may be written with a space and either way round: `left top` |
+| `--jobs-position` | where the list of running operations comes up | the same; `bottom-right` if nothing is said |
+| `--picker-position` | where the command palette and the finders come up | the same; `top` if nothing is said |
 | `--blur` | whether the desktop is asked to blur what shows through a background that is not solid | `on` (as it is if nothing is said) or `off`. See [See-through windows](Themes.md#see-through-windows) |
 
 Anything written under `[theme]` in the config wins over the same variable in a theme.

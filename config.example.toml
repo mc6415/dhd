@@ -110,6 +110,14 @@ name = "auto"
 # of its folder: "breeze", "Papirus". A theme may name its own (--icons),
 # which this overrides.
 # icons = "dhd"
+# Where what floats over the window comes up: the key hints, the list of
+# running operations, and the command palette with the finders. One of
+# top-left, top, top-right, left, center, right, bottom-left, bottom,
+# bottom-right. A theme may say for itself, which these override.
+# hints_position = "bottom-right"
+# jobs_position = "bottom-right"
+# picker_position = "top"
+#
 # Where a theme's background is see-through, ask the desktop to blur what
 # shows. A theme may say for itself (--blur), which this overrides.
 # blur = true

@@ -674,6 +674,65 @@ fn what_shows_through_is_blurred_unless_the_theme_says_not() {
 }
 
 #[test]
+fn what_floats_can_be_put_somewhere_else() {
+    use dhd_config::Place;
+
+    let mut b = Bench::with("", &[], Some("nord"));
+    // Where they are until a theme says: hints and progress share a corner.
+    assert_eq!(b.editor.draft.places, [None; 3]);
+    assert_eq!(b.editor.sample.style.hints_at, Place::BottomRight);
+    assert_eq!(b.editor.sample.style.jobs_at, Place::BottomRight);
+    assert_eq!(b.editor.sample.style.picker_at, Place::Top);
+
+    // Putting one somewhere brings it up in the sample, to be seen there.
+    b.send(Msg::Place(0, Place::TopLeft));
+    assert_eq!(b.editor.scene, Scene::KeyHints);
+    assert_eq!(b.editor.draft.places[0], Some(Place::TopLeft));
+    assert_eq!(b.editor.sample.style.hints_at, Place::TopLeft);
+    let _ = b.editor.view();
+    b.send(Msg::Place(2, Place::Center));
+    assert_eq!(b.editor.scene, Scene::Palette);
+    assert_eq!(b.editor.sample.style.picker_at, Place::Center);
+    let _ = b.editor.view();
+    b.send(Msg::Place(1, Place::Bottom));
+    assert_eq!(b.editor.scene, Scene::Progress);
+    for place in Place::ALL {
+        b.send(Msg::Place(1, place));
+        assert_eq!(b.editor.sample.style.jobs_at, place);
+        let _ = b.editor.view();
+    }
+
+    b.send(Msg::Save);
+    let css = fs::read_to_string(b.theme_file("my-nord")).unwrap();
+    assert!(css.contains("--hints-position: top-left;"), "{css}");
+    assert!(css.contains("--jobs-position: bottom-right;"), "{css}");
+    assert!(css.contains("--picker-position: center;"), "{css}");
+    assert_eq!(Draft::read(&css), Some(b.editor.draft.clone()));
+    let theme = b.as_dhd_sees("my-nord").theme;
+    assert_eq!(theme.hints_position, Place::TopLeft);
+    assert_eq!(theme.picker_position, Place::Center);
+
+    // Unticked, the theme says nothing and it is back where it was.
+    b.send(Msg::OwnPlace(0, false));
+    assert_eq!(b.editor.draft.places[0], None);
+    assert_eq!(b.editor.sample.style.hints_at, Place::BottomRight);
+    // Ticked, it says where it is now.
+    b.send(Msg::OwnPlace(0, true));
+    assert_eq!(b.editor.draft.places[0], Some(Place::BottomRight));
+
+    // The config's word wins, and is listed as pinned.
+    let mut b = Bench::with(
+        "[theme]\nname = \"nord\"\nhints_position = \"left\"\n",
+        &[],
+        None,
+    );
+    assert_eq!(b.editor.pinned, ["hints_position"]);
+    // The sample shows the theme for itself, as it does a pinned colour.
+    b.send(Msg::Place(0, Place::Top));
+    assert_eq!(b.editor.sample.style.hints_at, Place::Top);
+}
+
+#[test]
 fn the_sample_folder_goes_with_the_editor() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("all").join("77");
@@ -705,7 +764,7 @@ fn the_sample_folder_goes_with_the_editor() {
 fn draws_the_theme_editor() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
     fs::create_dir_all(&directory).unwrap();
-    let shoot = |b: &Bench, name: &str| {
+    let shoot_at = |b: &Bench, name: &str, height: f32| {
         for entry in fs::read_dir(&directory).unwrap().flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
             if file.starts_with(&format!("{name}-")) {
@@ -714,12 +773,13 @@ fn draws_the_theme_editor() {
         }
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
-            Size::new(WINDOW.0, WINDOW.1),
+            Size::new(WINDOW.0, height),
             b.editor.view(),
         );
         let snapshot = ui.snapshot(&b.editor.theme()).unwrap();
         assert!(snapshot.matches_image(directory.join(name)).unwrap());
     };
+    let shoot = |b: &Bench, name: &str| shoot_at(b, name, WINDOW.1);
 
     let mut b = Bench::with("", &[], Some("nord"));
     shoot(&b, "theme-editor");
@@ -756,6 +816,19 @@ fn draws_the_theme_editor() {
     thin.send(Msg::Show(Scene::Files));
     thin.send(Msg::Blur(false));
     shoot(&thin, "theme-editor-see-through-sharp");
+
+    // What floats, put somewhere else.
+    let mut moved = Bench::with("", &[], Some("nord"));
+    moved.send(Msg::Place(0, dhd_config::Place::TopLeft));
+    shoot(&moved, "theme-editor-hints-top-left");
+    moved.send(Msg::Place(1, dhd_config::Place::Bottom));
+    shoot(&moved, "theme-editor-progress-bottom");
+    moved.send(Msg::Place(2, dhd_config::Place::BottomRight));
+    shoot(&moved, "theme-editor-commands-bottom-right");
+    moved.send(Msg::Place(2, dhd_config::Place::Center));
+    shoot(&moved, "theme-editor-commands-center");
+    // The whole of the panel, which a window this short scrolls.
+    shoot_at(&moved, "theme-editor-panel", 1500.0);
 
     // Each colour for itself: a solid file list between bars that are
     // clear, and the other way about.

@@ -123,6 +123,13 @@ one.
 for code in the preview, and the icons. Each has a box: ticked, the theme sets it; unticked,
 the theme says nothing and it is as your config has it.
 
+**Where things come up.** The key hints, the list of running operations ("Progress") and
+the command palette with the finders ("Commands") each have a little window of nine places.
+Click one and that thing comes up there, and the sample shows it. Ticked, the theme says
+where; unticked, it is where your config has it. In a theme file these are
+`--hints-position`, `--jobs-position` and `--picker-position`: see the
+[reference](Theme-reference.md).
+
 **The buttons over the sample** put it in the states a theme has a say in: files marked and a
 search found, the grid, two panes, a prompt, a warning, a menu, the command palette, key
 hints, operations in progress, an error, and the properties of a file.

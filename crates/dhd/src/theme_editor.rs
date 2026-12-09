@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use dhd_config::draft::{self, Draft};
 use dhd_config::themes::{self, COLORS};
-use dhd_config::{Color, Config};
+use dhd_config::{Color, Config, Place};
 use iced::widget::{
     Column, Row, Space, button, checkbox, column, container, pick_list, row, scrollable, slider,
     stack, text, text_input, themer,
@@ -75,6 +75,23 @@ const COLOUR_NAMES: [(&str, &str); 11] = [
     ("Danger", "errors and warnings"),
     ("Popups", "menus, dialogs, palette, key hints"),
 ];
+
+/// What can be put somewhere else in the window, in the order of
+/// [`themes::PLACED`], and the scene that shows each.
+const PLACED_NAMES: [(&str, Scene); 3] = [
+    ("Key hints", Scene::KeyHints),
+    ("Progress", Scene::Progress),
+    ("Commands", Scene::Palette),
+];
+
+/// Where a theme has each of those, in that order.
+fn places(theme: &dhd_config::Theme) -> [Place; 3] {
+    [
+        theme.hints_position,
+        theme.jobs_position,
+        theme.picker_position,
+    ]
+}
 
 /// The colours a theme has to give itself: the rest can be worked out
 /// from these.
@@ -137,6 +154,10 @@ pub enum Msg {
     Own(Setting, bool),
     /// Whether what shows through the window is blurred.
     Blur(bool),
+    /// Put the one of [`themes::PLACED`] of this number here.
+    Place(usize, Place),
+    /// Whether the theme says where that one goes.
+    OwnPlace(usize, bool),
     Save,
     /// Save, and have DHD wear it.
     Use,
@@ -881,6 +902,22 @@ impl Editor {
                 self.changed();
                 Task::none()
             }
+            Msg::Place(index, place) => {
+                self.draft.places[index] = Some(place);
+                self.changed();
+                // There is nothing to see of it unless it is up.
+                let scene = PLACED_NAMES[index].1;
+                if self.scene == scene {
+                    return Task::none();
+                }
+                self.scene = scene;
+                self.restage()
+            }
+            Msg::OwnPlace(index, own) => {
+                self.draft.places[index] = own.then(|| places(&self.shown)[index]);
+                self.changed();
+                Task::none()
+            }
             Msg::Own(setting, own) => {
                 let shown = &self.shown;
                 match setting {
@@ -1229,7 +1266,77 @@ impl Editor {
                 .into(),
             ),
         );
+
+        panel = panel.push(Space::new().height(6));
+        panel = panel.push(heading("Where things come up"));
+        panel = panel.push(small(
+            "Click a place in the little window. Ticked, the theme says where.".to_string(),
+        ));
+        for index in 0..PLACED_NAMES.len() {
+            panel = panel.push(self.placing(index));
+        }
         panel.into()
+    }
+
+    /// One thing that floats over the window, and a little window with
+    /// nine places to click for where it comes up.
+    fn placing(&self, index: usize) -> Element<'_, Msg> {
+        let now = places(&self.shown)[index];
+        let mut pad = Column::new().spacing(2);
+        for line in Place::ALL.chunks(3) {
+            let mut cells = Row::new().spacing(2);
+            for place in line {
+                let chosen = *place == now;
+                cells = cells.push(
+                    button(Space::new())
+                        .width(26)
+                        .height(16)
+                        .padding(0)
+                        .style(move |_, status| {
+                            let hovered =
+                                matches!(status, button::Status::Hovered | button::Status::Pressed);
+                            button::Style {
+                                background: Some(
+                                    if chosen {
+                                        chrome::ACCENT
+                                    } else if hovered {
+                                        chrome::BORDER
+                                    } else {
+                                        chrome::RAISED
+                                    }
+                                    .into(),
+                                ),
+                                border: Border {
+                                    radius: 3.0.into(),
+                                    ..Border::default()
+                                },
+                                ..button::Style::default()
+                            }
+                        })
+                        .on_press(Msg::Place(index, *place)),
+                );
+            }
+            pad = pad.push(cells);
+        }
+        let pad = container(pad).padding(3).style(|_| container::Style {
+            border: Border {
+                color: chrome::BORDER,
+                width: 1.0,
+                radius: 5.0.into(),
+            },
+            ..container::Style::default()
+        });
+        row![
+            checkbox(self.draft.places[index].is_some())
+                .on_toggle(move |own| Msg::OwnPlace(index, own))
+                .size(16),
+            text(PLACED_NAMES[index].0).size(14).width(92),
+            pad,
+            text(now.name()).size(13).color(chrome::MUTED),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
     }
 
     /// One colour: what it is now, what it is for, and how it is written.

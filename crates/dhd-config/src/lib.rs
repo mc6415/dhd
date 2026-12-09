@@ -446,6 +446,100 @@ impl Window {
     }
 }
 
+/// Where in the window something that floats over it is put: one of nine
+/// places, written `top-left`, `top`, `top-right`, `left`, `center`,
+/// `right`, `bottom-left`, `bottom`, `bottom-right`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Place {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    #[serde(alias = "centre", alias = "middle")]
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl Place {
+    /// Row by row, as they lie in the window.
+    pub const ALL: [Place; 9] = [
+        Place::TopLeft,
+        Place::Top,
+        Place::TopRight,
+        Place::Left,
+        Place::Center,
+        Place::Right,
+        Place::BottomLeft,
+        Place::Bottom,
+        Place::BottomRight,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Place::TopLeft => "top-left",
+            Place::Top => "top",
+            Place::TopRight => "top-right",
+            Place::Left => "left",
+            Place::Center => "center",
+            Place::Right => "right",
+            Place::BottomLeft => "bottom-left",
+            Place::Bottom => "bottom",
+            Place::BottomRight => "bottom-right",
+        }
+    }
+
+    /// Reads a place as a theme or the config writes it. The two words
+    /// may come either way round and with a space between: `right top`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().to_ascii_lowercase();
+        let (mut across, mut down) = (None, None);
+        for word in text.split(['-', ' ', '_']).filter(|word| !word.is_empty()) {
+            match word {
+                "left" if across.is_none() => across = Some(-1),
+                "right" if across.is_none() => across = Some(1),
+                "top" if down.is_none() => down = Some(-1),
+                "bottom" if down.is_none() => down = Some(1),
+                "center" | "centre" | "middle" => {}
+                _ => return None,
+            }
+        }
+        if text.is_empty() {
+            return None;
+        }
+        Self::ALL.into_iter().find(|place| {
+            (place.across(), place.down()) == (across.unwrap_or(0), down.unwrap_or(0))
+        })
+    }
+
+    /// Which side it is on: -1 the left, 0 the middle, 1 the right.
+    pub fn across(self) -> i8 {
+        match self {
+            Place::TopLeft | Place::Left | Place::BottomLeft => -1,
+            Place::Top | Place::Center | Place::Bottom => 0,
+            Place::TopRight | Place::Right | Place::BottomRight => 1,
+        }
+    }
+
+    /// How far down it is: -1 the top, 0 the middle, 1 the bottom.
+    pub fn down(self) -> i8 {
+        match self {
+            Place::TopLeft | Place::Top | Place::TopRight => -1,
+            Place::Left | Place::Center | Place::Right => 0,
+            Place::BottomLeft | Place::Bottom | Place::BottomRight => 1,
+        }
+    }
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
@@ -471,6 +565,12 @@ pub struct Theme {
     /// Whether the desktop is asked to blur what shows through the window,
     /// where the background lets anything through.
     pub blur: bool,
+    /// Where the key hints come up.
+    pub hints_position: Place,
+    /// Where the list of running operations comes up.
+    pub jobs_position: Place,
+    /// Where the command palette and the other pickers come up.
+    pub picker_position: Place,
 
     /// Background of the file list.
     pub background: Color,
@@ -510,6 +610,9 @@ impl Default for Theme {
             radius: 7.0,
             icons: "dhd".to_string(),
             blur: true,
+            hints_position: Place::BottomRight,
+            jobs_position: Place::BottomRight,
+            picker_position: Place::Top,
             background: Color::rgb(0x14, 0x18, 0x1d),
             surface: Color::rgb(0x1a, 0x20, 0x27),
             text: Color::rgb(0xd7, 0xdd, 0xe5),
