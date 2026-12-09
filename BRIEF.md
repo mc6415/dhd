@@ -166,6 +166,10 @@ is committed on its own and pushed only after a try in a real window.
 Notifications, root and MTP cannot be proved by the tests alone: no test sends a real
 notification, runs anything as root or mounts a device. They need a try by hand.
 
+**Status, 2026-12-09:** all seven are built, each a commit on `main`, none pushed. The tests
+pass. Notifications, root and MTP have not been tried by hand yet; `MORNING.md` says how to
+try each, and `DECISIONS.md` ("Seven additions after v1") has what was decided on the way.
+
 ## Risks
 
 - **Scope.** All four feature groups are in v1, which is a large build. The phasing keeps it usable
