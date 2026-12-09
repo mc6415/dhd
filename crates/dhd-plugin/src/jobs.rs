@@ -57,6 +57,9 @@ pub enum Update {
     },
     /// More to show of what it has to say.
     Output { id: u64, text: String },
+    /// All there is to show of it from now on, in place of what there
+    /// was.
+    Rewrite { id: u64, text: String },
     /// The plugin gave its output other keys to answer to, in place of
     /// those it had.
     Keys { id: u64, keys: Vec<JobKey> },
@@ -181,7 +184,18 @@ impl Shared {
 
     /// Leaves news for the front end, which collects all of it or none.
     pub fn tell(&self, news: impl IntoIterator<Item = Update>) {
-        locked(&self.updates).extend(news);
+        let mut updates = locked(&self.updates);
+        for update in news {
+            // Of one rewriting straight after another, only the last is
+            // worth collecting.
+            if let (Update::Rewrite { id, .. }, Some(Update::Rewrite { id: last, .. })) =
+                (&update, updates.last())
+                && id == last
+            {
+                updates.pop();
+            }
+            updates.push(update);
+        }
     }
 
     pub fn updates(&self) -> Vec<Update> {

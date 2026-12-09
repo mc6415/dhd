@@ -8788,6 +8788,7 @@ case "$question" in
         fi ;;
     refused) cat "$dir/refused.jsonl"; exit 1 ;;
     wait) cat "$dir/begun.jsonl"; exec sleep 300 ;;
+    busy) sed "s|CWD|$PWD|g" "$dir/first.jsonl" | head -n "$(cat "$dir/so-far")"; exec sleep 300 ;;
 esac
 case "$*" in
     *--resume*) cat "$dir/second.jsonl" ;;
@@ -8933,10 +8934,7 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
     let answer = h.until_ended(1);
     assert_eq!(answer.title, "Claude");
     assert_eq!(answer.how, How::Done);
-    assert_eq!(
-        answer.text,
-        "› -what is in here?\n\nLet me look.\n\n· Read one.txt\n· Grep TODO in alpha\n\nIt holds a 1."
-    );
+    assert_eq!(answer.text, "› -what is in here?\n\nIt holds a 1.");
     let titles: Vec<&str> = answer.keys.iter().map(|key| key.title.as_str()).collect();
     assert_eq!(titles, ["Ask more", "Carry on in a terminal"]);
     let _ = h.app.view();
@@ -8989,8 +8987,7 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
     assert_eq!(h.app.reading, Some(2));
     assert_eq!(
         h.until_ended(2).text,
-        "› -what is in here?\n\nLet me look.\n\n· Read one.txt\n· Grep TODO in alpha\n\nIt holds a 1.\n\n\
-         › And two.txt?\n\nAnd a 2."
+        "› -what is in here?\n\nIt holds a 1.\n\n› And two.txt?\n\nAnd a 2."
     );
     let second = called();
     let second: Vec<&str> = second[first.len()..].lines().collect();
@@ -9086,17 +9083,38 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
     h.keys("r");
     assert_eq!(h.app.reading, Some(5));
     let answered = h.until_ended(5);
-    assert_eq!(
-        answered.text,
-        "› fail\n\nLet me look.\n\n· Read one.txt\n· Grep TODO in alpha\n\nIt holds a 1."
-    );
+    assert_eq!(answered.text, "› fail\n\nIt holds a 1.");
     assert_eq!(titles(answered), ["Ask more", "Carry on in a terminal"]);
+
+    // On the way to an answer, what it writes and then what it looks at
+    // are shown while they last, and no longer: what it wrote goes when it
+    // turns to look at something, and that when it writes again.
+    for (so_far, showing) in [
+        ("6", "› busy\n\nLet me look."),
+        ("10", "› busy\n\nReading one.txt…"),
+        ("11", "› busy\n\nSearching for TODO in alpha…"),
+        ("15", "› busy\n\nIt holds a 1."),
+    ] {
+        fs::write(stand_ins.join("so-far"), so_far).unwrap();
+        h.keys("esc g a");
+        h.send(Message::PromptInput("busy".to_string()));
+        h.send(Message::PromptSubmit);
+        let id = h.app.reading.unwrap();
+        h.until(id, |errand| errand.text == showing);
+        h.keys("ctrl+c");
+        h.until_ended(id);
+    }
+    assert_eq!(
+        h.app.errands.last().unwrap().text,
+        "› busy\n\nIt holds a 1.\n\n[Stopped]\n"
+    );
+    let busy = h.app.errands.len() as u64;
 
     // Any other reason it would not answer is shown as it gave it.
     h.keys("esc g a");
     h.send(Message::PromptInput("refused".to_string()));
     h.send(Message::PromptSubmit);
-    let refused = h.until_ended(6);
+    let refused = h.until_ended(busy + 1);
     assert_eq!(refused.text, "› refused\n\n[Credit balance is too low]\n");
     assert_eq!(titles(refused), ["Ask again"]);
     assert_eq!(h.app.status.text, "Claude: Credit balance is too low");

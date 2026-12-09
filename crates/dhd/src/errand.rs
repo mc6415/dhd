@@ -98,6 +98,12 @@ impl Errand {
         self.text.replace_range(..from, CUT);
     }
 
+    /// Puts this in place of all it has said.
+    pub fn rewrite(&mut self, text: &str) {
+        self.text.clear();
+        self.add(text);
+    }
+
     /// Notes that it ended, and how.
     pub fn end(&mut self, code: Option<i32>, stopped: bool) {
         self.took = Some(self.started.elapsed());

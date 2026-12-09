@@ -2,8 +2,9 @@
 --
 -- A line to type the question on comes up, and the question goes to Claude
 -- Code (https://claude.com/claude-code), run in the folder being shown. Its
--- answer is shown as it is written. Claude Code has to be installed and
--- signed in: DHD keeps no keys and no logins of its own, and without the
+-- answer is shown as it is written. What it says on the way to one, and
+-- what it reads, is shown only while it does: the answer is what stays.
+-- Claude Code has to be installed and signed in: DHD keeps no keys and no logins of its own, and without the
 -- `claude` program this does nothing but say so.
 --
 -- What leaves this computer: the question, the names of the entries marked
@@ -30,7 +31,7 @@
 
 -- A DHD from before plugins could leave a program running cannot do this,
 -- and says so here, not at the first question.
-if not (dhd.job and dhd.json) then
+if not (dhd.job and dhd.json and dhd.keys and dhd.output) then
     error("this DHD (" .. tostring(dhd.version) .. ") is too old for claude.lua: build and install it again", 0)
 end
 
@@ -124,16 +125,23 @@ local function briefing(ctx, cwd)
     return table.concat(words, " ")
 end
 
--- One line for something Claude did, such as "Read notes/todo.txt".
+-- What Claude is doing, to show while it does it: "Reading notes/todo.txt…".
 local function describe(block, cwd)
     local input = type(block.input) == "table" and block.input or {}
-    local about = input.file_path or input.pattern or input.path or ""
-    about = from_here(about, cwd)
-    if input.pattern and input.path then
-        about = about .. " in " .. from_here(input.path, cwd)
+    local doing
+    if block.name == "Read" then
+        doing = "Reading " .. from_here(input.file_path, cwd)
+    elseif block.name == "Glob" then
+        doing = "Looking for " .. tostring(input.pattern or "files")
+    elseif block.name == "Grep" then
+        doing = "Searching for " .. tostring(input.pattern or "text")
+        if input.path then
+            doing = doing .. " in " .. from_here(input.path, cwd)
+        end
+    else
+        doing = "Using " .. tostring(block.name or "a tool")
     end
-    local line = "· " .. tostring(block.name or "Tool") .. " " .. about
-    return (line:gsub("%s+$", ""))
+    return doing .. "…"
 end
 
 -- The newest conversation: its job, the session Claude Code knows it by,
@@ -176,27 +184,24 @@ ask = function(ctx, question, earlier)
     local talk = {
         cwd = earlier and earlier.cwd or ctx.cwd,
         session = earlier and earlier.session,
+        -- All that has been said and is kept: the questions, and the
+        -- answers to them.
         text = (earlier and earlier.text:gsub("%s+$", "") .. "\n\n" or "") .. "› " .. question .. "\n\n",
-        running = true,
     }
-    -- What is shown is kept, to be shown again above the next answer.
-    local function say(text)
+    -- Until there is an answer, what Claude is writing is shown under what
+    -- is kept, or else what it is doing. Neither stays: what it says on the
+    -- way to an answer, and what it reads, are gone once they are done
+    -- with, and only the answer is kept. `failed` is why, once it has.
+    local draft, doing, failed = "", "", nil
+    local function show()
+        dhd.output(talk.job, talk.text .. (draft ~= "" and draft or doing))
+    end
+    -- Adds to what is kept, and leaves nothing under it.
+    local function keep(text)
         talk.text = talk.text .. text
-        return text
+        draft, doing = "", ""
+        show()
     end
-    -- What sets a new paragraph apart from what is there.
-    local function gap()
-        if talk.text:sub(-2) == "\n\n" then
-            return ""
-        end
-        return talk.text:sub(-1) == "\n" and "\n" or "\n\n"
-    end
-    -- What puts a line of its own after what is there.
-    local function new_line()
-        return talk.text:sub(-1) == "\n" and "" or "\n\n"
-    end
-    -- `failed` is why, once it has.
-    local written, failed, seen = false, nil, {}
 
     local words = {
         claude, "-p",
@@ -227,7 +232,7 @@ ask = function(ctx, question, earlier)
     words.line = function(line)
         local event = dhd.json.decode(line)
         if type(event) ~= "table" then
-            return nil
+            return
         end
         if type(event.session_id) == "string" then
             talk.session = event.session_id
@@ -235,30 +240,37 @@ ask = function(ctx, question, earlier)
         if event.type == "stream_event" and type(event.event) == "table" then
             local inner = event.event
             local block, delta = inner.content_block, inner.delta
-            if inner.type == "content_block_start" and type(block) == "table" and block.type == "text" then
-                return say(gap())
+            if inner.type == "message_start" and draft ~= "" then
+                -- It is writing again, so what it wrote before was not
+                -- the answer.
+                draft = ""
+                show()
+            elseif inner.type == "content_block_start" and type(block) == "table" and block.type == "text" then
+                if draft ~= "" then
+                    draft = draft .. "\n\n"
+                end
             elseif inner.type == "content_block_delta" and type(delta) == "table" and delta.type == "text_delta" then
-                written = true
-                return say(delta.text or "")
+                draft = draft .. (delta.text or "")
+                show()
             end
         elseif event.type == "assistant" and type(event.message) == "table" then
-            -- What it looked at, a line each.
-            local lines = ""
+            -- It went to look at something: what it wrote was on the way
+            -- there, and what it is looking at takes its place.
             for _, block in ipairs(event.message.content or {}) do
-                if type(block) == "table" and block.type == "tool_use" and not seen[block.id] then
-                    seen[block.id or #seen] = true
-                    lines = lines .. describe(block, talk.cwd) .. "\n"
+                if type(block) == "table" and block.type == "tool_use" then
+                    draft, doing = "", describe(block, talk.cwd)
+                    show()
                 end
-            end
-            if lines ~= "" then
-                return say(new_line() .. lines)
             end
         elseif event.type == "result" then
             if event.is_error then
                 failed = tostring(event.result or event.subtype or "It failed")
-                return say(new_line() .. "[" .. failed .. "]\n")
-            elseif not written and type(event.result) == "string" then
-                return say(gap() .. event.result)
+                keep("[" .. failed .. "]\n")
+            elseif type(event.result) == "string" and event.result:match("%S") then
+                -- The answer, as Claude Code gives it once it is whole.
+                keep(event.result)
+            else
+                keep(draft)
             end
         end
     end
@@ -299,17 +311,19 @@ ask = function(ctx, question, earlier)
     }
 
     words.done = function(result)
-        talk.running = false
         local said = ""
         if result.stopped then
-            said = new_line() .. "[Stopped]\n"
+            -- What it had written of an answer by then is kept.
+            said = (draft ~= "" and draft .. "\n\n" or "") .. "[Stopped]\n"
         elseif result.code ~= 0 and not failed then
             failed = result.stderr:gsub("^%s+", "")
             failed = failed:gsub("%s+$", "")
             if failed == "" then
                 failed = "Claude Code ended with code " .. tostring(result.code)
             end
-            said = new_line() .. "[" .. failed .. "]\n"
+            said = "[" .. failed .. "]\n"
+        else
+            said = draft
         end
         if result.stopped then
             dhd.keys(talk.job, talk.session and { again, more, terminal } or { again })
@@ -324,7 +338,7 @@ ask = function(ctx, question, earlier)
             dhd.error("Claude: " .. (failed:match("[^\n]+") or failed))
             dhd.keys(talk.job, { again })
         end
-        return say(said)
+        keep(said)
     end
 
     local job, problem = dhd.job(words)

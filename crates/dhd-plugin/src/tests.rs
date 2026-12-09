@@ -1283,3 +1283,62 @@ fn json_is_read_into_tables() {
         ])
     );
 }
+
+#[test]
+fn what_a_job_has_said_can_be_rewritten() {
+    let dir = plugins(&[(
+        "rewrite.lua",
+        r#"
+        dhd.command { name = "go", run = function()
+            local job
+            job = dhd.job { "printf", "a\nb\nc\n",
+                line = function(line)
+                    if line == "b" then
+                        dhd.output(job, "nothing")
+                        dhd.output(job, "B")
+                        return "+"
+                    end
+                    return line
+                end,
+                done = function() return "." end }
+        end }
+        dhd.command { name = "after", run = function()
+            dhd.notify(tostring(dhd.output(1, "over")) .. " " .. tostring(dhd.output(99, "none")))
+        end }
+        "#,
+    )]);
+    let host = Host::start(dir.path(), &[]);
+    assert_eq!(host.errors(), &[] as &[String]);
+    host.run("go", context("/")).unwrap();
+
+    // What it rewrites takes the place of what came before, and what
+    // comes after is added to it. Of two rewritings at once, one is told.
+    let updates = until_ended(&host, 1);
+    let mut text = String::new();
+    let mut rewritten = 0;
+    for update in &updates {
+        match update {
+            Update::Output { text: more, .. } => text.push_str(more),
+            Update::Rewrite { text: whole, .. } => {
+                rewritten += 1;
+                text.clone_from(whole);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(text, "B+c.");
+    assert_eq!(rewritten, 1);
+
+    // It can be done whenever, for as long as the job is known.
+    assert_eq!(
+        host.run("after", context("/")),
+        Ok(vec![Effect::Notify("true false".into())])
+    );
+    assert_eq!(
+        host.updates(),
+        [Update::Rewrite {
+            id: 1,
+            text: "over".into()
+        }]
+    );
+}

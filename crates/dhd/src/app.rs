@@ -4890,6 +4890,15 @@ impl App {
                         }
                     }
                 }
+                Update::Rewrite { id, text } => {
+                    let reading = self.reading;
+                    if let Some(errand) = self.errand_of(id) {
+                        errand.rewrite(&text);
+                        if reading == Some(errand.id) && errand.follow {
+                            tasks.push(operation::snap_to(OUTPUT_ID, RelativeOffset::END));
+                        }
+                    }
+                }
                 Update::Keys { id, keys } => {
                     let title = self.errand_of(id).map(|errand| errand.title.clone());
                     let usable = self.usable_keys(&title.unwrap_or_default(), keys);

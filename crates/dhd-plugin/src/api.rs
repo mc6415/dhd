@@ -160,6 +160,26 @@ pub fn install(lua: &Lua, dir: &Path, deadline: &Deadline) -> mlua::Result<()> {
         lua.create_function(|lua, id: u64| effect(lua, Effect::ShowJob(id)))?,
     )?;
     dhd.set(
+        "output",
+        lua.create_function(|lua, (id, text): (u64, mlua::LuaString)| {
+            let known = {
+                let mut state = lua.app_data_mut::<State>().expect("state is set");
+                let known = state.jobs.contains_key(&id);
+                if known {
+                    state.rewrote = Some(id);
+                }
+                known
+            };
+            if known {
+                jobs(lua).tell([Update::Rewrite {
+                    id,
+                    text: text.to_string_lossy(),
+                }]);
+            }
+            Ok(known)
+        })?,
+    )?;
+    dhd.set(
         "keys",
         lua.create_function(|lua, (id, listed): (u64, Option<Table>)| {
             let (keys, runs) = job_keys(listed, "dhd.keys")?;

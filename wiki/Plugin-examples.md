@@ -199,11 +199,12 @@ type a question, and the answer is written into a panel as it comes:
 ```
 › Which of these are safe to delete?
 
-· Glob *.log
-· Read build/README
-
 The three .log files are from last week's builds and nothing reads them. …
 ```
+
+Only the questions and the answers stay. While Claude is on its way to an answer, what it is
+doing is shown in the answer's place ("Reading build/README…", or whatever it says before it
+goes to look), and is gone when the next thing takes over.
 
 It needs Claude Code installed and signed in. DHD keeps no keys and no logins: the plugin
 only runs the `claude` program, as you would in a terminal.
@@ -268,13 +269,16 @@ How it works:
   [`dhd.job`](Plugin-API.md#dhdjob), so the ten seconds a command has do not matter: the
   command is over as soon as Claude Code has started.
 - Claude Code is run as `claude -p --output-format stream-json`, which prints a line of JSON
-  for each thing that happens. The job's `line` function reads each with `dhd.json.decode`
-  and gives back the piece of the answer in it, or a line such as `· Read notes.txt` for
-  something Claude looked at, or nothing.
+  for each thing that happens. The job's `line` function reads each with `dhd.json.decode`.
+- The plugin keeps the conversation so far, and what Claude is writing just now apart from
+  it. Each piece that comes is added to the second, and the two are put on show together
+  with [`dhd.output`](Plugin-API.md#dhdoutput). When Claude turns to read a file, what it
+  wrote was not the answer: it is dropped, and "Reading notes.txt…" is shown instead. What
+  it writes last is the answer, and joins what is kept.
 - The question goes in as `input`, not as an argument, where one beginning with a dash would
   be taken for an option.
 - The first line of JSON names the conversation. "Ask more" starts another job with
-  `--resume` and that name, and with `text` set to all that has been said, so the new answer
+  `--resume` and that name, and with `text` set to what has been kept, so the new answer
   goes on under the old.
 - `done` adds why it ended, where it did not end well: "[Stopped]", or what Claude Code
   printed as an error. It is also where the answer gets its keys, with

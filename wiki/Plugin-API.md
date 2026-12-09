@@ -13,7 +13,7 @@ The API is small and may still change while DHD settles.
 | **Ask DHD to do something** | [`dhd.notify`](#dhdnotify-dhderror), [`dhd.error`](#dhdnotify-dhderror), [`dhd.cd`](#dhdcd), [`dhd.reveal`](#dhdreveal), [`dhd.open`](#dhdopen), [`dhd.run`](#dhdrun), [`dhd.clipboard`](#dhdclipboard), [`dhd.mark`](#dhdmark), [`dhd.segment`](#dhdsegment) |
 | **Ask the user** | [`dhd.prompt`](#dhdprompt), [`dhd.pick`](#dhdpick) |
 | **Look and run** | [`dhd.list`](#dhdlist), [`dhd.exec`](#dhdexec), [`dhd.spawn`](#dhdspawn), [`dhd.json.decode`](#dhdjsondecode) |
-| **Leave a program running** | [`dhd.job`](#dhdjob), [`dhd.stop`](#dhdstop), [`dhd.show`](#dhdshow), [`dhd.keys`](#dhdkeys) |
+| **Leave a program running** | [`dhd.job`](#dhdjob), [`dhd.stop`](#dhdstop), [`dhd.show`](#dhdshow), [`dhd.output`](#dhdoutput), [`dhd.keys`](#dhdkeys) |
 | **Values** | [`dhd.version`](#values), [`dhd.plugin_dir`](#values) |
 
 Lua's own standard library is there too, bar `debug`: see
@@ -606,6 +606,7 @@ when it could not be started.
 what `done` gave back. A string is added as it is, with no new line put after it. `nil` and
 `false` add nothing. Without a `line` function every line is added as the program printed
 it, each on a line of its own. Only the last half a megabyte or so is kept.
+[`dhd.output`](#dhdoutput) puts other text in place of all of it.
 
 ```lua
 -- A build, with what it prints to read as it goes.
@@ -732,6 +733,40 @@ While output is on show the keyboard is its own:
 | `ctrl+c` | stop the program |
 | `esc` `q` | put it away. The program runs on |
 | the job's own `keys` | what the plugin gave them |
+
+### dhd.output
+
+```lua
+local known = dhd.output(job, text)
+```
+
+Puts this text in place of all the job has had to say. What `line` and `done` give back
+after that is added to it. Gives back whether the job is one DHD still knows. Unlike the
+requests, it is done at once, and it works after the program has ended too.
+
+It is for output that is not a log: something shown only while it lasts, such as what the
+program is doing just now, with what is worth keeping above it.
+
+```lua
+local job
+local kept = ""
+job = dhd.job {
+    "sh", "-c", "for file in *.flac; do echo \"$file\"; flac --test --silent \"$file\" || echo \"BAD $file\"; done",
+    title = "Checking",
+    show = true,
+    line = function(line)
+        local bad = line:match("^BAD (.*)")
+        if bad then
+            kept = kept .. bad .. " is damaged\n"
+        end
+        -- The file being checked is shown only until the next one is.
+        dhd.output(job, kept .. (bad and "" or "Checking " .. line .. "…"))
+    end,
+    done = function()
+        dhd.output(job, kept ~= "" and kept or "All of them are sound.")
+    end,
+}
+```
 
 ### dhd.keys
 

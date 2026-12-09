@@ -555,6 +555,9 @@ struct State {
     ended: VecDeque<u64>,
     /// A previewer is being asked: nothing may be started from it.
     previewing: bool,
+    /// The job whose output was rewritten with `dhd.output` since this
+    /// was last looked at.
+    rewrote: Option<u64>,
 }
 
 /// A program started with `dhd.job`, as Lua knows it.
@@ -627,6 +630,7 @@ fn serve(
         jobs: HashMap::new(),
         ended: VecDeque::new(),
         previewing: false,
+        rewrote: None,
     });
 
     let mut errors = Vec::new();
@@ -1045,6 +1049,7 @@ fn tend(lua: &Lua, deadline: &Deadline, shared: &jobs::Shared) {
         let (title, line, deaf) = {
             let mut state = lua.app_data_mut::<State>().expect("state is set");
             state.effects.clear();
+            state.rewrote = None;
             let Some(job) = state.jobs.get(&id) else {
                 continue;
             };
@@ -1071,6 +1076,17 @@ fn tend(lua: &Lua, deadline: &Deadline, shared: &jobs::Shared) {
             let called = lua
                 .create_string(text)
                 .and_then(|text| function.call::<Value>(text));
+            // What it rewrote takes the place of all that was to be
+            // added before.
+            if lua
+                .app_data_mut::<State>()
+                .expect("state is set")
+                .rewrote
+                .take()
+                == Some(id)
+            {
+                shown.clear();
+            }
             match called {
                 Ok(value) => said(&mut shown, &value),
                 // A function that fails would fail on every line after:
@@ -1120,6 +1136,15 @@ fn tend(lua: &Lua, deadline: &Deadline, shared: &jobs::Shared) {
                     result.set("stderr", lua.create_string(&end.errors)?)?;
                     done.call::<Value>(result)
                 })();
+                if lua
+                    .app_data_mut::<State>()
+                    .expect("state is set")
+                    .rewrote
+                    .take()
+                    == Some(id)
+                {
+                    shown.clear();
+                }
                 match called {
                     Ok(value) => said(&mut shown, &value),
                     Err(error) => problem(lua, &error),
