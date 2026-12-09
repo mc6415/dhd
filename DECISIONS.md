@@ -966,7 +966,8 @@ left to me in each, marked **(Claude)**.
 - The grid has a strip of three sort titles where a list has column headings, so that sorting
   by mouse works the same and the list begins at the same height either way.
 - The size of the icons is for the run; `grid_icon_size` is where it starts. Not remembered
-  between runs, and not per folder.
+  between runs, and not per folder. *Changed by the user on 2026-12-09: remembered between
+  runs.*
 - Names take two lines at most and are cut off after that, without an ellipsis.
 - DHD's own line-drawn icons are drawn at 60% of the cell's picture size: scaled to fill it
   they grow heavy. Icons from the desktop's theme fill it.
@@ -982,16 +983,19 @@ left to me in each, marked **(Claude)**.
 - **`pkexec --disable-internal-agent`.** Without an agent, pkexec would ask on the terminal
   DHD was started from, where no one is looking; this way it fails and DHD says why.
 - **The password every time** (`auth_admin`, not `auth_admin_keep`). With "keep", anything
-  running as you could use the helper unasked for some minutes after.
+  running as you could use the helper unasked for some minutes after. *Changed by the user
+  on 2026-12-09: remembered. See "The decisions, gone through".*
 - **Offered for:** copy and move (paste and drops), delete, rename, new file and new folder.
   **Not for:** the trash (root's trash is not yours), replacing on paste (what was replaced
   would have nowhere to go), extract, compress, links, bulk rename, undo. Those report the
-  refusal as before.
+  refusal as before. *Changed by the user on 2026-12-09: replacing is offered.*
 - **Only what failed for want of permission is handed over**, not the whole operation again.
   A folder that was copied half way before something inside was refused is handed over
   whole, and with "keep both" would land beside its half-made self under a numbered name.
-  I did not find a tidy answer to that in the time; it wants a look.
+  I did not find a tidy answer to that in the time; it wants a look. *Changed by the user on
+  2026-12-09: the half-made one is finished.*
 - **Not undoable.** Undoing would need the administrator again, and the trash is not used.
+  *Changed by the user on 2026-12-09: undoable, through the administrator.*
 - **Files made this way are root's.** As `sudo cp` leaves them. Not changed to yours.
 - **Stopping** is a line to the helper, or its input closing: DHD cannot signal a root
   process. If DHD dies, the helper sees its input close and stops.
@@ -1076,3 +1080,98 @@ you always know what's going on". Both were built. What follows I decided. **(Cl
   socket pair. The real program was started once here with nothing to show and answered
   `dhd-progress 1 plasma`, so it finds the session bus and Plasma. **No job was shown on
   the real desktop by me.**
+
+## The decisions, gone through (2026-12-09)
+
+The eight choices of mine listed in `MORNING.md` were put to the user, who kept four and
+changed four. The headings say whose each decision is; how the changed ones were built is
+mine. **(Claude)** marks that part.
+
+### Kept by the user
+
+- **`h` and `l` move along the row in a grid**; `enter` and `backspace` open and go up.
+- **`.jar`, `.iso`, `.deb` and `.rpm` open in their program**, not as a folder.
+- **No folder sizes or thumbnails on servers, phones and inside archives.**
+- **Progress shows after two seconds.**
+- **As administrator, never the trash.** The other three rules for the administrator were
+  changed, below.
+
+### Changed by the user: the administrator's password is remembered
+
+- `auth_admin_keep` for someone at the machine (`allow_active`); `auth_admin` still for
+  anyone else. **(Claude)**
+- polkit keeps it about five minutes, for the process that asked, which is the DHD window
+  (pkexec's parent). Neither is DHD's to set. A second window asks for itself. **(Claude)**
+- **It takes effect only where DHD's rule is installed.** The package installs it. A DHD
+  from `dist/install.sh` has no rule, because that needs root: `dist/admin-policy.sh enable`
+  is the one step that does, and it is the user's to run. It writes a second action,
+  `org.dhd.root.home`, for the helper in `~/.local/bin`, so that it can sit beside the
+  package's. `uninstall.sh` does not remove it (no sudo in an uninstall); it says how.
+  **(Claude)**
+- The cost the first decision was avoiding still holds and is the user's to accept: for
+  those minutes, that window can run the helper unasked.
+
+### Changed by the user: the administrator may replace
+
+- What is replaced is **deleted for good** by the helper. The alternatives were root's
+  trash (not the user's, and never emptied by them) or moving it aside under another name
+  (litter in system folders). The question says so before the password is asked for, and
+  the status after: "1 item replaced and gone for good". **(Claude)**
+- A refused replace used to come back from the trash crate as its own kind of error, which
+  was not seen as a refusal. `ops` now calls it one when the folder may not be written to.
+  **(Claude)**
+
+### Changed by the user: what the administrator did can be undone
+
+- **Undo is one more request to the helper**: delete what a copy or a "new" made; move back
+  what a move or rename moved (a new request kind, `moveback`). The desktop asks for the
+  password again unless it is still remembered. There is no separate question from DHD
+  first: `u` was the asking. **(Claude)**
+- **Redo** works for moves and renames. An undone copy or "new" cannot be redone: what undo
+  deleted is gone. A delete as administrator is still not undoable. **(Claude)**
+- **If the password is not given, the step stays** on the undo list to try again. A step
+  that fails for another reason (what it would take back has since gone) is dropped, as
+  any undo step is. **(Claude)**
+- Undoing an ordinary step in a folder since closed to the user is not offered to the
+  administrator. It could be; nothing asked for it. **(Claude)**
+
+### Changed by the user: the grid's icon size is remembered
+
+- One size for every grid, kept in `~/.local/state/dhd/views` beside the folders' views, as
+  a `size` line. **(Claude)**
+- Only a size chosen with the keys is written. Changing `grid_icon_size` in the config
+  starts again from the new number and forgets the remembered one: otherwise the key would
+  seem to do nothing after the first `+`. **(Claude)**
+
+### Changed by the user: an opened phone is listed once
+
+- The folder the desktop shows a phone or camera as is left out of "Network" when it is
+  known to belong to a device listed under "Drives", and that entry then shows as open.
+  **(Claude)**
+- **Known how:** the device was opened from this window; or there is exactly one device of
+  that kind and exactly one such folder. With two phones opened elsewhere, neither folder
+  is claimed and both stay under "Network": a wrong pairing would send a click on one
+  phone into the other. **(Claude)**
+- **Disconnect** is on the Drives entry (button and menu) for GVfs only, as for servers.
+  kio-fuse offers no way to let go of one mount. **(Claude)**
+- A phone's folder with no phone listed (udev did not mark it, or it was just unplugged)
+  is not hidden, so it is never unreachable. **(Claude)**
+
+### Changed by the user: a half-made copy is finished
+
+- A copy or move that fails part of the way now notes what it had begun (`Report::begun`).
+  The request to the administrator carries those pairs, and the helper goes on with each
+  where it is, whatever the paste was told to do about names: the folder in the way is the
+  operation's own. **(Claude)**
+- Inside it, a file already there **with the same length is taken as copied** and left; one
+  of another length is reported as in the way, not overwritten. Contents are not compared:
+  that would read everything twice. **(Claude)**
+- Undo of the finished copy removes the whole folder, the part the first attempt made
+  included. **(Claude)**
+
+### Not tried for real
+
+Nothing here was run as root, no password was asked for, and no phone was plugged in. The
+helper's new requests were run end to end as an ordinary user; the window's side against
+the stand-in for polkit; the policy script against a scratch folder. `MORNING.md` says what
+to try.

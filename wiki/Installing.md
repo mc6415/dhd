@@ -127,7 +127,7 @@ installs:
 | What | Where |
 | --- | --- |
 | the two switch scripts | `/usr/share/dhd/portal.sh`, `/usr/share/dhd/default-file-manager.sh` |
-| what polkit says when DHD asks for the administrator | `/usr/share/polkit-1/actions/org.dhd.root.policy` |
+| what polkit says when DHD asks for the administrator, and that it remembers the password for a few minutes | `/usr/share/polkit-1/actions/org.dhd.root.policy` |
 | the Matugen template | `/usr/share/dhd/matugen/dhd.css` |
 | the README and the example config | `/usr/share/doc/dhd/` |
 | the licence | `/usr/share/licenses/dhd/LICENSE` |
@@ -172,6 +172,29 @@ This gives the Open and Save dialogs of other programs to DHD, for the desktop y
 Programs that ask the desktop for a dialog (Firefox, Chromium and others) then get a DHD
 window to choose in. [File dialogs](File-dialogs.md) has the details and the limits.
 
+## Remembering the administrator's password
+
+```sh
+dist/admin-policy.sh enable     # asks for your password once, to write the rule
+dist/admin-policy.sh disable
+dist/admin-policy.sh status
+```
+
+Only for a DHD installed with `dist/install.sh`. The package does this by itself.
+
+Doing something [as administrator](Files-and-folders.md#as-administrator) works without it:
+your desktop then asks for the password every time, in polkit's general words
+("Authentication is needed to run … as the super user"). With the rule, it asks in DHD's
+words and remembers a password that was given for about five minutes, for the DHD window
+that asked, so that a paste, a rename and an undo in a row ask once.
+
+`enable` writes one file, `/usr/share/polkit-1/actions/org.dhd.root.home.policy`, naming the
+`dhd-root` in your `~/.local/bin`. That folder is the system's, which is why this step uses
+`sudo`. `disable` removes the file. Nothing else is changed.
+
+The five minutes are polkit's and not DHD's to set. To be asked every time with the rule
+installed, change `auth_admin_keep` to `auth_admin` in that file.
+
 ## Uninstall
 
 ```sh
@@ -182,6 +205,9 @@ It switches the Open/Save dialogs back for every desktop that was switched over,
 folders and "Show in folder", and removes everything `dist/install.sh` put in. Your config
 (`~/.config/dhd`) and what DHD remembers (`~/.local/state/dhd`) are left; delete them yourself
 if you want them gone.
+
+If you ran `dist/admin-policy.sh enable`, run `dist/admin-policy.sh disable` as well: the rule
+is in a system folder, and `uninstall.sh` leaves it and says so.
 
 The package is removed with `pacman -R dhd`. Run the two `disable` commands first: the package
 does not undo them.

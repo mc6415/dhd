@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+use crate::elevated::Request;
 use crate::ops::{self, Control, Report};
 use crate::{Error, Result};
 
@@ -342,6 +343,11 @@ pub enum Undo {
         discard: Vec<PathBuf>,
         restore: Vec<PathBuf>,
     },
+    /// Something done as the administrator: taking it back is one more
+    /// thing for the administrator to do. Whoever can ask for that does so
+    /// in place of [`Undo::apply`], which does it as whoever this process
+    /// is.
+    AsAdmin(Request),
 }
 
 impl Undo {
@@ -363,6 +369,15 @@ impl Undo {
             Self::Discard(_) => Self::Restore(report.done.clone()),
             Self::Restore(_) => Self::Discard(report.done.clone()),
             Self::MoveBack(_) => return Self::of_moves(report),
+            // Moves go back and forth. What was deleted to take a copy
+            // back is gone: there is no doing that again from here.
+            Self::AsAdmin(Request::MoveBack(_)) => {
+                return match Self::of_moves(report) {
+                    Some(Self::MoveBack(pairs)) => Some(Self::AsAdmin(Request::MoveBack(pairs))),
+                    _ => None,
+                };
+            }
+            Self::AsAdmin(_) => return None,
             // Only what went each way goes back the other.
             Self::Swap { discard, restore } => {
                 let managed = |paths: &[PathBuf]| -> Vec<PathBuf> {
@@ -387,6 +402,7 @@ impl Undo {
             Self::Discard(paths) | Self::Restore(paths) => paths.len(),
             Self::MoveBack(pairs) => pairs.len(),
             Self::Swap { discard, restore } => discard.len() + restore.len(),
+            Self::AsAdmin(request) => request.total(),
         }
     }
 
@@ -415,6 +431,7 @@ impl Undo {
                 report
             }
             Self::MoveBack(pairs) => move_back(pairs, control),
+            Self::AsAdmin(request) => request.perform(control),
             Self::Swap { discard, restore } => {
                 let mut report = Self::Discard(discard.clone()).apply(bin, control);
                 if !report.cancelled {

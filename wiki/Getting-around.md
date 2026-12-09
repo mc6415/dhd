@@ -260,7 +260,9 @@ phones, where reading every file would be slow, nor inside archives.
 `[general] thumbnails = false` turns them off.
 
 **Size.** `+` and `-` (`ctrl+=`, `ctrl+-`) step the icons through 48, 64, 96, 128, 192 and
-256 pixels, for this run. `grid_icon_size` is where they start.
+256 pixels, and the size you leave them at is remembered for the next run, one size for
+every grid. `grid_icon_size` is where they start; change it in the config and the grid
+starts again from there.
 
 **Keys.** A grid has left and right as well as up and down:
 

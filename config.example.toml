@@ -65,6 +65,8 @@ progress_after = 2
 # When something is refused for want of permission (a paste into /etc, say),
 # DHD asks whether to do it as administrator; your desktop then asks for the
 # password, and that one thing is done. false only reports the refusal.
+# (The password is remembered for a few minutes where DHD's polkit rule is
+# installed: by the package, or with dist/admin-policy.sh enable.)
 offer_admin = true
 # The size column says what each folder holds, added up in the background a
 # folder at a time. false leaves a dash there, as for a link to a folder.
@@ -161,8 +163,8 @@ parent_width = 200    # the parent column in "miller" mode
 # How a folder is shown until you switch it with ", g" (ctrl+shift+g):
 # "list" or "grid". A folder you switch stays switched.
 view = "list"
-# How many pixels across the grid's icons start out; + and - change it for
-# the run.
+# How many pixels across the grid's icons start out. + and - change it, and
+# the size they leave is remembered; changing this number starts again from it.
 grid_icon_size = 96
 
 [sidebar]

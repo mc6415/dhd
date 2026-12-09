@@ -119,9 +119,17 @@ A few things are different, because of what MTP is:
 - **Opening a file** opens it through the desktop's folder for the phone, which copies it off
   first. Large videos take a moment to start.
 
-Once opened, the device's folder is also listed under "Network", as any folder the desktop
-shows is. One that GVfs shows can be disconnected there; one that KDE shows closes by itself.
-There is nothing to eject before unplugging, but let a copy finish first.
+Once opened, the device stays where it was, under "Drives", no longer dimmed, and clicking it
+goes straight to its folder. The folder the desktop made for it is not listed a second time
+under "Network". If GVfs is showing it, the entry has a button to let go of it and its menu
+has **Disconnect** (`g e` / `ctrl+shift+u` inside it does the same); one that KDE shows has
+neither and closes by itself when unused. There is nothing to eject before unplugging, but let
+a copy finish first.
+
+Which folder is whose is known for a device opened from this window. For one that something
+else opened (Dolphin, an earlier DHD), it is known when there is one phone and one phone's
+folder. With two phones and no telling them apart, the folders are listed under "Network" as
+before until you open each from here.
 
 ### What your system needs
 

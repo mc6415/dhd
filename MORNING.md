@@ -655,6 +655,9 @@ Not tested by hand, because they cannot be from here: notifications, as administ
 phones. The grid, the inside of an archive and the administrator's question were drawn
 headless and looked at; the rest is covered by tests only.
 
+**These were gone through on 2026-12-09**: see "The decisions, gone through" at the end of
+this file for what you kept, what you changed and what to try.
+
 Decisions I took that you may want to overrule, most arguable first (all in `DECISIONS.md`
 under "Seven additions"):
 
@@ -690,3 +693,38 @@ Both are in. To try, rebuild all three programs first (`dhd-portal` has a new jo
   Things I would like to hear about: whether the popup's wording reads well ("3 of 12 items
   to tmp" is Plasma's, from the figures), whether the name and icon are DHD's, and on niri
   whether mako or whatever you run there draws the bar.
+
+## The decisions, gone through (2026-12-09)
+
+You kept four as they were (`h`/`l` in a grid, the archive exceptions, skipping slow places,
+the two-second wait) and "never the trash" for the administrator. The rest are changed and
+built; nothing is pushed. Rebuild and install all three programs first: `dist/install.sh`.
+
+To try, in this order:
+
+1. **Grid size remembered.** `, g` in a folder, `+` a couple of times, close DHD, open it:
+   the icons should be the size you left. Then set `grid_icon_size` to something else in
+   the config: the grid should jump to that.
+2. **The administrator, without the new rule.** Copy a file, go to `/etc`, paste, say yes,
+   give the password. Then `u`: the password is asked for again, and the status should say
+   "Undid the copy: 1 item deleted for good, as administrator".
+3. **Remembering the password.** `dist/admin-policy.sh enable` (it runs one `sudo install`,
+   and prints it first). Then repeat step 2: the prompt should now be in DHD's words, and
+   the `u` straight after should not ask. `dist/admin-policy.sh status` shows the rule;
+   `disable` removes it.
+4. **Replace.** Make `/etc/dhd-test.txt` that way, change your copy, paste again and choose
+   Replace. The question should warn that what is replaced is gone for good. Afterwards
+   `D` on it, as administrator, to tidy up.
+5. **A half-made copy.** Hard to set up by hand: a folder holding a file you may not read
+   (`sudo chown root` and `chmod 600` one file in it), copied somewhere of yours. It
+   should stop part way, ask, and end as one folder, not "name" and "name (1)".
+6. **The phone, once.** Plug in, open it from "Drives". It should stay there, undimmed, and
+   not appear under "Network". On Plasma there is nothing to disconnect; with `gvfs-mtp`
+   and no kio-fuse there should be a button and a menu line.
+
+What I could not check from here: every one of these that involves a password or a phone.
+In particular whether polkit really keeps the password for the window (it depends on the
+agent as well), and what the folder for a phone is called on your machine, which is what
+tells DHD that a "Network" entry is a phone (`mtp/…` under kio-fuse, `mtp:host=…` under
+GVfs). If the phone still shows twice, the path in the status bar while inside it is what
+I need to see.

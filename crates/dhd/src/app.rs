@@ -202,6 +202,7 @@ pub enum Message {
     VolumeEject(PathBuf),
     Mounted {
         name: String,
+        device: PathBuf,
         result: Result<PathBuf, String>,
     },
     /// `Ok(true)` when the drive was powered off as well as unmounted.
@@ -518,6 +519,28 @@ enum Op {
     AsAdmin(Request),
 }
 
+/// Sources and where the copy of each was begun.
+type Begun = Vec<(PathBuf, PathBuf)>;
+
+/// What of a copy or a move was refused for want of permission, as the
+/// administrator would be asked to do it: the sources to begin on, and
+/// those whose copy was begun and left part-made, to be gone on with
+/// where they are.
+fn refused_of(report: &ops::Report) -> Option<(Vec<PathBuf>, Begun)> {
+    let denied = denied(report);
+    let begun: Vec<(PathBuf, PathBuf)> = report
+        .begun
+        .iter()
+        .filter(|(source, _)| denied.contains(source))
+        .cloned()
+        .collect();
+    let sources: Vec<PathBuf> = denied
+        .into_iter()
+        .filter(|source| !begun.iter().any(|(begun, _)| begun == source))
+        .collect();
+    (!sources.is_empty() || !begun.is_empty()).then_some((sources, begun))
+}
+
 /// The sources of an operation that failed for want of permission.
 fn denied(report: &ops::Report) -> Vec<PathBuf> {
     report
@@ -536,13 +559,46 @@ pub(crate) fn describe(request: &Request) -> String {
         [one] => place(one),
         many => count(many.len(), "item"),
     };
+    // What is to be begun, and what is to be gone on with.
+    let all = |sources: &[PathBuf], begun: &[(PathBuf, PathBuf)]| -> Vec<PathBuf> {
+        sources
+            .iter()
+            .chain(begun.iter().map(|(source, _)| source))
+            .cloned()
+            .collect()
+    };
+    // Said first: the end of a long line is the part that gets cut off.
+    let replacing = |clash: &ops::Clash| match clash {
+        ops::Clash::Replace => " and replace:",
+        _ => "",
+    };
     match request {
-        Request::Copy { sources, dest, .. } => {
-            format!("Copy {} into {}", things(sources), place(dest))
-        }
-        Request::Move { sources, dest, .. } => {
-            format!("Move {} into {}", things(sources), place(dest))
-        }
+        Request::Copy {
+            sources,
+            dest,
+            clash,
+            begun,
+        } => format!(
+            "Copy{} {} into {}",
+            replacing(clash),
+            things(&all(sources, begun)),
+            place(dest)
+        ),
+        Request::Move {
+            sources,
+            dest,
+            clash,
+            begun,
+        } => format!(
+            "Move{} {} into {}",
+            replacing(clash),
+            things(&all(sources, begun)),
+            place(dest)
+        ),
+        Request::MoveBack(pairs) => match pairs.as_slice() {
+            [(now, before)] => format!("Put {} back as {}", place(now), place(before)),
+            many => format!("Put {} back where they were", count(many.len(), "item")),
+        },
         Request::Delete(paths) => format!("Delete {} for good", things(paths)),
         Request::Rename { path, name } => format!("Rename {} to {name}", place(path)),
         Request::Create {
@@ -845,6 +901,7 @@ impl Op {
             Op::AsAdmin(Request::Delete(_)) => "Deleting",
             Op::AsAdmin(Request::Rename { .. }) => "Renaming",
             Op::AsAdmin(Request::Create { .. }) => "Creating",
+            Op::AsAdmin(Request::MoveBack(_)) => "Putting back",
             Op::Extract(_) | Op::ExtractTrash(_) | Op::ExtractTo { .. } => "Extracting",
             Op::Compress { .. } => "Compressing",
             Op::Undo { redo: false, .. } => "Undoing",
@@ -896,6 +953,7 @@ impl Op {
             Op::AsAdmin(Request::Delete(paths)) => paths.clone(),
             Op::AsAdmin(Request::Create { parent, .. }) => vec![parent.clone()],
             Op::AsAdmin(Request::Rename { .. }) => Vec::new(),
+            Op::AsAdmin(Request::MoveBack(_)) => return Touched::Anything,
             // Where things go back to is known only to the bin.
             Op::PutBack(_) | Op::Undo { .. } => return Touched::Anything,
         })
@@ -1038,15 +1096,12 @@ impl Op {
                 // was there before and stays.
                 let undo = Undo::Discard(report.made.clone());
                 let (replaced, left) = (report.replaced.len(), report.skipped.len());
-                // Replacing is not for the administrator: what was in the
-                // way would have no bin to go to.
-                let refused = Some(denied(&report))
-                    .filter(|sources| !sources.is_empty() && clash != ops::Clash::Replace)
-                    .map(|sources| Request::Copy {
-                        sources,
-                        dest: dest.clone(),
-                        keep_both: clash == ops::Clash::KeepBoth,
-                    });
+                let refused = refused_of(&report).map(|(sources, begun)| Request::Copy {
+                    sources,
+                    dest: dest.clone(),
+                    clash,
+                    begun,
+                });
                 batch("Copied", report, false)
                     .with_clashes(clash, replaced, left)
                     .undoable("copy", Some(undo))
@@ -1060,13 +1115,12 @@ impl Op {
                 let report = ops::move_into_with(&sources, &dest, clash, bin, control);
                 let undo = Undo::of_moves(&report);
                 let (replaced, left) = (report.replaced.len(), report.skipped.len());
-                let refused = Some(denied(&report))
-                    .filter(|sources| !sources.is_empty() && clash != ops::Clash::Replace)
-                    .map(|sources| Request::Move {
-                        sources,
-                        dest: dest.clone(),
-                        keep_both: clash == ops::Clash::KeepBoth,
-                    });
+                let refused = refused_of(&report).map(|(sources, begun)| Request::Move {
+                    sources,
+                    dest: dest.clone(),
+                    clash,
+                    begun,
+                });
                 let mut done = batch("Moved", report, true)
                     .with_clashes(clash, replaced, left)
                     .undoable("move", undo)
@@ -1140,11 +1194,47 @@ impl Op {
                     Request::Delete(_) => ("Deleted", false),
                     Request::Rename { .. } => ("Renamed", false),
                     Request::Create { .. } => ("Created", false),
+                    Request::MoveBack(_) => ("Put back", false),
+                };
+                // Taking it back is the administrator's to do as well: what
+                // was made is deleted, what was moved goes back. What was
+                // deleted, or replaced, is gone.
+                let undo = match &request {
+                    Request::Copy { .. } => {
+                        Some(("copy", Undo::AsAdmin(Request::Delete(report.made.clone()))))
+                    }
+                    Request::Create { .. } => Some((
+                        "creating",
+                        Undo::AsAdmin(Request::Delete(report.made.clone())),
+                    )),
+                    Request::Move { .. } | Request::Rename { .. } | Request::MoveBack(_) => {
+                        let what = match &request {
+                            Request::Rename { .. } => "rename",
+                            _ => "move",
+                        };
+                        match Undo::of_moves(&report) {
+                            Some(Undo::MoveBack(pairs)) => {
+                                Some((what, Undo::AsAdmin(Request::MoveBack(pairs))))
+                            }
+                            _ => None,
+                        }
+                    }
+                    Request::Delete(_) => None,
                 };
                 let clean = report.is_clean() && !report.cancelled;
                 let did = !report.done.is_empty();
                 let left = report.skipped.len();
+                let replaced = report.replaced.len();
                 let mut done = batch(verb, report, is_cut);
+                if let Some((what, undo)) = undo {
+                    done = done.undoable(what, Some(undo));
+                }
+                if replaced > 0 {
+                    done.message.push_str(&format!(
+                        ", {} replaced and gone for good",
+                        count(replaced, "item")
+                    ));
+                }
                 if did {
                     done.message.push_str(if clean {
                         ", as administrator"
@@ -1156,7 +1246,14 @@ impl Op {
                     done.message
                         .push_str(&format!(", {} already there", count(left, "item")));
                 }
-                if let (true, Request::Move { sources, .. }) = (done.consumed_cut, request) {
+                if let (
+                    true,
+                    Request::Move {
+                        mut sources, begun, ..
+                    },
+                ) = (done.consumed_cut, request)
+                {
+                    sources.extend(begun.into_iter().map(|(source, _)| source));
                     done.cut_sources = sources;
                 }
                 done
@@ -1217,6 +1314,9 @@ impl Op {
             }
             Op::Undo { what, step, redo } => {
                 let how = match (&step, redo) {
+                    (Undo::AsAdmin(Request::MoveBack(_)), false) => "put back, as administrator",
+                    (Undo::AsAdmin(Request::MoveBack(_)), true) => "moved again, as administrator",
+                    (Undo::AsAdmin(_), _) => "deleted for good, as administrator",
                     (Undo::Discard(_), _) => "moved to the trash",
                     (Undo::MoveBack(_), false) => "put back",
                     (Undo::MoveBack(_), true) => "moved again",
@@ -1229,7 +1329,18 @@ impl Op {
                 } else {
                     ("Undid", "undo")
                 };
-                let report = step.apply(bin, control);
+                // What the administrator did, the administrator takes back:
+                // the desktop asks for the password again.
+                let report = match &step {
+                    Undo::AsAdmin(request) => as_administrator(request, control),
+                    _ => step.apply(bin, control),
+                };
+                // Not taken back for want of the password: it can be tried
+                // again, which a step that was used up could not be.
+                let kept = match &step {
+                    Undo::AsAdmin(_) if elevated::was_not_begun(&report) => Some(step.clone()),
+                    _ => None,
+                };
                 let message = match (report.done.len(), report.failed.first()) {
                     (0, Some((_, error))) => format!("Could not {to} the {what}: {error}"),
                     (0, None) => format!("Nothing was left of the {what} to {to}"),
@@ -1255,9 +1366,19 @@ impl Op {
                     },
                     consumed_cut: false,
                     cut_sources: Vec::new(),
-                    // The way back from this, for the other list.
-                    undo: step.inverse(&report).map(|back| (what, back)),
-                    turn: if redo { Turn::Redone } else { Turn::Undone },
+                    // The way back from this, for the other list; or the
+                    // step itself, for the list it came off, when nothing
+                    // came of it.
+                    undo: match &kept {
+                        Some(step) => Some((what, step.clone())),
+                        None => step.inverse(&report).map(|back| (what, back)),
+                    },
+                    turn: match (kept.is_some(), redo) {
+                        (true, false) => Turn::Redone,
+                        (true, true) => Turn::Undone,
+                        (false, true) => Turn::Redone,
+                        (false, false) => Turn::Undone,
+                    },
                     refused: None,
                 }
             }
@@ -1454,6 +1575,10 @@ pub struct App {
     pub(crate) remotes: Vec<Remote>,
     /// A listing of them is under way.
     remote_scan_running: bool,
+    /// The folder each phone or camera was opened as from here, by its
+    /// device: how the one in "Drives" is known to be the one the desktop
+    /// shows there.
+    opened: std::collections::HashMap<PathBuf, PathBuf>,
     watch_ticks: u32,
     /// Set when choosing files for another program instead of managing them.
     pub(crate) pick: Option<Pick>,
@@ -1539,7 +1664,11 @@ impl App {
         let servers_file = args.state_dir.as_ref().map(|dir| dir.join("servers"));
         let sorts_file = args.state_dir.as_ref().map(|dir| dir.join("sorts"));
         let views_file = args.state_dir.as_ref().map(|dir| dir.join("views"));
-        let grid_icon = config.layout.grid_icon_size;
+        // The size the grid's icons were last set to, if they were.
+        let grid_icon = views_file
+            .as_deref()
+            .and_then(read_grid_icon)
+            .unwrap_or(config.layout.grid_icon_size);
         let recent_apps_file = args.state_dir.as_ref().map(|dir| dir.join("open-with"));
         let letters_file = args.state_dir.as_ref().map(|dir| dir.join("letters"));
         let bin = the_bin(args.state_dir.as_deref());
@@ -1721,6 +1850,7 @@ impl App {
             device_stamp: 0,
             remotes: Vec::new(),
             remote_scan_running: false,
+            opened: std::collections::HashMap::new(),
             watch_ticks: 0,
             pick: args.pick.clone(),
             desktop: args.desktop,
@@ -2743,22 +2873,36 @@ impl App {
                 }
                 self.eject_volume(&device)
             }
-            Message::Mounted { name, result } => match result {
+            Message::Mounted {
+                name,
+                device,
+                result,
+            } => match result {
                 Ok(path) => {
                     // A phone is not mounted, to anyone's way of speaking.
                     let phone = self
                         .devices
                         .iter()
-                        .any(|volume| volume.name == name && portable::is_portable(volume));
+                        .any(|volume| volume.device == device && portable::is_portable(volume));
                     let said = Message::Said(Status::info(if phone {
                         format!("Opened {name}")
                     } else {
                         format!("Mounted {name}")
                     }));
+                    // The folder the desktop shows a phone as is listed
+                    // among the servers; knowing it for this phone's, it
+                    // is shown once, with the phone.
+                    let listed = if phone {
+                        self.opened.insert(device, path.clone());
+                        self.load_remotes()
+                    } else {
+                        Task::none()
+                    };
                     Task::batch([
                         self.list(path, Focus::Top, History::Push)
                             .chain(Task::done(said)),
                         self.load_devices(),
+                        listed,
                     ])
                 }
                 Err(error) => {
@@ -2834,11 +2978,16 @@ impl App {
         let Some(volume) = self.devices.iter().find(|volume| volume.device == device) else {
             return Task::none();
         };
-        if let Some(mount_point) = volume.mount_point.clone() {
-            return self.list(mount_point, Focus::Top, History::Push);
+        let there = volume
+            .mount_point
+            .clone()
+            .or_else(|| self.shown_as(volume).map(|remote| remote.path.clone()));
+        if let Some(folder) = there {
+            return self.list(folder, Focus::Top, History::Push);
         }
         let name = volume.name.clone();
         let volume = volume.clone();
+        let device = volume.device.clone();
         self.status = Status::info(if portable::is_portable(&volume) {
             format!("Opening {name}: unlock it, and allow file transfer on its screen…")
         } else {
@@ -2852,9 +3001,58 @@ impl App {
             },
             move |result| Message::Mounted {
                 name: name.clone(),
+                device: device.clone(),
                 result,
             },
         )
+    }
+
+    /// The folder the desktop shows a phone or a camera as, when it is
+    /// open: the one it was opened as from here; or, opened by something
+    /// else, the only such folder there is, when this is the only such
+    /// device. With two phones and no telling which folder is whose,
+    /// neither is claimed.
+    pub(crate) fn shown_as(&self, volume: &Volume) -> Option<&Remote> {
+        if !portable::is_portable(volume) {
+            return None;
+        }
+        let kind = volume.filesystem.as_str();
+        let folders = || {
+            self.remotes
+                .iter()
+                .filter(move |remote| remote.portable() == Some(kind))
+        };
+        if let Some(opened) = self.opened.get(&volume.device)
+            && let Some(remote) = folders().find(|remote| opened.starts_with(&remote.path))
+        {
+            return Some(remote);
+        }
+        let alone = self
+            .devices
+            .iter()
+            .filter(|other| other.filesystem == volume.filesystem)
+            .count()
+            == 1;
+        let mut folders = folders();
+        match (alone, folders.next(), folders.next()) {
+            (true, Some(remote), None) => Some(remote),
+            _ => None,
+        }
+    }
+
+    /// What is listed under "Network": the servers, and not the folder of
+    /// a phone or a camera that is listed with the drives.
+    pub(crate) fn network(&self) -> Vec<&Remote> {
+        let with_drives: Vec<&Path> = self
+            .devices
+            .iter()
+            .filter_map(|volume| self.shown_as(volume))
+            .map(|remote| remote.path.as_path())
+            .collect();
+        self.remotes
+            .iter()
+            .filter(|remote| !with_drives.contains(&remote.path.as_path()))
+            .collect()
     }
 
     /// Unmounts a drive; a removable one is powered off too. Panes showing
@@ -3005,7 +3203,16 @@ impl App {
             .map(|(id, _)| self.list_in(*id, refuge.clone(), Focus::Top, History::Push))
             .collect();
 
-        let name = remote.name.clone();
+        // A phone goes by its own name, not the desktop's for its folder.
+        let name = self
+            .devices
+            .iter()
+            .find(|volume| {
+                self.shown_as(volume)
+                    .is_some_and(|shown| shown.path == remote.path)
+            })
+            .map(|volume| volume.name.clone())
+            .unwrap_or_else(|| remote.name.clone());
         let disconnect = Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || system::disconnect(&remote))
@@ -3092,7 +3299,14 @@ impl App {
         };
         let volumes = self.devices.iter().map(|volume| picker::Item {
             label: volume.name.clone(),
-            detail: if volume.filesystem == portable::CAMERA {
+            detail: if let Some(shown) = self.shown_as(volume) {
+                let what = if volume.filesystem == portable::CAMERA {
+                    "camera"
+                } else {
+                    "phone"
+                };
+                format!("{what}  ·  open  ·  {}", shown.path.display())
+            } else if volume.filesystem == portable::CAMERA {
                 "camera  ·  switch it on, and to sharing its pictures".to_string()
             } else if portable::is_portable(volume) {
                 "phone  ·  unlock it, and allow file transfer on its screen".to_string()
@@ -3110,7 +3324,7 @@ impl App {
             target: Target::Volume(volume.device.clone()),
         });
         items.extend(volumes);
-        items.extend(self.remotes.iter().map(|remote| picker::Item {
+        items.extend(self.network().into_iter().map(|remote| picker::Item {
             label: remote.name.clone(),
             detail: format!("network  ·  {}", remote.path.display()),
             target: Target::GoTo(remote.path.clone()),
@@ -4076,6 +4290,11 @@ impl App {
         let Some(volume) = self.devices.iter().find(|volume| volume.device == device) else {
             return Vec::new();
         };
+        // A phone that is open has the menu of the folder it is shown as:
+        // it can be let go of where the desktop lets it be.
+        if let Some(shown) = self.shown_as(volume) {
+            return self.remote_menu(&shown.path);
+        }
         let Some(mount_point) = &volume.mount_point else {
             let title = if portable::is_portable(volume) {
                 "Open"
@@ -4958,27 +5177,40 @@ impl App {
         } else {
             self.folder_views.insert(cwd, now);
         }
-        if let Some(file) = &self.views_file {
-            let mut lines: Vec<String> = self
-                .folder_views
-                .iter()
-                .map(|(folder, view)| {
-                    let view = match view {
-                        View::List => "list",
-                        View::Grid => "grid",
-                    };
-                    format!("{view}\t{}\n", folder.display())
-                })
-                .collect();
-            lines.sort();
-            if let Some(dir) = file.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(error) = std::fs::write(file, lines.concat()) {
-                self.status = Status::error(format!("Could not save the view: {error}"));
-            }
-        }
+        self.save_views();
         self.laid_out_again()
+    }
+
+    /// Writes down, for the next run, which folders are shown the other
+    /// way from the usual, and the size the grid's icons were set to.
+    fn save_views(&mut self) {
+        use dhd_config::View;
+        let Some(file) = &self.views_file else {
+            return;
+        };
+        let mut lines: Vec<String> = self
+            .folder_views
+            .iter()
+            .map(|(folder, view)| {
+                let view = match view {
+                    View::List => "list",
+                    View::Grid => "grid",
+                };
+                format!("{view}\t{}\n", folder.display())
+            })
+            .collect();
+        lines.sort();
+        // Only a size that was chosen with the keys. Left as the config
+        // has it, the config goes on being followed.
+        if self.grid_icon != self.config.layout.grid_icon_size {
+            lines.push(format!("size\t{}\n", self.grid_icon));
+        }
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(error) = std::fs::write(file, lines.concat()) {
+            self.status = Status::error(format!("Could not save the view: {error}"));
+        }
     }
 
     /// Makes the icons of the grid bigger or smaller, a step at a time.
@@ -5007,6 +5239,7 @@ impl App {
             return Task::none();
         };
         self.grid_icon = next;
+        self.save_views();
         self.laid_out_again()
     }
 
@@ -7509,8 +7742,10 @@ impl App {
         if config.sidebar != self.config.sidebar {
             self.places = places_for(&config.sidebar, &self.plugins, &self.bin.home());
         }
-        // So does a size of icon chosen for the grid.
-        if config.layout.grid_icon_size != self.config.layout.grid_icon_size {
+        // So does a size of icon chosen for the grid: a new size in the
+        // config is a new start, and the one remembered is let go of.
+        let resized = config.layout.grid_icon_size != self.config.layout.grid_icon_size;
+        if resized {
             self.grid_icon = config.layout.grid_icon_size;
         }
         // A sort order chosen while running holds until the config's changes.
@@ -7531,6 +7766,9 @@ impl App {
         // that are open.
         let mode_changed = config.layout.mode != self.config.layout.mode;
         self.config = config;
+        if resized {
+            self.save_views();
+        }
         self.previews.clear();
         if mode_changed {
             for tab in 0..self.tabs.len() {
@@ -7749,6 +7987,16 @@ fn copy_to_clipboard(text: String) -> Task<Message> {
 
 /// Reads what [`App::save_sorts`] wrote.
 /// Reads the folders that were switched to a grid or a list: a line each.
+/// The size the grid's icons were set to with the keys, kept in the same
+/// file as the folders' views.
+fn read_grid_icon(file: &Path) -> Option<u32> {
+    std::fs::read_to_string(file)
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("size\t")?.parse::<u32>().ok())
+        .filter(|size| (32..=512).contains(size))
+}
+
 fn read_views(file: &Path) -> std::collections::HashMap<PathBuf, dhd_config::View> {
     std::fs::read_to_string(file)
         .unwrap_or_default()

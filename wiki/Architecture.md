@@ -33,7 +33,8 @@ The rules these keep:
   password. The helper does that one thing and ends. It takes no arguments and reads no
   config; a request with a line it does not understand is refused whole.
   `dhd_core::elevated` has the request, how it is written, the helper's side and the
-  window's.
+  window's. Taking such a thing back is another request (`Undo::AsAdmin`), asked for the
+  same way. The helper has no trash: what it deletes or replaces is gone.
 
 If something needs both files and the window, the part that touches files goes in `dhd-core`
 as a plain function, and the window calls it.

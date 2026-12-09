@@ -176,6 +176,14 @@ front the desktop shows the same: on Plasma a job in the notifications, as Dolph
 are, and elsewhere a notification with a bar. Built and committed, not pushed; the desktop
 half has not been seen on a real desktop yet.
 
+**The open decisions, settled the same day.** Kept: `h`/`l` along the row in a grid, the
+archive exceptions, no folder sizes or thumbnails in slow places, progress after two seconds,
+and never the trash as administrator. Changed, and built: the administrator's password is
+remembered for a few minutes, a paste as administrator may replace, what the administrator
+did can be undone, a copy left half-made is finished where it is, the grid's icon size is
+remembered between runs, and an opened phone is listed once. `DECISIONS.md` ("The decisions,
+gone through") has the detail. Committed, not pushed.
+
 ## Risks
 
 - **Scope.** All four feature groups are in v1, which is a large build. The phasing keeps it usable

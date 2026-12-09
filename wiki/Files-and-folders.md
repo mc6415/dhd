@@ -403,13 +403,27 @@ What to know:
 
 - **Only what was refused is done again.** Of ten files pasted where three were refused, the
   three are what the administrator copies.
-- **It cannot be undone** with `u`. There is no trash for it either: moving to the trash is
-  never done as administrator, since the administrator's trash is not yours. To remove
-  something you may not, delete it for good (`D` / `shift+delete`), and say yes.
+- **A folder that got part of the way is finished where it is.** If a copy made the folder
+  and some of what is in it before something inside was refused, the administrator goes on
+  with that folder: what is already there is left, the rest is added. No second copy is made
+  beside it.
+- **`u` takes it back, as administrator.** A copy or a new file or folder is taken back by
+  deleting what was made; a move or a rename by putting things back, and `U` does it again.
+  Your desktop asks for the password again unless it still remembers it. A delete done as
+  administrator cannot be taken back.
+- **Nothing goes to the trash.** Moving to the trash is never done as administrator, since
+  the administrator's trash is not yours. To remove something you may not, delete it for
+  good (`D` / `shift+delete`), and say yes. The same holds for undo: taking back a copy
+  deletes the copy for good.
+- **Replacing deletes what was there.** A paste told to replace what is in the way is done as
+  administrator too, and the question says so: what is replaced is not put in the trash, it
+  is gone, and undo does not bring it back.
 - **What it makes belongs to the administrator**, as anything made in such a folder does.
-- **Nothing is replaced.** A paste that was told to replace what is in the way is not offered:
-  move or delete the old one first.
-- **The password is asked for every time.** DHD does not see it and keeps nothing.
+- **The password is remembered for about five minutes**, by your desktop, for the DHD window
+  that asked. DHD does not see it and keeps nothing. This needs DHD's rule for polkit, which
+  the package installs; installed with `dist/install.sh`, run `dist/admin-policy.sh enable`
+  once ([Installing](Installing.md#remembering-the-administrators-password)). Without the
+  rule everything works, and the password is asked for every time.
 - Stopping works as for any long job (`ctrl+c` / `shift+esc`).
 
 DHD's window never runs as administrator. The work is done by a small separate program,
@@ -418,7 +432,8 @@ ends. So this needs polkit, and a polkit agent running to ask for the password: 
 has one; on niri start one yourself (`polkit-kde-agent`, `polkit-gnome` or the like).
 
 Not offered: anything in the trash, extracting and compressing, links, and renaming several
-at once. To never be asked:
+at once. Undoing something you did yourself, in a folder that has since been closed to you,
+is refused and not offered either. To never be asked:
 
 ```toml
 [general]

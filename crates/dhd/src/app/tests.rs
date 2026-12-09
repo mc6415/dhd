@@ -58,13 +58,36 @@ pub(super) fn as_administrator(
         let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o755));
     };
     match request {
-        Request::Copy { sources, dest, .. } | Request::Move { sources, dest, .. } => {
+        Request::Copy {
+            sources,
+            dest,
+            begun,
+            ..
+        }
+        | Request::Move {
+            sources,
+            dest,
+            begun,
+            ..
+        } => {
             unlock(dest);
             sources
                 .iter()
+                .chain(begun.iter().map(|(source, _)| source))
                 .filter_map(|path| path.parent())
                 .for_each(unlock);
+            // What may not be read as the user, root reads.
+            for (source, _) in begun {
+                for entry in fs::read_dir(source).into_iter().flatten().flatten() {
+                    let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o755));
+                }
+            }
         }
+        Request::MoveBack(pairs) => pairs
+            .iter()
+            .flat_map(|(now, before)| [now.parent(), before.parent()])
+            .flatten()
+            .for_each(unlock),
         Request::Delete(paths) => paths
             .iter()
             .filter_map(|path| path.parent())
@@ -2305,6 +2328,140 @@ fn a_phone_is_listed_with_the_drives_and_opened_as_a_folder() {
     assert_eq!(menu_titles(&h), ["Open"]);
     h.send(Message::MenuClose);
     let _ = h.app.view();
+
+    // The desktop lists the folder it shows the phone as among its
+    // servers. Here the phone is listed once, with the drives, and is no
+    // longer something waiting to be opened.
+    use dhd_core::remote::{Remote, Via};
+    let gvfs = h.root.join("gvfs");
+    let its_folder = gvfs.join("mtp:host=Google_Pixel_7_1A2B");
+    let camera_folder = gvfs.join("gphoto2:host=Canon_EOS_90D");
+    fs::create_dir_all(&its_folder).unwrap();
+    fs::write(its_folder.join("on the phone.txt"), "").unwrap();
+    fs::create_dir_all(&camera_folder).unwrap();
+    let server = Remote {
+        name: "me@build (sftp)".to_string(),
+        path: h.root.join("beta"),
+        via: Via::Gvfs,
+    };
+    let folder_of = |path: &Path| Remote {
+        name: path.file_name().unwrap().to_string_lossy().into_owned(),
+        path: path.to_path_buf(),
+        via: Via::Gvfs,
+    };
+    MOUNTABLE
+        .lock()
+        .unwrap()
+        .insert(phone.device.clone(), its_folder.clone());
+    h.send(Message::VolumePressed(phone.device.clone()));
+    assert_eq!(h.app.browser().cwd, its_folder);
+    h.send(Message::Remotes(vec![
+        folder_of(&its_folder),
+        server.clone(),
+    ]));
+    let listed = |h: &Harness| -> Vec<String> {
+        h.app
+            .network()
+            .iter()
+            .map(|remote| remote.name.clone())
+            .collect()
+    };
+    assert_eq!(listed(&h), ["me@build (sftp)"]);
+    assert_eq!(
+        h.app
+            .sidebar_lines()
+            .iter()
+            .flatten()
+            .filter(|line| **line == its_folder)
+            .count(),
+        1
+    );
+    let _ = h.app.view();
+    h.keys("g d");
+    assert_eq!(
+        h.palette_titles(),
+        ["Google Pixel 7", "Old Phone", "EOS 90D", "me@build (sftp)"]
+    );
+    assert_eq!(
+        h.palette().items[0].detail,
+        format!("phone  ·  open  ·  {}", its_folder.display())
+    );
+    h.keys("esc");
+
+    // Pressed again it is only gone to: no one is asked for it twice.
+    MOUNTABLE.lock().unwrap().remove(&phone.device);
+    h.keys("h");
+    h.send(Message::VolumePressed(phone.device.clone()));
+    assert_eq!(h.app.browser().cwd, its_folder);
+    assert!(!h.app.status.is_error, "{}", h.app.status.text);
+
+    // A camera's folder that something else opened: with one camera and
+    // one such folder, there is no doubt whose it is.
+    h.send(Message::Remotes(vec![
+        folder_of(&its_folder),
+        folder_of(&camera_folder),
+        server.clone(),
+    ]));
+    assert_eq!(listed(&h), ["me@build (sftp)"]);
+    h.send(Message::VolumePressed(camera.device.clone()));
+    assert_eq!(h.app.browser().cwd, camera_folder);
+    // The other phone was not opened from here, and nothing says the
+    // folder is its: it is left waiting.
+    h.send(Message::MenuOpen(MenuOn::Volume(locked.device.clone())));
+    assert_eq!(menu_titles(&h), ["Open"]);
+    h.send(Message::MenuClose);
+
+    // Where the desktop lets go of it, so does the phone's own menu; and
+    // it is spoken of by its own name.
+    h.send(Message::VolumePressed(phone.device.clone()));
+    h.send(Message::MenuOpen(MenuOn::Volume(phone.device.clone())));
+    assert_eq!(
+        menu_titles(&h),
+        [
+            "Open",
+            "Open in a new tab",
+            "-",
+            "Disconnect",
+            "-",
+            "Properties"
+        ]
+    );
+    pick_from_menu(&mut h, "Disconnect");
+    assert!(EJECTED.lock().unwrap().contains(&its_folder));
+    assert_eq!(h.app.status.text, "Disconnected from Google Pixel 7");
+    assert!(!h.app.browser().cwd.starts_with(&its_folder));
+    // Gone from what the desktop lists, it waits to be opened again.
+    h.send(Message::Remotes(vec![server.clone()]));
+    h.send(Message::MenuOpen(MenuOn::Volume(phone.device.clone())));
+    assert_eq!(menu_titles(&h), ["Open"]);
+    h.send(Message::MenuClose);
+
+    // KDE keeps its own and closes it when unused: nothing to offer.
+    let kde = Remote {
+        name: "Pixel 7 (mtp)".to_string(),
+        path: h.root.join("kio/mtp/Pixel 7"),
+        via: Via::Kio,
+    };
+    fs::create_dir_all(&kde.path).unwrap();
+    MOUNTABLE
+        .lock()
+        .unwrap()
+        .insert(phone.device.clone(), kde.path.clone());
+    h.send(Message::VolumePressed(phone.device.clone()));
+    h.send(Message::Remotes(vec![kde.clone(), server.clone()]));
+    assert_eq!(listed(&h), ["me@build (sftp)"]);
+    h.send(Message::MenuOpen(MenuOn::Volume(phone.device.clone())));
+    assert_eq!(
+        menu_titles(&h),
+        ["Open", "Open in a new tab", "-", "Properties"]
+    );
+    h.send(Message::MenuClose);
+    let _ = h.app.view();
+
+    // Unplugged, with its folder still about for a moment: there is no
+    // phone to list it with, so it is not hidden.
+    h.send(Message::Devices(Ok(vec![camera.clone()])));
+    assert_eq!(listed(&h), ["Pixel 7 (mtp)", "me@build (sftp)"]);
 }
 
 #[test]
@@ -7450,7 +7607,8 @@ fn what_is_refused_is_offered_to_the_administrator() {
     );
     assert_eq!(h.names(), ["secret.txt"]);
 
-    // Given, it is done; and it is not something to undo.
+    // Given, it is done; and taking it back is one more thing for the
+    // administrator, kept with the rest of what can be undone.
     ADMIN_OVER.lock().unwrap().push(root.clone());
     let undoable = h.app.undo_stack.len();
     h.keys("p y");
@@ -7458,7 +7616,7 @@ fn what_is_refused_is_offered_to_the_administrator() {
     assert!(!h.app.status.is_error);
     assert_eq!(h.names(), ["one.txt", "secret.txt"]);
     assert_eq!(h.under_cursor(), "one.txt");
-    assert_eq!(h.app.undo_stack.len(), undoable);
+    assert_eq!(h.app.undo_stack.len(), undoable + 1);
 
     // A new folder, a new name, and a deletion go the same way.
     lock(&locked);
@@ -7508,6 +7666,70 @@ fn what_is_refused_is_offered_to_the_administrator() {
     assert_eq!(h.names(), ["made", "one.txt", "two.txt"]);
     assert_eq!(asked_as_admin(&root).len(), 6);
 
+    // What the administrator did, the administrator takes back: a move
+    // goes back where it was, and can be done again.
+    lock(&locked);
+    h.keys("u");
+    assert_eq!(
+        h.app.status.text,
+        "Undid the move: 1 item put back, as administrator"
+    );
+    assert!(root.join("two.txt").is_file());
+    assert_eq!(h.names(), ["made", "one.txt"]);
+    lock(&locked);
+    h.keys("U");
+    assert_eq!(
+        h.app.status.text,
+        "Redid the move: 1 item moved again, as administrator"
+    );
+    assert!(!root.join("two.txt").exists());
+    assert_eq!(asked_as_admin(&root).len(), 8);
+    assert!(asked_as_admin(&root)[6].starts_with("Put "));
+
+    // Without the password nothing is taken back, and the step is still
+    // there to try again.
+    lock(&locked);
+    ADMIN_OVER
+        .lock()
+        .unwrap()
+        .retain(|granted| *granted != root);
+    let steps = h.app.undo_stack.len();
+    h.keys("u");
+    assert_eq!(
+        h.app.status.text,
+        "Could not undo the move: Not done: the password was not given"
+    );
+    assert_eq!(h.app.undo_stack.len(), steps);
+    assert!(locked.join("two.txt").is_file());
+    ADMIN_OVER.lock().unwrap().push(root.clone());
+    h.keys("u");
+    assert!(root.join("two.txt").is_file());
+    assert_eq!(h.app.undo_stack.len(), steps - 1);
+
+    // A step that can no longer be taken back (what was renamed has since
+    // been deleted) says so and is let go of, not left in the way of the
+    // ones before it.
+    h.keys("u");
+    assert!(
+        h.app.status.text.starts_with("Could not undo the rename"),
+        "{}",
+        h.app.status.text
+    );
+    assert_eq!(h.app.undo_stack.len(), steps - 2);
+    // What was made is taken back by deleting it, for good.
+    h.keys("u");
+    assert_eq!(
+        h.app.status.text,
+        "Undid the creating: 1 item deleted for good, as administrator"
+    );
+    h.keys("u");
+    assert_eq!(
+        h.app.status.text,
+        "Undid the copy: 1 item deleted for good, as administrator"
+    );
+    assert!(h.names().is_empty());
+    let asked = asked_as_admin(&root).len();
+
     // Told not to offer, the refusal is only reported.
     lock(&locked);
     h.write_config("[general]\noffer_admin = false\n");
@@ -7518,7 +7740,7 @@ fn what_is_refused_is_offered_to_the_administrator() {
     h.keys("enter p");
     assert!(h.app.prompt.is_none());
     assert!(h.app.status.is_error);
-    assert_eq!(asked_as_admin(&root).len(), 6);
+    assert_eq!(asked_as_admin(&root).len(), asked);
 
     // The folder is unlocked again, for the test's own tidying up.
     use std::os::unix::fs::PermissionsExt;
@@ -7538,7 +7760,15 @@ fn renders_screenshots_of_the_administrator_question() {
     h.cursor_to("locked");
     h.keys("enter p");
     shoot(&h, "admin-question");
+    // And with something in the way that is to be replaced.
     use std::os::unix::fs::PermissionsExt;
+    h.keys("n");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(locked.join("one.txt"), "the old one").unwrap();
+    lock(&locked);
+    h.keys("ctrl+r p r");
+    assert!(matches!(h.app.prompt, Some(Prompt::Admin { .. })));
+    shoot(&h, "admin-question-replace");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -7662,17 +7892,21 @@ fn a_folder_is_shown_as_a_grid_of_icons() {
     assert_eq!(h.app.status.text, "The icons are as small as they go");
     let _ = h.app.view();
 
-    // The folder is a grid the next time too, and its neighbours are not.
+    // The folder is a grid the next time too, and its neighbours are not;
+    // and the icons are the size they were left at.
     assert_eq!(
         fs::read_to_string(h.state.join("views")).unwrap(),
-        format!("grid\t{}\n", h.root.display())
+        format!("grid\t{}\nsize\t48\n", h.root.display())
     );
     h.reopen();
     assert!(h.app.grid(h.app.browser()).is_some());
-    assert_eq!(h.app.grid_icon, 96, "the size was for that run");
+    assert_eq!(h.app.grid_icon, 48, "the size is remembered");
     h.keys(", g");
     assert!(h.app.grid(h.app.browser()).is_none());
-    assert_eq!(fs::read_to_string(h.state.join("views")).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(h.state.join("views")).unwrap(),
+        "size\t48\n"
+    );
     h.keys("+");
     assert_eq!(
         h.app.status.text,
@@ -7680,9 +7914,24 @@ fn a_folder_is_shown_as_a_grid_of_icons() {
     );
 
     // Grids everywhere, by the config; this folder switched to a list.
+    // A new size in the config is a new start: the one remembered goes.
     h.write_config("[layout]\nview = \"grid\"\ngrid_icon_size = 64\n");
     assert!(h.app.grid(h.app.browser()).is_some());
     assert_eq!(h.app.grid_icon, 64);
+    assert_eq!(fs::read_to_string(h.state.join("views")).unwrap(), "");
+    // Set back to the config's own size, there is nothing to remember;
+    // and a size no grid could have is not believed.
+    h.keys("+");
+    assert_eq!(
+        fs::read_to_string(h.state.join("views")).unwrap(),
+        "size\t96\n"
+    );
+    h.keys("-");
+    assert_eq!(fs::read_to_string(h.state.join("views")).unwrap(), "");
+    assert_eq!(super::read_grid_icon(&h.state.join("views")), None);
+    fs::write(h.state.join("views"), "size\t9000\n").unwrap();
+    assert_eq!(super::read_grid_icon(&h.state.join("views")), None);
+    fs::write(h.state.join("views"), "").unwrap();
     h.keys(", g");
     assert!(h.app.grid(h.app.browser()).is_none());
     assert_eq!(
@@ -8037,4 +8286,94 @@ fn shot_of_the_panel_of_running_operations() {
     }
     deleting.cancel();
     shoot(&h, "progress-panel-many");
+}
+
+#[test]
+fn the_administrator_replaces_and_finishes_what_was_begun() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    let locked = root.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("one.txt"), "the old one").unwrap();
+    lock(&locked);
+    if fs::write(locked.join("probe"), "").is_ok() {
+        // Run as root, nothing is ever refused.
+        return;
+    }
+    ADMIN_OVER.lock().unwrap().push(root.clone());
+    let new_one = fs::read_to_string(root.join("one.txt")).unwrap();
+    h.keys("ctrl+r");
+
+    // Something of that name is in the way, in a folder that may not be
+    // changed. Replacing it is the administrator's to do, and whoever is
+    // asked is told that what goes does not go to the trash.
+    h.cursor_to("one.txt");
+    h.keys("y");
+    h.cursor_to("locked");
+    h.keys("enter p r");
+    assert!(
+        matches!(h.app.prompt, Some(Prompt::Admin { .. })),
+        "{}",
+        h.app.status.text
+    );
+    assert_eq!(
+        fs::read_to_string(locked.join("one.txt")).unwrap(),
+        "the old one"
+    );
+    let _ = h.app.view();
+    h.keys("enter");
+    assert_eq!(
+        h.app.status.text,
+        "Copied 1 item, 1 item replaced and gone for good, as administrator"
+    );
+    assert_eq!(fs::read_to_string(locked.join("one.txt")).unwrap(), new_one);
+    assert_eq!(
+        asked_as_admin(&root),
+        [format!(
+            "Copy and replace: {} into {}",
+            root.join("one.txt").display(),
+            locked.display()
+        )]
+    );
+
+    // A folder holding something that may not be read: the copy gets
+    // part of the way and is left there.
+    let thing = root.join("thing");
+    fs::create_dir(&thing).unwrap();
+    for name in ["a", "b", "c", "d"] {
+        fs::write(thing.join(name), name.repeat(3)).unwrap();
+    }
+    fs::set_permissions(thing.join("b"), fs::Permissions::from_mode(0o000)).unwrap();
+    h.keys("h ctrl+r");
+    h.cursor_to("thing");
+    h.keys("y");
+    h.cursor_to("beta");
+    h.keys("enter p");
+    assert!(matches!(h.app.prompt, Some(Prompt::Admin { .. })));
+    assert!(root.join("beta/thing").is_dir());
+    assert!(!root.join("beta/thing/b").exists());
+
+    // The administrator goes on with that one, and makes no second copy
+    // beside it.
+    h.keys("enter");
+    assert_eq!(h.app.status.text, "Copied 1 item, as administrator");
+    assert_eq!(h.names(), ["thing"]);
+    for name in ["a", "b", "c", "d"] {
+        assert_eq!(
+            fs::read_to_string(root.join("beta/thing").join(name)).unwrap(),
+            name.repeat(3)
+        );
+    }
+    assert!(thing.join("a").is_file(), "a copy leaves the source");
+
+    // Undone, the whole of it goes: the part the first try made too.
+    h.keys("u");
+    assert_eq!(
+        h.app.status.text,
+        "Undid the copy: 1 item deleted for good, as administrator"
+    );
+    assert!(!root.join("beta/thing").exists());
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 }

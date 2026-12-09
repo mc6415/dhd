@@ -69,3 +69,5 @@ esac
 echo "Next, if you want them:"
 echo "  dist/portal.sh enable                 Open/Save dialogs through DHD"
 echo "  dist/default-file-manager.sh enable   folders and \"Show in folder\" open DHD"
+echo "  dist/admin-policy.sh enable           the administrator's password is remembered"
+echo "                                        for a few minutes (asks for it once, to set up)"

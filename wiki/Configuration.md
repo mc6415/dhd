@@ -130,7 +130,7 @@ Read when the window opens: changes here wait for the next start.
 | `preview_width` | number, 60 to 2000 | `300` | Width of the preview pane. |
 | `parent_width` | number, 60 to 2000 | `200` | Width of the parent column in `"miller"` mode. |
 | `view` | `"list"`, `"grid"` | `"list"` | How a folder is shown until you switch it: a line for each thing, or a grid of icons. A folder switched with `, g` (`ctrl+shift+g`) stays switched. See [Getting around](Getting-around.md#the-grid). |
-| `grid_icon_size` | number, 32 to 512 | `96` | How many pixels across the icons of the grid start out. `+` and `-` (`ctrl+=`, `ctrl+-`) change it for the run. |
+| `grid_icon_size` | number, 32 to 512 | `96` | How many pixels across the icons of the grid start out. `+` and `-` (`ctrl+=`, `ctrl+-`) change it, and the size they leave is remembered between runs. Changing this number starts again from it. |
 
 Changing `mode` to or from `"dual"` splits or unsplits the tabs that are open. A single view
 can also be split at any time with the split key, whatever `mode` says.

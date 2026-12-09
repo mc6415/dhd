@@ -14,6 +14,13 @@
 //! go                        end
 //! ```
 //!
+//! A copy or a move says what to do where a name is taken: `keep` both,
+//! `skip` it, or `replace` what is there, which is then gone for good. A
+//! line `begun <source><tab><where>` is a copy that was begun as the user
+//! and left part-made: it is gone on with, not begun again beside itself.
+//! `moveback` with lines `back <where it is><tab><where it was>` undoes a
+//! move or a rename.
+//!
 //! After `go`, a line saying `stop`, or the input closing, asks the helper
 //! to stop. Paths are written with anything that is not plain ASCII as `%`
 //! and two hex digits, so that a line is always one path.
@@ -25,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::ops::{self, Clash, Control, Report};
-use crate::undo::{Bin, Binned};
+use crate::undo::{Bin, Binned, Undo};
 use crate::{Error, Result};
 
 /// The first line of a request: what speaks, and which form of it.
@@ -34,19 +41,22 @@ const GREETING: &str = "dhd-root 1";
 /// One operation for the helper to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// `keep_both` puts a thing whose name is taken beside what is there,
-    /// under a numbered name; without it, such a thing is left where it
-    /// was. Nothing is ever replaced this way: what was replaced would
-    /// have nowhere to go but away for good.
+    /// `clash` is what to do with a thing whose name is taken. What is
+    /// replaced is gone for good: the helper is root, and a bin of root's
+    /// would be no use to whoever asked. `begun` are copies that were
+    /// begun and left part-made, each a source and where the part of it
+    /// is: they are finished where they are.
     Copy {
         sources: Vec<PathBuf>,
         dest: PathBuf,
-        keep_both: bool,
+        clash: Clash,
+        begun: Vec<(PathBuf, PathBuf)>,
     },
     Move {
         sources: Vec<PathBuf>,
         dest: PathBuf,
-        keep_both: bool,
+        clash: Clash,
+        begun: Vec<(PathBuf, PathBuf)>,
     },
     Delete(Vec<PathBuf>),
     Rename {
@@ -59,18 +69,20 @@ pub enum Request {
         name: String,
         folder: bool,
     },
+    /// Puts back things that were moved or renamed: where each is now,
+    /// and where it was. How a move or a rename done this way is undone.
+    MoveBack(Vec<(PathBuf, PathBuf)>),
 }
 
 /// The bin the helper has: none. It is root, and its bin would be root's.
+/// What it is asked to put in one is gone for good, which whoever asks is
+/// told before they say yes.
 #[derive(Debug)]
-struct NoBin;
+struct Gone;
 
-impl Bin for NoBin {
+impl Bin for Gone {
     fn discard(&self, path: &Path) -> Result<()> {
-        Err(Error::Trash(format!(
-            "{} is not replaced as administrator",
-            path.display()
-        )))
+        ops::remove_any(path).map_err(|error| Error::io(path, error))
     }
     fn restore(&self, paths: &[PathBuf]) -> Vec<Result<()>> {
         paths
@@ -96,11 +108,11 @@ impl Bin for NoBin {
     }
 }
 
-fn clash(keep_both: bool) -> Clash {
-    if keep_both {
-        Clash::KeepBoth
-    } else {
-        Clash::Skip
+fn clash_word(clash: Clash) -> &'static str {
+    match clash {
+        Clash::KeepBoth => "keep",
+        Clash::Skip => "skip",
+        Clash::Replace => "replace",
     }
 }
 
@@ -109,21 +121,39 @@ impl Request {
     /// whole of it belongs.
     pub fn first_path(&self) -> &Path {
         match self {
-            Self::Copy { sources, dest, .. } | Self::Move { sources, dest, .. } => {
-                sources.first().unwrap_or(dest)
+            Self::Copy {
+                sources,
+                dest,
+                begun,
+                ..
             }
+            | Self::Move {
+                sources,
+                dest,
+                begun,
+                ..
+            } => sources
+                .first()
+                .or(begun.first().map(|(source, _)| source))
+                .unwrap_or(dest),
             Self::Delete(paths) => paths.first().map_or(Path::new("/"), PathBuf::as_path),
             Self::Rename { path, .. } => path,
             Self::Create { parent, .. } => parent,
+            Self::MoveBack(pairs) => pairs
+                .first()
+                .map_or(Path::new("/"), |(now, _)| now.as_path()),
         }
     }
 
     /// How many things it is asked to deal with.
     pub fn total(&self) -> usize {
         match self {
-            Self::Copy { sources, .. } | Self::Move { sources, .. } => sources.len(),
+            Self::Copy { sources, begun, .. } | Self::Move { sources, begun, .. } => {
+                sources.len() + begun.len()
+            }
             Self::Delete(paths) => paths.len(),
             Self::Rename { .. } | Self::Create { .. } => 1,
+            Self::MoveBack(pairs) => pairs.len(),
         }
     }
 
@@ -133,13 +163,27 @@ impl Request {
             Self::Copy {
                 sources,
                 dest,
-                keep_both,
-            } => ops::copy_into_with(sources, dest, clash(*keep_both), &NoBin, control),
+                clash,
+                begun,
+            } => {
+                let mut report = ops::finish_copies(begun, control);
+                if !report.cancelled && !sources.is_empty() {
+                    report.absorb(ops::copy_into_with(sources, dest, *clash, &Gone, control));
+                }
+                report
+            }
             Self::Move {
                 sources,
                 dest,
-                keep_both,
-            } => ops::move_into_with(sources, dest, clash(*keep_both), &NoBin, control),
+                clash,
+                begun,
+            } => {
+                let mut report = ops::finish_moves(begun, control);
+                if !report.cancelled && !sources.is_empty() {
+                    report.absorb(ops::move_into_with(sources, dest, *clash, &Gone, control));
+                }
+                report
+            }
             Self::Delete(paths) => ops::delete(paths, control),
             Self::Rename { path, name } => {
                 let mut report = Report::default();
@@ -167,30 +211,40 @@ impl Request {
                 }
                 report
             }
+            Self::MoveBack(pairs) => Undo::MoveBack(pairs.clone()).apply(&Gone, control),
         }
     }
 
     fn write(&self, out: &mut impl Write) -> std::io::Result<()> {
+        let path = |path: &Path| escape(path.as_os_str().as_encoded_bytes());
+        let pairs = |out: &mut dyn Write, word: &str, pairs: &[(PathBuf, PathBuf)]| {
+            pairs
+                .iter()
+                .try_for_each(|(a, b)| writeln!(out, "{word} {}\t{}", path(a), path(b)))
+        };
         writeln!(out, "{GREETING}")?;
-        let keeping = |keep_both: &bool| if *keep_both { "keep" } else { "skip" };
         match self {
             Self::Copy {
                 sources,
                 dest,
-                keep_both,
+                clash,
+                begun,
             } => {
-                writeln!(out, "copy {}", keeping(keep_both))?;
-                writeln!(out, "to {}", escape(dest.as_os_str().as_encoded_bytes()))?;
+                writeln!(out, "copy {}", clash_word(*clash))?;
+                writeln!(out, "to {}", path(dest))?;
                 write_paths(out, sources)?;
+                pairs(out, "begun", begun)?;
             }
             Self::Move {
                 sources,
                 dest,
-                keep_both,
+                clash,
+                begun,
             } => {
-                writeln!(out, "move {}", keeping(keep_both))?;
-                writeln!(out, "to {}", escape(dest.as_os_str().as_encoded_bytes()))?;
+                writeln!(out, "move {}", clash_word(*clash))?;
+                writeln!(out, "to {}", path(dest))?;
                 write_paths(out, sources)?;
+                pairs(out, "begun", begun)?;
             }
             Self::Delete(paths) => {
                 writeln!(out, "delete")?;
@@ -209,6 +263,10 @@ impl Request {
                 writeln!(out, "create {}", if *folder { "folder" } else { "file" })?;
                 writeln!(out, "name {}", escape(name.as_bytes()))?;
                 write_paths(out, std::slice::from_ref(parent))?;
+            }
+            Self::MoveBack(back) => {
+                writeln!(out, "moveback")?;
+                pairs(out, "back", back)?;
             }
         }
         writeln!(out, "go")?;
@@ -229,22 +287,28 @@ impl Request {
         }
         let what = next()?;
         let (mut dest, mut name, mut paths) = (None, None, Vec::new());
+        let (mut begun, mut back) = (Vec::new(), Vec::new());
         loop {
             let line = next()?;
             if line == "go" {
                 break;
             }
-            let (key, value) = line
-                .split_once(' ')
-                .ok_or_else(|| format!("not understood: {line:?}"))?;
-            let value = unescape(value).ok_or_else(|| format!("not understood: {line:?}"))?;
+            let odd = || format!("not understood: {line:?}");
+            let (key, value) = line.split_once(' ').ok_or_else(odd)?;
+            let one = |value: &str| unescape(value).ok_or_else(odd);
+            let two = |value: &str| {
+                let (first, second) = value.split_once('\t').ok_or_else(odd)?;
+                Ok::<_, String>((path_from(one(first)?)?, path_from(one(second)?)?))
+            };
             match key {
-                "to" => dest = Some(path_from(value)?),
-                "path" => paths.push(path_from(value)?),
+                "to" => dest = Some(path_from(one(value)?)?),
+                "path" => paths.push(path_from(one(value)?)?),
                 "name" => {
-                    name = Some(String::from_utf8(value).map_err(|_| "a name is not text")?);
+                    name = Some(String::from_utf8(one(value)?).map_err(|_| "a name is not text")?);
                 }
-                _ => return Err(format!("not understood: {line:?}")),
+                "begun" => begun.push(two(value)?),
+                "back" => back.push(two(value)?),
+                _ => return Err(odd()),
             }
         }
         let one = |paths: Vec<PathBuf>| match <[PathBuf; 1]>::try_from(paths) {
@@ -255,23 +319,53 @@ impl Request {
             true => Err("nothing to do it to".to_string()),
             false => Ok(paths),
         };
-        let keep = |word: &str| match word {
-            "keep" => Ok(true),
-            "skip" => Ok(false),
+        let clash = |word: &str| match word {
+            "keep" => Ok(Clash::KeepBoth),
+            "skip" => Ok(Clash::Skip),
+            "replace" => Ok(Clash::Replace),
             other => Err(format!("not understood: {other:?}")),
         };
         let missing = |what: &str| format!("the request names no {what}");
-        match what.split_once(' ').unwrap_or((&what, "")) {
-            ("copy", word) => Ok(Self::Copy {
-                sources: some(paths)?,
-                dest: dest.ok_or_else(|| missing("folder to go to"))?,
-                keep_both: keep(word)?,
-            }),
-            ("move", word) => Ok(Self::Move {
-                sources: some(paths)?,
-                dest: dest.ok_or_else(|| missing("folder to go to"))?,
-                keep_both: keep(word)?,
-            }),
+        // Each kind takes its own lines and no others.
+        let kind = what.split_once(' ').unwrap_or((&what, ""));
+        let stray = match kind.0 {
+            "copy" | "move" => !back.is_empty() || name.is_some(),
+            "moveback" => {
+                !begun.is_empty() || !paths.is_empty() || dest.is_some() || name.is_some()
+            }
+            _ => !begun.is_empty() || !back.is_empty(),
+        };
+        if stray {
+            return Err(format!(
+                "not understood: lines that are not for {:?}",
+                kind.0
+            ));
+        }
+        match kind {
+            ("copy" | "move", word) => {
+                if paths.is_empty() && begun.is_empty() {
+                    return Err("nothing to do it to".to_string());
+                }
+                let (clash, dest) = (
+                    clash(word)?,
+                    dest.ok_or_else(|| missing("folder to go to"))?,
+                );
+                Ok(if kind.0 == "copy" {
+                    Self::Copy {
+                        sources: paths,
+                        dest,
+                        clash,
+                        begun,
+                    }
+                } else {
+                    Self::Move {
+                        sources: paths,
+                        dest,
+                        clash,
+                        begun,
+                    }
+                })
+            }
             ("delete", "") => Ok(Self::Delete(some(paths)?)),
             ("rename", "") => Ok(Self::Rename {
                 path: one(paths)?,
@@ -282,6 +376,7 @@ impl Request {
                 name: name.ok_or_else(|| missing("name"))?,
                 folder: kind == "folder",
             }),
+            ("moveback", "") if !back.is_empty() => Ok(Self::MoveBack(back)),
             _ => Err(format!("not understood: {what:?}")),
         }
     }
@@ -344,6 +439,9 @@ fn write_report(out: &mut impl Write, report: &Report) -> std::io::Result<()> {
     }
     for made in &report.made {
         writeln!(out, "made {}", path(made))?;
+    }
+    for replaced in &report.replaced {
+        writeln!(out, "replaced {}", path(replaced))?;
     }
     for (failed, error) in &report.failed {
         writeln!(
@@ -515,6 +613,7 @@ pub fn ask(mut command: Command, request: &Request, control: &Control) -> Report
                 ("moved", Some(from), Some(to)) => report.moved.push((from, to)),
                 ("skipped", Some(path), _) => report.skipped.push(path),
                 ("made", Some(path), _) => report.made.push(path),
+                ("replaced", Some(path), _) => report.replaced.push(path),
                 ("failed", Some(path), _) => {
                     let why = fields.get(1).cloned().unwrap_or_default();
                     report.failed.push((
@@ -556,6 +655,14 @@ pub fn ask(mut command: Command, request: &Request, control: &Control) -> Report
     report
 }
 
+/// Whether nothing at all came of asking the helper, because it was never
+/// let to begin: the password was not given, or there was no one to ask
+/// for it. What was asked can be asked again as it stands.
+pub fn was_not_begun(report: &Report) -> bool {
+    report.done.is_empty()
+        && matches!(report.failed.as_slice(), [(_, Error::Tool(why))] if why.starts_with("Not done:"))
+}
+
 /// Whether something failed for want of permission, which doing it as
 /// administrator would get past.
 pub fn is_denied(error: &Error) -> bool {
@@ -583,13 +690,26 @@ mod tests {
             Request::Copy {
                 sources: vec![odd.clone(), PathBuf::from("/etc/hosts")],
                 dest: PathBuf::from("/srv/a b"),
-                keep_both: true,
+                clash: Clash::KeepBoth,
+                begun: Vec::new(),
             },
             Request::Move {
                 sources: vec![odd.clone()],
                 dest: PathBuf::from("/srv"),
-                keep_both: false,
+                clash: Clash::Skip,
+                begun: vec![(odd.clone(), PathBuf::from("/srv/odd"))],
             },
+            // Nothing to begin, only something to finish; and replacing.
+            Request::Copy {
+                sources: Vec::new(),
+                dest: PathBuf::from("/srv"),
+                clash: Clash::Replace,
+                begun: vec![(PathBuf::from("/a/thing"), odd.clone())],
+            },
+            Request::MoveBack(vec![
+                (odd.clone(), PathBuf::from("/home/ada/was here")),
+                (PathBuf::from("/etc/b"), PathBuf::from("/etc/a")),
+            ]),
             Request::Delete(vec![odd.clone(), PathBuf::from("/x")]),
             Request::Rename {
                 path: odd.clone(),
@@ -619,7 +739,15 @@ mod tests {
         refuse("dhd-root 1\ndelete\ngo\n");
         refuse("dhd-root 1\ndelete\npath relative/x\ngo\n");
         refuse("dhd-root 1\nformat\npath /x\ngo\n");
-        refuse("dhd-root 1\ncopy replace\nto /y\npath /x\ngo\n");
+        refuse("dhd-root 1\ncopy overwrite\nto /y\npath /x\ngo\n");
+        refuse("dhd-root 1\ncopy keep\nto /y\ngo\n");
+        refuse("dhd-root 1\ncopy keep\nto /y\nbegun /x\ngo\n");
+        refuse("dhd-root 1\ncopy keep\nto /y\nbegun /x\trelative\ngo\n");
+        refuse("dhd-root 1\ncopy keep\nto /y\npath /x\nback /a\t/b\ngo\n");
+        refuse("dhd-root 1\ndelete\npath /x\nbegun /a\t/b\ngo\n");
+        refuse("dhd-root 1\nmoveback\ngo\n");
+        refuse("dhd-root 1\nmoveback\nback /a\t/b\npath /x\ngo\n");
+        refuse("dhd-root 1\nmoveback keep\nback /a\t/b\ngo\n");
         refuse("dhd-root 1\ncopy keep\npath /x\ngo\n");
         refuse("dhd-root 1\nrename\npath /x\ngo\n");
         refuse("dhd-root 1\nrename\nname y\npath /x\npath /z\ngo\n");

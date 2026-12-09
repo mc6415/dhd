@@ -7,8 +7,9 @@
   administrator. Installed by the package, for the helper at /usr/bin/dhd-root.
   Without this file pkexec still works, with its own general wording.
 
-  auth_admin, not auth_admin_keep: the password is asked for each time, so
-  that nothing else of yours can use the helper in the minutes after.
+  auth_admin_keep for someone at the machine: polkit keeps a password that
+  was given for about five minutes, for the program that asked, so that
+  several things done in a row ask once. Anyone else is asked every time.
 -->
 <policyconfig>
   <vendor>DHD</vendor>
@@ -19,7 +20,7 @@
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin</allow_active>
+      <allow_active>auth_admin_keep</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/dhd-root</annotate>
   </action>

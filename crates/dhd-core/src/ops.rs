@@ -123,11 +123,27 @@ pub struct Report {
     /// What was in the way and went to the bin to make room.
     pub replaced: Vec<PathBuf>,
     pub failed: Vec<(PathBuf, Error)>,
+    /// Copies that failed part-way and were left for a look: the source,
+    /// and where the part of it that went across is. Whoever goes on with
+    /// one (see [`finish_copies`]) fills this in and makes no second copy.
+    pub begun: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Report {
     pub fn is_clean(&self) -> bool {
         self.failed.is_empty()
+    }
+
+    /// Takes in what a second part of the same operation came to.
+    pub fn absorb(&mut self, more: Report) {
+        self.cancelled |= more.cancelled;
+        self.done.extend(more.done);
+        self.moved.extend(more.moved);
+        self.skipped.extend(more.skipped);
+        self.made.extend(more.made);
+        self.replaced.extend(more.replaced);
+        self.failed.extend(more.failed);
+        self.begun.extend(more.begun);
     }
 }
 
@@ -311,7 +327,9 @@ fn weigh(sources: &[PathBuf], dest_dir: &Path, way: Way, control: &Control) {
             }
         }
     }
-    control.set_total(total);
+    // Beside what was written before this began, if this is the second
+    // part of something.
+    control.set_total(total.saturating_add(control.bytes_done()));
 }
 
 /// What copying this takes: a file's contents, and nothing for a link,
@@ -367,9 +385,111 @@ fn place(
         }
         _ => {
             let dest = unique_destination(dest_dir, &name);
-            way.put(source, &dest, control, report)?;
+            if let Err(error) = way.put(source, &dest, control, report) {
+                // Part of it is there and was left: noted, so that going on
+                // with it does not start a second copy beside the first.
+                if !matches!(error, Error::Cancelled) && fs::symlink_metadata(&dest).is_ok() {
+                    report.begun.push((source.to_path_buf(), dest));
+                }
+                return Err(error);
+            }
             report.done.push(dest);
         }
+    }
+    Ok(())
+}
+
+/// Goes on with copies that were begun and left part-made: each pair is a
+/// source and where the part of its copy is. What is there already is left
+/// as it is, and what is missing is added. Nothing is replaced: a file
+/// that is there and is not the size of its source stops that one.
+pub fn finish_copies(begun: &[(PathBuf, PathBuf)], control: &Control) -> Report {
+    finish(begun, Way::Copy, control)
+}
+
+/// [`finish_copies`], for moves: what went across the first time goes from
+/// where it was, and the rest is moved.
+pub fn finish_moves(begun: &[(PathBuf, PathBuf)], control: &Control) -> Report {
+    finish(begun, Way::Move, control)
+}
+
+fn finish(begun: &[(PathBuf, PathBuf)], way: Way, control: &Control) -> Report {
+    let mut report = Report::default();
+    for (source, dest) in begun {
+        if control.is_cancelled() {
+            report.cancelled = true;
+            break;
+        }
+        control.set_doing(source);
+        match fill(source, dest, way, control) {
+            Ok(()) => {
+                match way {
+                    // The whole of it counts as made now, the part that
+                    // was there before too: it was this copy's.
+                    Way::Copy => report.made.push(dest.clone()),
+                    Way::Move => report.moved.push((source.clone(), dest.clone())),
+                }
+                report.done.push(dest.clone());
+            }
+            Err(Error::Cancelled) => {
+                report.cancelled = true;
+                break;
+            }
+            Err(error) => report.failed.push((source.clone(), error)),
+        }
+        control.item_done();
+    }
+    report
+}
+
+/// Makes `dest` a whole copy of `source`, given that a copy was begun
+/// there.
+fn fill(source: &Path, dest: &Path, way: Way, control: &Control) -> Result<()> {
+    control.check()?;
+    let Ok(there) = fs::symlink_metadata(dest) else {
+        // It never got this far: as for the first time.
+        return match way {
+            Way::Copy => copy_tidily(source, dest, control),
+            Way::Move => move_to(source, dest, control),
+        };
+    };
+    let meta = fs::symlink_metadata(source).map_err(|e| Error::io(source, e))?;
+    if meta.is_dir() && there.is_dir() {
+        for item in fs::read_dir(source).map_err(|e| Error::io(source, e))? {
+            let item = item.map_err(|e| Error::io(source, e))?;
+            fill(&item.path(), &dest.join(item.file_name()), way, control)?;
+        }
+        // As the copy would have left it, had it got to the end.
+        fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))?;
+        if let Ok(folder) = File::open(dest) {
+            keep_date(&folder, &meta);
+        }
+        if way == Way::Move {
+            fs::remove_dir(source).map_err(|e| Error::io(source, e))?;
+        }
+        return Ok(());
+    }
+    // It went across the first time, if it is what the source is.
+    let (link, link_there) = (
+        meta.file_type().is_symlink(),
+        there.file_type().is_symlink(),
+    );
+    let same = !meta.is_dir()
+        && !there.is_dir()
+        && link == link_there
+        && (link || meta.len() == there.len());
+    if !same {
+        return Err(Error::AlreadyExists(dest.to_path_buf()));
+    }
+    if !link {
+        // What stopped the first try may have been just this.
+        let _ = fs::set_permissions(dest, meta.permissions());
+        if let Ok(copy) = OpenOptions::new().write(true).open(dest) {
+            keep_date(&copy, &meta);
+        }
+    }
+    if way == Way::Move {
+        remove_any(source).map_err(|e| Error::io(source, e))?;
     }
     Ok(())
 }
@@ -402,7 +522,18 @@ fn merge(
         }
         return Ok(());
     }
-    bin.discard(dest)?;
+    if let Err(error) = bin.discard(dest) {
+        // The bin's own words for it say little. If the folder may not be
+        // changed, that is why, and it is said as any other refusal is.
+        let shut = dest.parent().is_some_and(|folder| {
+            rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).is_err()
+        });
+        return Err(if shut {
+            Error::io(dest, io::Error::from(io::ErrorKind::PermissionDenied))
+        } else {
+            error
+        });
+    }
     report.replaced.push(dest.to_path_buf());
     way.put(source, dest, control, report)
 }
@@ -660,7 +791,7 @@ fn keep_date(copy: &File, source: &fs::Metadata) {
     }
 }
 
-fn remove_any(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_any(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() {
         fs::remove_dir_all(path)
@@ -774,6 +905,100 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o750);
+    }
+
+    #[test]
+    fn a_copy_left_part_made_is_noted_and_can_be_finished() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir_all(src.join("thing/deep")).unwrap();
+        fs::create_dir(&dst).unwrap();
+        write(&src.join("thing/a"), "aaa");
+        write(&src.join("thing/deep/b"), "bbbbb");
+        write(&src.join("thing/locked"), "secret");
+        write(&src.join("thing/z"), "zz");
+        // One file in it that may not be read, as a root's file would be.
+        let locked = src.join("thing/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&locked).is_ok() {
+            // Running as root, which reads anything: nothing to see here.
+            return;
+        }
+
+        let report = copy_into(&[src.join("thing")], &dst, &Control::new());
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.begun, [(src.join("thing"), dst.join("thing"))]);
+        assert!(report.made.is_empty() && report.done.is_empty());
+        assert!(dst.join("thing").is_dir(), "left for a look");
+
+        // The same again would start beside it.
+        let again = copy_into(&[src.join("thing")], &dst, &Control::new());
+        assert_eq!(again.begun, [(src.join("thing"), dst.join("thing (1)"))]);
+        fs::remove_dir_all(dst.join("thing (1)")).unwrap();
+
+        // Whoever may read it goes on where the first try stopped. What
+        // went across already is not written again.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+        // Which of them that is depends on the order the folder is read in.
+        use std::os::unix::fs::MetadataExt;
+        let names = ["a", "deep/b", "locked", "z"];
+        let which = |name: &str| {
+            fs::metadata(dst.join("thing").join(name))
+                .ok()
+                .map(|m| m.ino())
+        };
+        let before: Vec<Option<u64>> = names.iter().map(|name| which(name)).collect();
+        let control = Control::new();
+        let report = finish_copies(&report.begun, &control);
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(report.done, [dst.join("thing")]);
+        assert_eq!(
+            report.made,
+            [dst.join("thing")],
+            "the whole of it is the copy's"
+        );
+        for (name, holds) in [
+            ("a", "aaa"),
+            ("deep/b", "bbbbb"),
+            ("locked", "secret"),
+            ("z", "zz"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(dst.join("thing").join(name)).unwrap(),
+                holds
+            );
+        }
+        for (name, was) in names.iter().zip(before) {
+            assert!(
+                was.is_none() || was == which(name),
+                "{name} was written again"
+            );
+        }
+        assert!(!dst.join("thing (1)").exists());
+        assert!(src.join("thing/a").exists(), "a copy leaves the source");
+
+        // Something else of that name with other contents is not taken
+        // for the copy.
+        write(&dst.join("thing/a"), "not the same length");
+        let report = finish_copies(&[(src.join("thing"), dst.join("thing"))], &Control::new());
+        assert!(matches!(report.failed[0].1, Error::AlreadyExists(_)));
+
+        // A move that got part-way: what is across goes from where it
+        // was, the rest follows, and the folder goes last.
+        let moved = dir.path().join("moved");
+        fs::create_dir_all(moved.join("thing/deep")).unwrap();
+        write(&moved.join("thing/deep/b"), "bbbbb");
+        write(&src.join("thing/a"), "aaa");
+        let report = finish_moves(&[(src.join("thing"), moved.join("thing"))], &Control::new());
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(report.moved, [(src.join("thing"), moved.join("thing"))]);
+        assert!(!src.join("thing").exists());
+        assert_eq!(
+            fs::read_to_string(moved.join("thing/locked")).unwrap(),
+            "secret"
+        );
     }
 
     #[test]

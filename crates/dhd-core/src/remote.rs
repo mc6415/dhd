@@ -32,6 +32,38 @@ pub struct Remote {
     pub via: Via,
 }
 
+impl Remote {
+    /// What this is the folder of, when it is a phone or a camera and not
+    /// a server: [`crate::portable::PHONE`] or [`crate::portable::CAMERA`].
+    /// GVfs names the folder for how it speaks to the device; kio-fuse has
+    /// a folder for each way of speaking, with the devices inside.
+    pub fn portable(&self) -> Option<&'static str> {
+        use crate::portable::{CAMERA, PHONE};
+        let name = |path: &Path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        };
+        match self.via {
+            Via::Gvfs => {
+                let folder = name(&self.path)?;
+                if folder.starts_with("mtp:") {
+                    Some(PHONE)
+                } else if folder.starts_with("gphoto2:") {
+                    Some(CAMERA)
+                } else {
+                    None
+                }
+            }
+            Via::Kio => match name(self.path.parent()?)?.as_str() {
+                "mtp" => Some(PHONE),
+                "camera" => Some(CAMERA),
+                _ => None,
+            },
+            Via::System => None,
+        }
+    }
+}
+
 /// Address kinds that can be connected to.
 const SCHEMES: [&str; 9] = [
     "sftp", "smb", "ftp", "ftps", "dav", "davs", "nfs", "afp", "fish",
@@ -411,6 +443,42 @@ pub fn list() -> Vec<Remote> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_of_a_phone_is_told_from_a_server() {
+        let at = |path: &str, via| Remote {
+            name: String::new(),
+            path: PathBuf::from(path),
+            via,
+        };
+        let gvfs = "/run/user/1000/gvfs";
+        let kio = "/run/user/1000/kio-fuse-AbCdEf";
+        for (path, via, kind) in [
+            (
+                format!("{gvfs}/mtp:host=Google_Pixel_7_1A2B"),
+                Via::Gvfs,
+                Some("mtp"),
+            ),
+            (
+                format!("{gvfs}/gphoto2:host=Canon_EOS_90D"),
+                Via::Gvfs,
+                Some("ptp"),
+            ),
+            (format!("{gvfs}/sftp:host=build,user=me"), Via::Gvfs, None),
+            (
+                format!("{gvfs}/smb-share:server=mtp,share=films"),
+                Via::Gvfs,
+                None,
+            ),
+            (format!("{kio}/mtp/Pixel 7"), Via::Kio, Some("mtp")),
+            (format!("{kio}/camera/Canon EOS 90D"), Via::Kio, Some("ptp")),
+            (format!("{kio}/sftp/build"), Via::Kio, None),
+            (format!("{kio}/smb/mtp"), Via::Kio, None),
+            ("/mnt/mtp/phone".to_string(), Via::System, None),
+        ] {
+            assert_eq!(at(&path, via).portable(), kind, "{path}");
+        }
+    }
 
     #[test]
     fn addresses_are_checked_before_anything_is_run() {

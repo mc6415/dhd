@@ -336,6 +336,17 @@ config turns them all off.
   `cargo build -p dhd-root` to have been run too.
 - **"Not done: the password was not given"**: the question was dismissed.
 
+### The administrator's password is asked for every time
+
+It is remembered, for about five minutes, only where DHD's rule for polkit is installed. The
+package installs it. After `dist/install.sh`, run `dist/admin-policy.sh enable` once
+([Installing](Installing.md#remembering-the-administrators-password));
+`dist/admin-policy.sh status` says whether it is there. A `dhd` run straight from `target/`
+has no rule and always asks.
+
+With the rule in place the password is kept for the DHD window that asked, not for others: a
+second window asks for itself. Some polkit agents also have a setting of their own for this.
+
 ### No progress from the desktop while DHD is behind another window
 
 A job is shown by the desktop only once it has run for `progress_after` seconds (two unless

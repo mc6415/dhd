@@ -31,3 +31,7 @@ if [ -z "${DHD_SKIP_REFRESH:-}" ]; then
         update-desktop-database "$data/applications" >/dev/null 2>&1 || true
 fi
 echo "DHD is uninstalled. Config and history were kept."
+if [ -e "${DHD_POLKIT_ACTIONS:-/usr/share/polkit-1/actions}/org.dhd.root.home.policy" ]; then
+    echo "The rule for the administrator's password is still there. To remove it:"
+    echo "  dist/admin-policy.sh disable"
+fi

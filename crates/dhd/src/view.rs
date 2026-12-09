@@ -170,21 +170,35 @@ impl App {
                 layers = layers.push(self.run_overlay(path, runnable));
             }
             (None, Some(Prompt::Admin { request, .. })) => {
-                layers = layers.push(
-                    self.question(
-                        "Do it as administrator?".to_string(),
-                        "You are not allowed to do this here. Your desktop will ask for \
-                         the administrator's password, and this one thing will be done. \
-                         It cannot be undone from here, and what it makes belongs to the \
-                         administrator."
-                            .to_string(),
-                        crate::app::describe(request),
-                        vec![
-                            ("No", "n", Message::AdminAnswer(false)),
-                            ("As administrator", "enter", Message::AdminAnswer(true)),
-                        ],
-                    ),
-                );
+                use dhd_core::elevated::Request;
+                use dhd_core::ops::Clash;
+                let mut about = "You are not allowed to do this here. Your desktop will ask \
+                                 for the administrator's password, and this one thing will be \
+                                 done. What it makes belongs to the administrator."
+                    .to_string();
+                if matches!(
+                    request,
+                    Request::Copy {
+                        clash: Clash::Replace,
+                        ..
+                    } | Request::Move {
+                        clash: Clash::Replace,
+                        ..
+                    }
+                ) {
+                    about.push_str(
+                        " What it replaces is not put in the trash: it is gone for good.",
+                    );
+                }
+                layers = layers.push(self.question(
+                    "Do it as administrator?".to_string(),
+                    about,
+                    crate::app::describe(request),
+                    vec![
+                        ("No", "n", Message::AdminAnswer(false)),
+                        ("As administrator", "enter", Message::AdminAnswer(true)),
+                    ],
+                ));
             }
             (
                 None,
@@ -1410,11 +1424,17 @@ impl App {
         if !self.devices.is_empty() {
             lines.push(None);
         }
-        lines.extend(self.devices.iter().map(|volume| volume.mount_point.clone()));
-        if !self.remotes.is_empty() {
+        lines.extend(self.devices.iter().map(|volume| {
+            volume
+                .mount_point
+                .clone()
+                .or_else(|| self.shown_as(volume).map(|remote| remote.path.clone()))
+        }));
+        let network = self.network();
+        if !network.is_empty() {
             lines.push(None);
         }
-        lines.extend(self.remotes.iter().map(|remote| Some(remote.path.clone())));
+        lines.extend(network.iter().map(|remote| Some(remote.path.clone())));
         lines
     }
 
@@ -2292,11 +2312,14 @@ impl App {
             entries = entries.push(self.sidebar_heading("Drives"));
         }
         for volume in &self.devices {
-            let mounted = volume.mount_point.is_some();
-            let active = volume
+            // A phone that is open is where the desktop shows it.
+            let shown = self.shown_as(volume);
+            let folder = volume
                 .mount_point
-                .as_ref()
-                .is_some_and(|mount_point| cwd.starts_with(mount_point));
+                .as_deref()
+                .or(shown.map(|remote| remote.path.as_path()));
+            let mounted = folder.is_some();
+            let active = folder.is_some_and(|folder| cwd.starts_with(folder));
             let entry = self.sidebar_entry(
                 if dhd_core::portable::is_portable(volume) {
                     Icon::Phone
@@ -2306,22 +2329,29 @@ impl App {
                 &volume.name,
                 active,
                 !mounted,
-                volume.mount_point.as_deref(),
+                folder,
                 Message::VolumePressed(volume.device.clone()),
             );
             let mut line = row![entry].align_y(Alignment::Center);
             if volume.ejectable() {
                 line = line.push(self.eject_button(Message::VolumeEject(volume.device.clone())));
             }
+            // As for a server: only what DHD can let go of gets the button.
+            if let Some(remote) = shown
+                && remote.via == dhd_core::remote::Via::Gvfs
+            {
+                line = line.push(self.eject_button(Message::RemoteEject(remote.path.clone())));
+            }
             entries = entries.push(mouse_area(line).on_right_press(Message::MenuOpen(
                 crate::app::MenuOn::Volume(volume.device.clone()),
             )));
         }
 
-        if !self.remotes.is_empty() {
+        let network = self.network();
+        if !network.is_empty() {
             entries = entries.push(self.sidebar_heading("Network"));
         }
-        for remote in &self.remotes {
+        for remote in network {
             let entry = self.sidebar_entry(
                 Icon::Network,
                 &remote.name,

@@ -95,7 +95,8 @@ cargo build --release
 ./target/release/dhd            # or: dhd ~/Projects ~/Downloads   (a tab each)
 ```
 
-Doing what was refused as administrator needs polkit (`pkexec`) and a polkit agent.
+Doing what was refused as administrator needs polkit (`pkexec`) and a polkit agent;
+`dist/admin-policy.sh enable` has the password remembered for a few minutes.
 Preview extras, all optional: `ffmpegthumbnailer` (video), `pdftoppm` (PDF), `bsdtar`
 (archives). Drives need UDisks2; network places need gvfs or kio-fuse, and so do phones and cameras
 (kio-extras with kio-fuse, or gvfs-mtp).
