@@ -397,6 +397,14 @@ Copying and moving are tested by more than examples, in `crates/dhd-core/src/ops
 Anything here that could wait for ever runs on a thread with ten seconds to answer, so that
 going wrong fails a test and does not hang the run.
 
+One more needs a drive of another kind than tests are run on, and so is `#[ignore]`d and has
+a script of its own. `dist/try-drives.sh` makes a small drive in FAT, in exFAT and in ext4,
+each out of a file, has UDisks mount it as it would a stick, and runs the test on it: plain
+files of every permission, a list of awkward names, links and pipes, a folder with some of
+everything, and then a file too big for the room there is. It holds each drive to losing
+nothing and saying what it would not take, and prints the rest to be read. The top of the
+script says all that it touches.
+
 Two more are marked `#[ignore]` because they measure and do not judge: a folder of a hundred
 thousand files, listed, sorted, walked, copied and deleted, and the same folder gone into,
 marked, sorted and searched in the window. Each prints what every step took:

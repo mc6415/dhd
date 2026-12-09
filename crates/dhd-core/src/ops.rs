@@ -1567,12 +1567,17 @@ mod tests {
     /// What `work` gives, or a failed test if it has not come in ten
     /// seconds: for what once waited for ever.
     fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        within(10, work)
+    }
+
+    /// As [`in_time`], with so many seconds to answer in.
+    fn within<T: Send + 'static>(seconds: u64, work: impl FnOnce() -> T + Send + 'static) -> T {
         let (tell, told) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tell.send(work());
         });
-        told.recv_timeout(std::time::Duration::from_secs(10))
-            .expect("it waited on something it should never have opened")
+        told.recv_timeout(std::time::Duration::from_secs(seconds))
+            .expect("it waited on something it should never have waited on")
     }
 
     fn pipe(path: &Path, mode: u32) {
@@ -2488,5 +2493,242 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(delete(std::slice::from_ref(&dst), &Control::new()).is_clean());
         timed("deleting a folder of them", started);
+    }
+
+    /// Copying and moving onto a drive of another kind than tests are
+    /// otherwise run on: FAT, as sticks and cards are, has no links, no
+    /// permissions and no room for some names. What must hold on any of
+    /// them: it ends, what is said to be done is there byte for byte, what
+    /// is not there is said, no part of a file is left, and the sources
+    /// are as they were. The rest is printed, to be read.
+    ///
+    /// `dist/try-drives.sh` makes small drives of several kinds and runs
+    /// this on each. By hand, on a drive of your own:
+    /// `DHD_TRY_DRIVE=/run/media/you/STICK cargo test -p dhd-core -- --ignored --nocapture a_drive_of`
+    /// It writes only in a folder of its own there, and removes it.
+    #[test]
+    #[ignore = "needs a drive to try it on: dist/try-drives.sh makes them"]
+    fn a_drive_of_another_kind_loses_nothing_and_says_what_it_will_not_take() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+
+        let drive = std::env::var_os("DHD_TRY_DRIVE")
+            .map(PathBuf::from)
+            .expect("DHD_TRY_DRIVE names the drive to try: dist/try-drives.sh sets it");
+        let home = tempfile::tempdir().unwrap();
+        // Removed when this ends, however it ends.
+        let there = tempfile::Builder::new()
+            .prefix("dhd-try-")
+            .tempdir_in(&drive)
+            .unwrap();
+        let say = |what: &str, how: String| println!("  {what:<30} {how}");
+        let folder = |on: &Path, name: &str| {
+            let folder = on.join(name);
+            fs::create_dir(&folder).unwrap();
+            folder
+        };
+        let copy = |sources: Vec<PathBuf>, into: &Path| {
+            let into = into.to_path_buf();
+            within(120, move || copy_into(&sources, &into, &Control::new()))
+        };
+        let outcome = |report: &Report| match report.failed.first() {
+            None => "taken".to_string(),
+            Some((_, error)) => format!("refused: {error}"),
+        };
+        println!("On {}:", drive.display());
+
+        // Plain files, whoever may read and run them: these must all go,
+        // on a drive with no notion of that too.
+        let (from, to) = (folder(home.path(), "plain"), folder(there.path(), "plain"));
+        let mut plain = Vec::new();
+        for (name, mode) in [
+            ("plain.txt", 0o644),
+            ("private.txt", 0o600),
+            ("sealed.txt", 0o444),
+            ("script.sh", 0o755),
+        ] {
+            write(&from.join(name), name);
+            fs::set_permissions(from.join(name), fs::Permissions::from_mode(mode)).unwrap();
+            plain.push(from.join(name));
+        }
+        let long: Vec<u8> = (0..COPY_CHUNK + 4096).map(|n| (n % 251) as u8).collect();
+        fs::write(from.join("long.bin"), long).unwrap();
+        plain.push(from.join("long.bin"));
+        let report = copy(plain.clone(), &to);
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(unlike(&from, &to), Vec::<PathBuf>::new());
+        for source in &plain {
+            let copy = to.join(source.file_name().unwrap());
+            let (was, is) = (fs::metadata(source).unwrap(), fs::metadata(&copy).unwrap());
+            let apart = match (was.modified().unwrap(), is.modified().unwrap()) {
+                (was, is) if was == is => "date kept".to_string(),
+                (was, is) => {
+                    let apart = was.duration_since(is).unwrap_or_else(|gap| gap.duration());
+                    format!("date {apart:.1?} out")
+                }
+            };
+            say(
+                &source.file_name().unwrap().to_string_lossy(),
+                format!(
+                    "{:o} became {:o}, {apart}",
+                    was.permissions().mode() & 0o777,
+                    is.permissions().mode() & 0o777
+                ),
+            );
+        }
+
+        // Names, one at a time. Each goes across whole or is refused: none
+        // is called done and is not there.
+        let (from, to) = (folder(home.path(), "names"), folder(there.path(), "names"));
+        let names: [&[u8]; 14] = [
+            b"caf\xe9 not utf-8.txt",
+            "caf\u{e9} \u{fc}n\u{ef}.txt".as_bytes(),
+            "\u{1f4c1} folder.txt".as_bytes(),
+            b"what?.txt",
+            b"a:b.txt",
+            b"star*.txt",
+            b"quote\".txt",
+            b"back\\slash.txt",
+            b"trailing dot.",
+            b"trailing space ",
+            b"CON",
+            b" new\nline.txt",
+            b"UPPER.TXT",
+            b"upper.txt",
+        ];
+        let long_name = vec![b'n'; 255];
+        for name in names.iter().copied().chain([long_name.as_slice()]) {
+            let source = from.join(OsStr::from_bytes(name));
+            fs::write(&source, name).unwrap();
+            let report = copy(vec![source.clone()], &to);
+            let shown = String::from_utf8_lossy(&name[..name.len().min(28)]).replace('\n', "\\n");
+            match report.done.first() {
+                Some(done) => {
+                    assert!(report.is_clean(), "{:?}", report.failed);
+                    assert_eq!(fs::read(done).unwrap(), name, "{shown}");
+                    let renamed = done.file_name() != source.file_name();
+                    let as_what = match renamed {
+                        true => format!(", as {:?}", done.file_name().unwrap()),
+                        false => String::new(),
+                    };
+                    say(&shown, format!("taken{as_what}"));
+                }
+                None => {
+                    assert_eq!(report.failed.len(), 1, "{shown}");
+                    say(&shown, outcome(&report));
+                }
+            }
+        }
+        // Whatever the drive made of them, as many are there as were said
+        // to be, each with what its source has.
+        let mut there_now: Vec<Vec<u8>> = fs::read_dir(&to)
+            .unwrap()
+            .map(|item| fs::read(item.unwrap().path()).unwrap())
+            .collect();
+        there_now.sort();
+        there_now.dedup();
+        assert_eq!(there_now.len(), fs::read_dir(&to).unwrap().count());
+
+        // What is not a file, one at a time.
+        let (from, to) = (folder(home.path(), "kinds"), folder(there.path(), "kinds"));
+        write(&from.join("a.txt"), "aaa");
+        std::os::unix::fs::symlink("a.txt", from.join("a link")).unwrap();
+        std::os::unix::fs::symlink("nowhere", from.join("a broken link")).unwrap();
+        pipe(&from.join("a pipe"), 0o600);
+        fs::create_dir(from.join("an empty folder")).unwrap();
+        for name in ["a link", "a broken link", "a pipe", "an empty folder"] {
+            let report = copy(vec![from.join(name)], &to);
+            assert_eq!(report.done.len() + report.failed.len(), 1, "{name}");
+            let there = fs::symlink_metadata(to.join(name)).is_ok();
+            assert_eq!(there, report.failed.is_empty(), "{name}");
+            say(name, outcome(&report));
+        }
+
+        // A folder with some of everything. Where the drive refuses one
+        // thing in it, the folder is said to have failed, and what did go
+        // across is whole.
+        let from = folder(home.path(), "tree");
+        let to = folder(there.path(), "tree");
+        let sources = awkward(&from);
+        let before = snapshot(&from);
+        let report = copy(sources.clone(), &to);
+        assert_eq!(snapshot(&from), before);
+        for source in &sources {
+            let copy = to.join(source.file_name().unwrap());
+            let name = source.file_name().unwrap().to_string_lossy().into_owned();
+            let failed = report.failed.iter().find(|(failed, _)| failed == source);
+            if copy.exists() {
+                assert_eq!(unlike(&copy, source), Vec::<PathBuf>::new(), "{name}");
+            }
+            match failed {
+                None => {
+                    assert!(report.done.contains(&copy), "{name}");
+                    let (was, is) = (contents(&[source.as_path()]), contents(&[copy.as_path()]));
+                    assert!(was == is, "{name}");
+                    say(&format!("the folder's {name:?}"), "taken".into());
+                }
+                Some((_, error)) => {
+                    let begun = report.begun.iter().any(|(begun, _)| begun == source);
+                    assert_eq!(begun, copy.exists(), "{name}");
+                    say(
+                        &format!("the folder's {name:?}"),
+                        format!("stopped at: {error}"),
+                    );
+                }
+            }
+        }
+
+        // With no room left. Only on a small drive: a large one is not
+        // filled to find out.
+        let free = rustix::fs::statvfs(there.path())
+            .map(|drive| drive.f_bavail.saturating_mul(drive.f_frsize))
+            .unwrap();
+        if free > 256 << 20 {
+            say(
+                "no room left",
+                format!("not tried: {} MiB are free", free >> 20),
+            );
+            return;
+        }
+        let (from, to) = (folder(home.path(), "full"), folder(there.path(), "full"));
+        let big = from.join("big.bin");
+        let size = free + (1 << 20);
+        let piece: Vec<u8> = (0..1u32 << 20).map(|n| (n % 241) as u8).collect();
+        {
+            use std::io::Write;
+            let mut file = File::create(&big).unwrap();
+            let mut written = 0;
+            while written < size {
+                file.write_all(&piece).unwrap();
+                written += piece.len() as u64;
+            }
+        }
+        let size = fs::metadata(&big).unwrap().len();
+        let room = |error: &Error| {
+            matches!(error, Error::Io { source, .. } if matches!(
+                source.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded | io::ErrorKind::FileTooLarge
+            ))
+        };
+        let report = copy(vec![big.clone()], &to);
+        assert_eq!(report.failed.len(), 1);
+        assert!(room(&report.failed[0].1), "{}", report.failed[0].1);
+        assert!(!to.join("big.bin").exists(), "part of it was left");
+        say("a file too big for it", outcome(&report));
+        let (source, into) = (big.clone(), to.clone());
+        let report = within(120, move || move_into(&[source], &into, &Control::new()));
+        assert_eq!(report.failed.len(), 1);
+        assert!(!to.join("big.bin").exists(), "part of it was left");
+        assert_eq!(
+            fs::metadata(&big).unwrap().len(),
+            size,
+            "the move took the original"
+        );
+        say("moving it there", outcome(&report));
+        // And there is room again for what does fit.
+        write(&from.join("small.txt"), "small");
+        let report = copy(vec![from.join("small.txt")], &to);
+        assert!(report.is_clean(), "{:?}", report.failed);
+        say("a small file after that", outcome(&report));
     }
 }
