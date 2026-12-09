@@ -23,6 +23,10 @@
 --   t    carry the conversation on in a terminal
 --   y    copy the answer      ctrl+c  stop      esc  put it away
 -- `g A` brings the last answer back.
+--
+-- Where there is no answer because Claude Code is not signed in, or its
+-- login has run out, the keys are others: `s` signs in, in a terminal, and
+-- `r` asks the same again. `r` is there after any failure, and after a stop.
 
 -- A DHD from before plugins could leave a program running cannot do this,
 -- and says so here, not at the first question.
@@ -138,27 +142,32 @@ local last
 
 local ask
 
-local function in_terminal(talk)
-    if talk.running then
-        dhd.notify("Claude is still answering: wait, or stop it with ctrl+c")
-        return
-    end
-    if not talk.session then
-        dhd.error("There is no conversation to carry on")
-        return
-    end
+-- Runs Claude Code in a terminal, with these words after its name.
+local function in_terminal(cwd, ...)
     for _, terminal in ipairs(terminals) do
         local words = { table.unpack(terminal) }
-        for _, word in ipairs { claude, "--resume", talk.session } do
+        for _, word in ipairs { claude, ... } do
             words[#words + 1] = word
         end
-        words.cwd = talk.cwd
+        words.cwd = cwd
         words.env = environment()
         if dhd.spawn(words) then
             return
         end
     end
     dhd.error("No terminal found; set $TERMINAL")
+end
+
+-- Whether what Claude Code said of a failure is that it is not signed in.
+-- It has said so in several ways.
+local function wants_signing_in(why)
+    why = why:lower()
+    for _, sign in ipairs { "authenticat", "log ?in", "logged in", "sign in", "oauth", "api key", "unauthorized" } do
+        if why:match(sign) then
+            return true
+        end
+    end
+    return false
 end
 
 -- Sends a question, about the folder of the conversation it carries on, or
@@ -186,7 +195,8 @@ ask = function(ctx, question, earlier)
     local function new_line()
         return talk.text:sub(-1) == "\n" and "" or "\n\n"
     end
-    local written, failed, seen = false, false, {}
+    -- `failed` is why, once it has.
+    local written, failed, seen = false, nil, {}
 
     local words = {
         claude, "-p",
@@ -245,53 +255,77 @@ ask = function(ctx, question, earlier)
             end
         elseif event.type == "result" then
             if event.is_error then
-                failed = true
-                return say(new_line() .. "[" .. tostring(event.result or event.subtype or "It failed") .. "]\n")
+                failed = tostring(event.result or event.subtype or "It failed")
+                return say(new_line() .. "[" .. failed .. "]\n")
             elseif not written and type(event.result) == "string" then
                 return say(gap() .. event.result)
             end
         end
     end
 
+    -- What the answer's keys are depends on how it ended, so they are
+    -- given when it has: until then there is only stopping it.
+    local more = {
+        key = "a",
+        title = "Ask more",
+        run = function(now)
+            local further = dhd.prompt("Ask more:")
+            if further and further:match("%S") then
+                ask(now, further, talk)
+            end
+        end,
+    }
+    local terminal = {
+        key = "t",
+        title = "Carry on in a terminal",
+        run = function()
+            in_terminal(talk.cwd, "--resume", talk.session)
+        end,
+    }
+    -- The same question again, as if this try had not been.
+    local again = {
+        key = "r",
+        title = "Ask again",
+        run = function(now)
+            ask(now, question, earlier)
+        end,
+    }
+    local sign_in = {
+        key = "s",
+        title = "Sign in",
+        run = function()
+            in_terminal(talk.cwd, "auth", "login")
+        end,
+    }
+
     words.done = function(result)
         talk.running = false
+        local said = ""
         if result.stopped then
-            return say(new_line() .. "[Stopped]\n")
-        end
-        if result.code ~= 0 and not failed then
-            local why = result.stderr:gsub("^%s+", "")
-            why = why:gsub("%s+$", "")
-            if why == "" then
-                why = "Claude Code ended with code " .. tostring(result.code)
+            said = new_line() .. "[Stopped]\n"
+        elseif result.code ~= 0 and not failed then
+            failed = result.stderr:gsub("^%s+", "")
+            failed = failed:gsub("%s+$", "")
+            if failed == "" then
+                failed = "Claude Code ended with code " .. tostring(result.code)
             end
-            dhd.error("Claude: " .. (why:match("[^\n]+") or why))
-            return say(new_line() .. "[" .. why .. "]\n")
+            said = new_line() .. "[" .. failed .. "]\n"
         end
+        if result.stopped then
+            dhd.keys(talk.job, talk.session and { again, more, terminal } or { again })
+        elseif not failed then
+            dhd.keys(talk.job, { more, terminal })
+        elseif wants_signing_in(failed) then
+            dhd.error("Claude Code is not signed in")
+            dhd.keys(talk.job, { sign_in, again })
+            said = said .. "\nClaude Code is not signed in, or its login has run out. Press s to sign in, in a "
+                .. "terminal, and then r to ask again.\n"
+        else
+            dhd.error("Claude: " .. (failed:match("[^\n]+") or failed))
+            dhd.keys(talk.job, { again })
+        end
+        return say(said)
     end
-
-    words.keys = {
-        {
-            key = "a",
-            title = "Ask more",
-            run = function(now)
-                if talk.running then
-                    dhd.notify("Claude is still answering: wait, or stop it with ctrl+c")
-                    return
-                end
-                local more = dhd.prompt("Ask more:")
-                if more and more:match("%S") then
-                    ask(now, more, talk)
-                end
-            end,
-        },
-        {
-            key = "t",
-            title = "Carry on in a terminal",
-            run = function()
-                in_terminal(talk)
-            end,
-        },
-    }
 
     local job, problem = dhd.job(words)
     if not job then

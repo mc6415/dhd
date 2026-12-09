@@ -13,7 +13,7 @@ The API is small and may still change while DHD settles.
 | **Ask DHD to do something** | [`dhd.notify`](#dhdnotify-dhderror), [`dhd.error`](#dhdnotify-dhderror), [`dhd.cd`](#dhdcd), [`dhd.reveal`](#dhdreveal), [`dhd.open`](#dhdopen), [`dhd.run`](#dhdrun), [`dhd.clipboard`](#dhdclipboard), [`dhd.mark`](#dhdmark), [`dhd.segment`](#dhdsegment) |
 | **Ask the user** | [`dhd.prompt`](#dhdprompt), [`dhd.pick`](#dhdpick) |
 | **Look and run** | [`dhd.list`](#dhdlist), [`dhd.exec`](#dhdexec), [`dhd.spawn`](#dhdspawn), [`dhd.json.decode`](#dhdjsondecode) |
-| **Leave a program running** | [`dhd.job`](#dhdjob), [`dhd.stop`](#dhdstop), [`dhd.show`](#dhdshow) |
+| **Leave a program running** | [`dhd.job`](#dhdjob), [`dhd.stop`](#dhdstop), [`dhd.show`](#dhdshow), [`dhd.keys`](#dhdkeys) |
 | **Values** | [`dhd.version`](#values), [`dhd.plugin_dir`](#values) |
 
 Lua's own standard library is there too, bar `debug`: see
@@ -664,6 +664,8 @@ shown, the program is stopped, and `done` is still called.
 | `title` | | What the key is for, shown on a button under the output. Left out, the key itself |
 
 The keys go on working after the program has ended, for as long as the output is kept.
+[`dhd.keys`](#dhdkeys) changes them later, when what is worth offering depends on how it
+went.
 
 ```lua
 dhd.job {
@@ -730,6 +732,36 @@ While output is on show the keyboard is its own:
 | `ctrl+c` | stop the program |
 | `esc` `q` | put it away. The program runs on |
 | the job's own `keys` | what the plugin gave them |
+
+### dhd.keys
+
+```lua
+local known = dhd.keys(job, { { key = …, title = …, run = function(ctx) … end }, … })
+```
+
+Gives the output of a job other keys, in place of those it had. The list is as the `keys` of
+[`dhd.job`](#dhdjob); an empty one, or none, takes them all away. Gives back whether the job
+is one DHD still knows. Unlike the requests, it is done at once.
+
+It is for keys that depend on how things went, and `done` is the usual place for it:
+
+```lua
+local job
+job = dhd.job {
+    "make",
+    title = "Building",
+    show = true,
+    done = function(result)
+        if result.code ~= 0 and not result.stopped then
+            dhd.keys(job, {
+                { key = "e", title = "Open the first error", run = function() … end },
+            })
+        end
+    end,
+}
+```
+
+### Reading the output
 
 While the program runs, the end of the text is kept in sight as more comes, until you move
 up from it. A job that is running and out of sight is in the panel of running operations: a

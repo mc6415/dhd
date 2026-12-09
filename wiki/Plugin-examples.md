@@ -215,6 +215,8 @@ only runs the `claude` program, as you would in a terminal.
 | `a`, on an answer | ask more, in the same conversation |
 | `t`, on an answer | carry the conversation on in a terminal |
 | `y` `ctrl+c` `esc`, on an answer | copy it, stop it, put it away |
+| `r`, where it failed or was stopped | ask the same again |
+| `s`, where Claude Code is not signed in | sign in, in a terminal |
 
 **What leaves your computer.** The question, the names of what is marked (or of the entry
 under the cursor), and whatever Claude reads of the folder to answer. That goes to Anthropic,
@@ -241,6 +243,21 @@ local tools = "Read,Glob,Grep"   -- what Claude may use
 Started from a desktop's menu, DHD may not have `~/.local/bin` on its `PATH`. If the plugin
 says Claude Code was not found though it is installed, give `claude` its whole path.
 
+**Not signed in.** When Claude Code will not answer because it is not signed in, or its
+login has run out, the panel says so under Claude Code's own words, and its keys change:
+`s` opens a terminal on `claude auth login`, and once that is done `r` asks the same
+question again.
+
+If you are signed in and it still says you are not, it is likely looking at another login
+than the one you use. A terminal that sets `CLAUDE_CONFIG_DIR` (in your shell's start-up
+files, say) has Claude Code keep its login in that folder; DHD started from the desktop's
+menu knows nothing of that variable, and Claude Code falls back on `~/.claude`. Name the
+folder in `config_dir` and the plugin hands it over, to the sign-in and the terminal too:
+
+```lua
+local config_dir = os.getenv("HOME") .. "/.claude-work"
+```
+
 If it says "this DHD is too old for claude.lua", the DHD that is running was built before
 plugins could leave a program running: build and install it again (`dist/install.sh`), and
 start it afresh.
@@ -260,7 +277,10 @@ How it works:
   `--resume` and that name, and with `text` set to all that has been said, so the new answer
   goes on under the old.
 - `done` adds why it ended, where it did not end well: "[Stopped]", or what Claude Code
-  printed as an error, such as not being signed in.
+  printed as an error. It is also where the answer gets its keys, with
+  [`dhd.keys`](Plugin-API.md#dhdkeys), since which are worth having depends on how it went:
+  "Ask more" after an answer, "Ask again" after a failure, "Sign in" when the failure reads
+  like one of signing in.
 
 What it does not do: the answer is plain text, so Markdown is not drawn (Claude is asked to
 write without it); and the question is one line.

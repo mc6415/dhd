@@ -8783,7 +8783,9 @@ question=$(cat)
     echo "--"
 } >> "$dir/called.txt"
 case "$question" in
-    fail) echo "Not logged in" >&2; echo "Run claude to sign in" >&2; exit 1 ;;
+    fail) if [ ! -e "$dir/signed-in" ]; then
+            echo "Not logged in" >&2; echo "Run claude to sign in" >&2; exit 1
+        fi ;;
     refused) cat "$dir/refused.jsonl"; exit 1 ;;
     wait) cat "$dir/begun.jsonl"; exec sleep 300 ;;
 esac
@@ -8795,7 +8797,12 @@ esac
     );
     script(
         "terminal",
-        "#!/bin/sh\n{ printf '%s\\n' \"$@\"; echo \"cwd=$PWD\"; } > \"$(dirname \"$0\")/terminal.txt\"\n",
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$*" in *auth*) touch "$dir/signed-in" ;; esac
+{ printf '%s\n' "$@"; echo "cwd=$PWD"; } > "$dir/terminal.txt.new"
+mv "$dir/terminal.txt.new" "$dir/terminal.txt"
+"#,
     );
     fs::write(
         stand_ins.join("first.jsonl"),
@@ -8996,19 +9003,22 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
     assert_eq!(h.app.reading, None);
     h.keys("g A");
     assert_eq!(h.app.reading, Some(2));
-    h.keys("t");
-    let started = std::time::Instant::now();
-    let terminal = loop {
-        if let Ok(text) = fs::read_to_string(stand_ins.join("terminal.txt"))
-            && text.ends_with('\n')
-        {
-            break text;
+    // What the stand-in for the terminal was started with, once it has
+    // been.
+    let terminal = || {
+        let started = std::time::Instant::now();
+        loop {
+            if let Ok(text) = fs::read_to_string(stand_ins.join("terminal.txt")) {
+                fs::remove_file(stand_ins.join("terminal.txt")).unwrap();
+                break text;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(started.elapsed() < Duration::from_secs(10));
-        std::thread::sleep(Duration::from_millis(10));
     };
+    h.keys("t");
     assert_eq!(
-        terminal,
+        terminal(),
         format!(
             "-e\n{}\n--resume\ns-1\ncwd={}\n",
             stand_ins.join("claude").display(),
@@ -9017,28 +9027,36 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
     );
     h.keys("esc");
 
-    // It is not asked to agree twice. One that is stopped says so, and
-    // while it runs nothing more can be asked of it.
+    // It is not asked to agree twice. While it answers there is nothing
+    // to ask more of; one that is stopped says so, and can be asked again.
     h.keys("g a");
     assert!(h.app.picker.is_none());
     h.send(Message::PromptInput("wait".to_string()));
     h.send(Message::PromptSubmit);
-    h.until(3, |errand| errand.text.ends_with("over"));
-    h.keys("a");
-    assert!(h.app.prompt.is_none());
-    assert_eq!(
-        h.app.status.text,
-        "Claude is still answering: wait, or stop it with ctrl+c"
+    assert!(
+        h.until(3, |errand| errand.text.ends_with("over"))
+            .keys
+            .is_empty()
     );
-    h.keys("t");
+    h.keys("a t r");
+    assert!(h.app.prompt.is_none());
+    assert_eq!(h.app.errands.len(), 3);
     assert!(!called().contains("s-3\n"));
     h.keys("ctrl+c");
     let stopped = h.until_ended(3);
     assert_eq!(stopped.how, How::Stopped);
     assert_eq!(stopped.text, "› wait\n\nThinking it over\n\n[Stopped]\n");
+    let titles = |errand: &Errand| -> Vec<String> {
+        errand.keys.iter().map(|key| key.title.clone()).collect()
+    };
+    assert_eq!(
+        titles(stopped),
+        ["Ask again", "Ask more", "Carry on in a terminal"]
+    );
     h.keys("esc");
 
-    // Why Claude Code would not answer is shown, whichever way it says.
+    // Not signed in, it says so and how to put that right: one key signs
+    // in, in a terminal, and another asks the same again.
     h.keys("g a");
     h.send(Message::PromptInput("fail".to_string()));
     h.send(Message::PromptSubmit);
@@ -9046,17 +9064,42 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
     assert_eq!(failed.how, How::Failed(Some(1)));
     assert_eq!(
         failed.text,
-        "› fail\n\n[Not logged in\nRun claude to sign in]\n"
+        "› fail\n\n[Not logged in\nRun claude to sign in]\n\n\
+         Claude Code is not signed in, or its login has run out. Press s to sign in, in a \
+         terminal, and then r to ask again.\n"
     );
-    assert_eq!(h.app.status.text, "Claude: Not logged in");
+    assert_eq!(titles(failed), ["Sign in", "Ask again"]);
+    assert_eq!(h.app.status.text, "Claude Code is not signed in");
     assert!(h.app.status.is_error);
+    let _ = h.app.view();
+    h.keys("a t");
+    assert!(h.app.prompt.is_none());
+    h.keys("s");
+    assert_eq!(
+        terminal(),
+        format!(
+            "-e\n{}\nauth\nlogin\ncwd={}\n",
+            stand_ins.join("claude").display(),
+            root.display()
+        )
+    );
+    h.keys("r");
+    assert_eq!(h.app.reading, Some(5));
+    let answered = h.until_ended(5);
+    assert_eq!(
+        answered.text,
+        "› fail\n\nLet me look.\n\n· Read one.txt\n· Grep TODO in alpha\n\nIt holds a 1."
+    );
+    assert_eq!(titles(answered), ["Ask more", "Carry on in a terminal"]);
+
+    // Any other reason it would not answer is shown as it gave it.
     h.keys("esc g a");
     h.send(Message::PromptInput("refused".to_string()));
     h.send(Message::PromptSubmit);
-    assert_eq!(
-        h.until_ended(5).text,
-        "› refused\n\n[Credit balance is too low]\n"
-    );
+    let refused = h.until_ended(6);
+    assert_eq!(refused.text, "› refused\n\n[Credit balance is too low]\n");
+    assert_eq!(titles(refused), ["Ask again"]);
+    assert_eq!(h.app.status.text, "Claude: Credit balance is too low");
     h.keys("esc");
 
     // Without Claude Code there is nothing to ask, and that is said.

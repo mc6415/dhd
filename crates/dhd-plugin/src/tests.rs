@@ -1176,6 +1176,11 @@ fn the_keys_of_a_job_run_like_commands_and_outlive_it() {
                     { key = "x", title = "Fail", run = function() error("no") end },
                 } }
         end }
+        dhd.command { name = "other", run = function()
+            local known = dhd.keys(1, { { key = "n", title = "New", run = function() dhd.notify("new") end } })
+            dhd.notify(tostring(known) .. " " .. tostring(dhd.keys(99, {})))
+        end }
+        dhd.command { name = "none", run = function() dhd.keys(1) end }
         "#,
     )]);
     let host = Host::start(dir.path(), &[]);
@@ -1208,12 +1213,45 @@ fn the_keys_of_a_job_run_like_commands_and_outlive_it() {
     assert_eq!(host.press(1, 3, context("/")), nothing);
     assert_eq!(host.press(7, 0, context("/")), nothing);
 
+    // Its keys can be changed for others, at any time.
+    assert_eq!(
+        host.run("other", context("/")),
+        Ok(vec![Effect::Notify("true false".into())])
+    );
+    assert_eq!(
+        host.updates(),
+        [Update::Keys {
+            id: 1,
+            keys: vec![JobKey {
+                key: "n".into(),
+                title: "New".into()
+            }]
+        }]
+    );
+    assert_eq!(
+        host.press(1, 0, context("/")),
+        Ok(vec![Effect::Notify("new".into())])
+    );
+    assert_eq!(host.press(1, 1, context("/")), nothing);
+    host.run("none", context("/")).unwrap();
+    assert_eq!(
+        host.updates(),
+        [Update::Keys {
+            id: 1,
+            keys: Vec::new()
+        }]
+    );
+    assert_eq!(host.press(1, 0, context("/")), nothing);
+
     // Only the last few that ended are remembered.
     for job in 0..KEPT as u64 {
         host.run("go", context("/")).unwrap();
         until_ended(&host, job + 2);
     }
-    assert_eq!(host.press(1, 1, context("/")), nothing);
+    assert_eq!(
+        host.run("other", context("/")),
+        Ok(vec![Effect::Notify("false false".into())])
+    );
     assert_eq!(host.press(2, 1, context("/")), Ok(vec![Effect::ShowJob(2)]));
 }
 

@@ -45,8 +45,10 @@
 --             line = function(line) ... end, done = function(result) ... end }
 --       leaves it running, listed with what else is running: `line` is
 --       given each line it prints and gives back what to show of it.
---       dhd.stop(job) stops it, dhd.show(job) shows what it has said, and
---       dhd.json.decode(text) reads JSON. claude.lua uses them all.
+--       dhd.stop(job) stops it, dhd.show(job) shows what it has said,
+--       dhd.keys(job, { { key, title, run } }) gives what is shown keys of
+--       its own, and dhd.json.decode(text) reads JSON. claude.lua uses
+--       them all.
 --
 -- Commands show up in the command palette and can be bound in config.toml:
 --   [keymap.bind]

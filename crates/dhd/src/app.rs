@@ -4873,22 +4873,7 @@ impl App {
                     text,
                     keys,
                 } => {
-                    let mut usable = Vec::new();
-                    for (index, key) in keys.into_iter().enumerate() {
-                        match Chord::parse(&key.key) {
-                            Ok(chord) if !errand::own_key(&chord) => usable.push(errand::Key {
-                                index,
-                                chord,
-                                title: key.title,
-                            }),
-                            _ => {
-                                self.status = Status::error(format!(
-                                    "{title}: its output cannot answer to the key {:?}",
-                                    key.key
-                                ));
-                            }
-                        }
-                    }
+                    let usable = self.usable_keys(&title, keys);
                     self.errand_ids += 1;
                     let own = self.errand_ids;
                     self.errands.push(Errand::new(own, id, title, text, usable));
@@ -4905,6 +4890,13 @@ impl App {
                         }
                     }
                 }
+                Update::Keys { id, keys } => {
+                    let title = self.errand_of(id).map(|errand| errand.title.clone());
+                    let usable = self.usable_keys(&title.unwrap_or_default(), keys);
+                    if let Some(errand) = self.errand_of(id) {
+                        errand.keys = usable;
+                    }
+                }
                 Update::Effects(effects) => tasks.push(self.apply_effects(effects)),
                 Update::Ended { id, code, stopped } => {
                     tasks.push(self.errand_ended(id, code, stopped));
@@ -4912,6 +4904,29 @@ impl App {
             }
         }
         Task::batch(tasks)
+    }
+
+    /// The keys a plugin gave the output of one of its programs, as the
+    /// window knows keys. One the output keeps for itself, or that is not
+    /// a key at all, is left out and said to be no good.
+    fn usable_keys(&mut self, title: &str, keys: Vec<dhd_plugin::JobKey>) -> Vec<errand::Key> {
+        let mut usable = Vec::new();
+        for (index, key) in keys.into_iter().enumerate() {
+            match Chord::parse(&key.key) {
+                Ok(chord) if !errand::own_key(&chord) => usable.push(errand::Key {
+                    index,
+                    chord,
+                    title: key.title,
+                }),
+                _ => {
+                    self.status = Status::error(format!(
+                        "{title}: its output cannot answer to the key {:?}",
+                        key.key
+                    ));
+                }
+            }
+        }
+        usable
     }
 
     /// Notes that a program a plugin had running has ended, and says so

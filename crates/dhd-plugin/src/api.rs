@@ -159,6 +159,28 @@ pub fn install(lua: &Lua, dir: &Path, deadline: &Deadline) -> mlua::Result<()> {
         "show",
         lua.create_function(|lua, id: u64| effect(lua, Effect::ShowJob(id)))?,
     )?;
+    dhd.set(
+        "keys",
+        lua.create_function(|lua, (id, listed): (u64, Option<Table>)| {
+            let (keys, runs) = job_keys(listed, "dhd.keys")?;
+            let known = match lua
+                .app_data_mut::<State>()
+                .expect("state is set")
+                .jobs
+                .get_mut(&id)
+            {
+                Some(job) => {
+                    job.keys = runs;
+                    true
+                }
+                None => false,
+            };
+            if known {
+                jobs(lua).tell([Update::Keys { id, keys }]);
+            }
+            Ok(known)
+        })?,
+    )?;
 
     let json = lua.create_table()?;
     json.set(
@@ -214,6 +236,29 @@ fn from_json(lua: &Lua, value: serde_json::Value) -> mlua::Result<Value> {
     })
 }
 
+/// `{ { key = …, title = …, run = function(ctx) … end }, … }`: the keys the
+/// output of a job answers to, and what each does.
+fn job_keys(listed: Option<Table>, what: &str) -> mlua::Result<(Vec<JobKey>, Vec<Function>)> {
+    let mut keys = Vec::new();
+    let mut runs = Vec::new();
+    for entry in listed
+        .iter()
+        .flat_map(|listed| listed.sequence_values::<Table>())
+    {
+        let entry = entry?;
+        let key: String = required(&entry, "key", what)?;
+        runs.push(required::<Function>(&entry, "run", what)?);
+        keys.push(JobKey {
+            title: match shown(&entry, "title")? {
+                title if title.is_empty() => key.clone(),
+                title => title,
+            },
+            key,
+        });
+    }
+    Ok((keys, runs))
+}
+
 /// `dhd.job { "make", "-j8", title = …, show = true, text = …, input = …,
 /// line = function(line) … end, done = function(result) … end,
 /// keys = { { key = …, title = …, run = function(ctx) … end } } }`: starts a
@@ -243,22 +288,7 @@ fn job(lua: &Lua, spec: Table) -> mlua::Result<(Value, Option<String>)> {
         .get::<Option<mlua::LuaString>>("input")?
         .map(|input| input.as_bytes().to_vec());
 
-    let mut keys = Vec::new();
-    let mut runs = Vec::new();
-    if let Some(listed) = spec.get::<Option<Table>>("keys")? {
-        for entry in listed.sequence_values::<Table>() {
-            let entry = entry?;
-            let key: String = required(&entry, "key", what)?;
-            runs.push(required::<Function>(&entry, "run", what)?);
-            keys.push(JobKey {
-                title: match shown(&entry, "title")? {
-                    title if title.is_empty() => key.clone(),
-                    title => title,
-                },
-                key,
-            });
-        }
-    }
+    let (keys, runs) = job_keys(spec.get("keys")?, what)?;
 
     let job = Job {
         title: title.clone(),

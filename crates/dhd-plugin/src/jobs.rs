@@ -57,6 +57,9 @@ pub enum Update {
     },
     /// More to show of what it has to say.
     Output { id: u64, text: String },
+    /// The plugin gave its output other keys to answer to, in place of
+    /// those it had.
+    Keys { id: u64, keys: Vec<JobKey> },
     /// What the plugin asked for while it was handed the output.
     Effects(Vec<Effect>),
     /// It ended. `code` is its exit code, where it was not a signal that
