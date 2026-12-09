@@ -54,6 +54,8 @@ pub enum Message {
         repeat: bool,
     },
     Resized(iced::Size),
+    /// The window became the one in front, or stopped being it.
+    InFront(bool),
     /// The modifier keys that are down changed.
     Held(Modifiers),
     /// What the desktop's clipboard holds by way of files, read for a
@@ -483,6 +485,8 @@ pub struct Job {
     /// How many paths it was given.
     pub total: usize,
     pub control: Arc<Control>,
+    /// When it began: one that ran long is worth a notification.
+    started: std::time::Instant,
 }
 
 /// The result of an [`Op`], reduced to what the UI needs.
@@ -1018,6 +1022,9 @@ pub struct App {
 
     pub(crate) window_width: f32,
     pub(crate) window_height: f32,
+    /// Whether the window is the one in front. Nothing is said through
+    /// the desktop about what happens in a window that is being looked at.
+    in_front: bool,
 }
 
 impl App {
@@ -1253,6 +1260,7 @@ impl App {
 
             window_width: INITIAL_WINDOW.0,
             window_height: INITIAL_WINDOW.1,
+            in_front: true,
         };
         let mut tasks = vec![app.refresh_all()];
         // A file named on the command line: its folder is listed with the
@@ -1679,6 +1687,26 @@ impl App {
                 Task::none()
             }
             Message::OpDone(done) => {
+                // Something long that ended while the window was not being
+                // looked at: the desktop says so.
+                let general = &self.config.general;
+                let notice = self
+                    .jobs
+                    .iter()
+                    .find(|job| job.id == done.job)
+                    .filter(|job| {
+                        general.notify
+                            && !self.in_front
+                            && job.started.elapsed() >= Duration::from_secs(general.notify_after)
+                    })
+                    .map(|job| {
+                        let summary = if done.is_error {
+                            format!("{} finished with problems", job.verb)
+                        } else {
+                            format!("{} finished", job.verb)
+                        };
+                        notify(summary, done.message.clone())
+                    });
                 self.jobs.retain(|job| job.id != done.job);
                 if done.consumed_cut {
                     // Only a cut of these very things is used up: a move
@@ -1744,7 +1772,12 @@ impl App {
                     })
                     .collect();
                 tasks.push(told);
+                tasks.extend(notice);
                 Task::batch(tasks)
+            }
+            Message::InFront(in_front) => {
+                self.in_front = in_front;
+                Task::none()
             }
             Message::Scrolled { browser, y, height } => {
                 // The rows have moved under the mouse.
@@ -5737,6 +5770,7 @@ impl App {
             verb: op.verb(),
             total: op.total(),
             control: control.clone(),
+            started: std::time::Instant::now(),
         });
         self.status = Status::default();
         let bin = self.bin.clone();
@@ -6747,6 +6781,8 @@ fn on_event(event: Event, status: event::Status, _window: window::Id) -> Option<
         }),
         Event::Keyboard(keyboard::Event::ModifiersChanged(held)) => Some(Message::Held(held)),
         Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
+        Event::Window(window::Event::Focused) => Some(Message::InFront(true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::InFront(false)),
         // Remembered for the menu a right click asks for; no message,
         // unless the button is down and this is far enough to be a drag.
         Event::Mouse(mouse::Event::CursorMoved { position }) => {
@@ -7187,6 +7223,23 @@ fn launch_in(command: &[std::ffi::OsString], folder: Option<&Path>) -> std::io::
         )
     });
     Ok(())
+}
+
+/// Asks the desktop to show a notification.
+#[cfg(not(test))]
+fn notify(summary: String, body: String) -> Task<Message> {
+    Task::future(async move {
+        let _ = tokio::task::spawn_blocking(move || crate::notice::send(&summary, &body)).await;
+    })
+    .discard()
+}
+
+/// Tests must never put anything on the real desktop, so there the
+/// notification is only written down.
+#[cfg(test)]
+fn notify(summary: String, body: String) -> Task<Message> {
+    tests::NOTIFIED.with_borrow_mut(|sent| sent.push((summary, body)));
+    Task::none()
 }
 
 /// Opens a file with the desktop's default application for it.

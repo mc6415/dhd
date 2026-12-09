@@ -144,6 +144,11 @@ pub struct General {
     /// Whether files copied and cut go on the desktop's clipboard, and
     /// files there are pasted: so that it works with other file managers.
     pub clipboard: bool,
+    /// Whether the desktop is asked to show a notification when a long
+    /// operation ends while the window is not the one in front.
+    pub notify: bool,
+    /// How many seconds an operation must have run to be worth one.
+    pub notify_after: u64,
 }
 
 /// The archive kinds `general.archive_format` accepts.
@@ -181,6 +186,8 @@ impl Default for General {
             programs: Programs::Ask,
             drag_and_drop: true,
             clipboard: true,
+            notify: true,
+            notify_after: 5,
         }
     }
 }

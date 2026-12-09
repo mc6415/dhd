@@ -875,3 +875,19 @@ left to me in each, marked **(Claude)**.
   back. Redo swaps them again, without unpacking a second time.
 - There is no "extract to… and trash": "extract to" cannot be undone, and an archive trashed
   after it would be the one part of it that could.
+
+### Notifications **(Claude)**
+
+- Sent when an operation ends, the window is not the one in front, and the operation ran for
+  `notify_after` seconds (5). `notify = false` turns them off. Every kind of operation counts,
+  an undo too, and one that failed says "finished with problems".
+- "Not in front" is the window not having the keyboard: behind another window, on another
+  workspace or minimised all count.
+- Sent with `notify-send`, not over D-Bus from DHD itself. I first wrote it with `zbus` and
+  took that out: the architecture page says the file manager stays free of D-Bus, drives and
+  servers already go through the desktop's tools for the same reason, and it kept a large
+  library out of the program. The cost is one more optional tool (libnotify).
+- No button on the notification ("Show", "Open folder"): a Wayland window cannot bring
+  itself to the front without a token from the compositor, so the button would often do
+  nothing.
+- A plugin can still do its own with the `done` event, as the example in the plugin page does.

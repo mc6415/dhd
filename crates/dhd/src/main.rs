@@ -10,6 +10,7 @@ mod dnd;
 mod format;
 mod icons;
 mod keys;
+mod notice;
 mod pick;
 mod picker;
 mod previewer;

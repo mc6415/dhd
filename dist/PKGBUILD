@@ -29,6 +29,7 @@ optdepends=(
     'gvfs: connecting to servers elsewhere (with gvfs-smb, gvfs-nfs, … for each kind)'
     'poppler: previews of PDFs'
     'ffmpegthumbnailer: previews of videos'
+    'libnotify: a notification when a long operation ends out of sight'
     'xdg-desktop-portal: Open/Save dialogs of other programs through DHD'
     'matugen: colours that follow the wallpaper'
 )

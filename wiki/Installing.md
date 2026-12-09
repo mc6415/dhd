@@ -49,6 +49,7 @@ Optional, each for one thing. Without it, that thing is missing and the rest wor
 | kio-fuse (asked through `busctl`), or `gio` with gvfs | connecting to servers (SFTP, SMB, …) |
 | `pdftoppm` (poppler) | previews of PDFs |
 | `ffmpegthumbnailer` | previews of videos |
+| `notify-send` (libnotify) | a notification when a long operation ends out of sight |
 | xdg-desktop-portal | Open/Save dialogs of other programs through DHD |
 | a terminal | "open a terminal here" and running a program in a terminal |
 | Matugen | colours that follow the wallpaper |

@@ -367,6 +367,19 @@ clearing a search can never stop a copy by accident.
 - A stopped move keeps the cut, so you can paste again to finish it.
 - A stopped extract or compress leaves nothing behind.
 
+When a job that ran for five seconds or more ends while DHD's window is not the one in front,
+the desktop shows a notification: "Copying finished" and under it what the status bar says,
+or "finished with problems" when something failed. Nothing is sent for a window you are
+looking at. This needs `notify-send` (libnotify) installed and something that shows
+notifications, as Plasma does; on niri that is a program such as mako or swaync. To change the
+five seconds or turn it off:
+
+```toml
+[general]
+notify = true
+notify_after = 5
+```
+
 The window will not close while a job runs. Quit, closing the last tab and the close button all
 say "Still working" and wait.
 

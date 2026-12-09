@@ -63,6 +63,8 @@ start: everything under `[window]`, and turning `drag_and_drop` off.
 | `programs` | `"ask"`, `"run"`, `"open"` | `"ask"` | What opening a program does (a compiled one, an AppImage, a script marked as runnable, a `.desktop` launcher). `"ask"` asks first; `"run"` runs it, though one not yet marked as runnable is still asked about; `"open"` hands it to the desktop like any other file. |
 | `drag_and_drop` | true/false | `true` | Files can be dragged out of the window and dropped into it. Turning it off takes hold at the next start. |
 | `clipboard` | true/false | `true` | Files copied and cut go on the desktop's clipboard as well, and files copied in another file manager are pasted. `false` keeps copy and paste inside DHD. See [Files and folders](Files-and-folders.md#other-file-managers). |
+| `notify` | true/false | `true` | Ask the desktop to show a notification when a copy, a move or any other operation finishes while DHD's window is not the one in front. See [Files and folders](Files-and-folders.md#while-it-runs). |
+| `notify_after` | whole number, seconds | `5` | An operation must have run at least this long to send one. `0` sends one for every operation that ends out of sight. |
 
 With `sort_scope = "everywhere"`, an order chosen while running holds until `sort`, `sort_reverse` or `sort_scope` is changed in the file.
 

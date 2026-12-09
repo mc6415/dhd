@@ -302,6 +302,13 @@ a guest share.
 Previews of PDFs need `pdftoppm`, of videos `ffmpegthumbnailer`, of archives `bsdtar`. Without
 the tool, the preview pane says so.
 
+### No notification when a long copy ends
+
+DHD sends one only when its window is not the one in front and the job ran for `notify_after`
+seconds (five unless changed in the config). It needs `notify-send` (libnotify) installed. Try
+`notify-send test` in a terminal to see whether your desktop shows notifications at all: on
+niri, a program such as mako or swaync has to be running for that.
+
 ## Reporting a problem
 
 Please include:

@@ -45,6 +45,12 @@ drag_and_drop = true
 # Files copied and cut here go on the desktop's clipboard, and files copied in
 # another file manager are pasted here. false keeps copy and paste inside DHD.
 clipboard = true
+# A notification from the desktop when a copy, a move or another operation
+# finishes while DHD's window is not the one in front. Only operations that
+# ran for at least notify_after seconds send one; 0 sends one for every
+# operation that ends out of sight.
+notify = true
+notify_after = 5
 
 [theme]
 # The theme. Themes are CSS files: see "Themes" in the README, or run

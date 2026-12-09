@@ -589,7 +589,7 @@ I fixed the small ones (see "Smaller" in `DECISIONS.md`). These are left, most u
 - Marks are dropped on leaving a folder.
 - Properties: owner and group changes, permissions for everything inside a folder, checksums.
 - File operations for plugins that join undo.
-- Notifications when a long job ends; translations; a screen reader's view of the window.
+- Translations; a screen reader's view of the window.
 
 **Packaging**
 
@@ -610,3 +610,8 @@ Built in the order in `BRIEF.md`, one commit each, not pushed. Choices of mine a
   and trash the archive" in the menu on an archive. To try: extract something, look in the
   trash for the archive, press `u` and see the archive back and the folder gone. If you would
   like other keys, say: these were the nearest free ones to `e`.
+- **Copy notifications** (done, **needs a try by hand**: no test sends a real one). Start a
+  copy that takes more than five seconds (a few GB, or to a USB stick), switch to another
+  window, and a notification should say "Copying finished". `notify_after = 0` in the config
+  makes every operation that ends out of sight send one, which is quicker to try. If nothing
+  shows, `notify-send test` in a terminal says whether the desktop shows them at all.

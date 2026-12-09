@@ -38,6 +38,10 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     pub(super) static OPENED: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The notifications the desktop would have been asked to show: the
+    /// heading and the line under it.
+    pub(super) static NOTIFIED: std::cell::RefCell<Vec<(String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// What the desktop's clipboard would hold by way of files.
     pub(super) static CLIPBOARD: std::cell::RefCell<Option<crate::clip::Files>> =
         const { std::cell::RefCell::new(None) };
@@ -295,6 +299,7 @@ impl Harness {
             verb,
             total,
             control: control.clone(),
+            started: std::time::Instant::now(),
         });
         control
     }
@@ -6965,4 +6970,55 @@ fn an_archive_is_extracted_and_then_trashed() {
             .text
             .contains("Nothing is changed in the trash")
     );
+}
+
+#[test]
+fn the_desktop_is_told_of_what_ends_out_of_sight() {
+    let mut h = Harness::new();
+    // Every operation counts as a long one.
+    h.write_config("[general]\nnotify_after = 0\n");
+    let sent = || NOTIFIED.with_borrow(Vec::clone);
+
+    // In front: the status bar is enough.
+    h.cursor_to("one.txt");
+    h.keys("y p");
+    assert!(h.root.join("one (1).txt").is_file());
+    assert!(sent().is_empty());
+
+    // Behind another window: the desktop says so, in the status bar's words.
+    h.send(Message::InFront(false));
+    h.keys("p");
+    assert_eq!(
+        sent(),
+        [("Copying finished".to_string(), h.app.status.text.clone())]
+    );
+    assert_eq!(h.app.status.text, "Copied 1 item");
+
+    // What went wrong is said too.
+    NOTIFIED.with_borrow_mut(Vec::clear);
+    fs::write(h.root.join("broken.zip"), "not a zip").unwrap();
+    h.keys("ctrl+r");
+    h.cursor_to("broken.zip");
+    h.keys("e");
+    let told = sent();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "Extracting finished with problems");
+    assert_eq!(told[0].1, h.app.status.text);
+
+    // Back in front, nothing more is sent.
+    NOTIFIED.with_borrow_mut(Vec::clear);
+    h.send(Message::InFront(true));
+    h.keys("p");
+    assert!(sent().is_empty());
+
+    // Something quick is not worth one, wherever the window is.
+    h.write_config("[general]\nnotify_after = 5\n");
+    h.send(Message::InFront(false));
+    h.keys("p");
+    assert!(sent().is_empty());
+
+    // And they can be turned off altogether.
+    h.write_config("[general]\nnotify = false\nnotify_after = 0\n");
+    h.keys("p");
+    assert!(sent().is_empty());
 }
