@@ -1175,3 +1175,53 @@ Nothing here was run as root, no password was asked for, and no phone was plugge
 helper's new requests were run end to end as an ordinary user; the window's side against
 the stand-in for polkit; the policy script against a scratch folder. `MORNING.md` says what
 to try.
+
+## The theme editor (2026-12-09)
+
+Asked for: "a separate app to help with themeing the application … show like a sample window
+and let the user make edits". The user agreed to a first version: the ten colours and the
+other settings, a live sample, saving a theme file; editing rules for single parts to come
+after it has been used. What follows I decided. **(Claude)**
+
+- **One program, two names.** The editor is `dhd` run as `dhd-theme` (a link) or with
+  `--theme-editor`, with a launcher entry and window class of its own. To the desktop it is
+  a separate app. A second binary would have been another 36 MB holding the same code,
+  since the sample has to be DHD's own window.
+- **The sample is the real window**, a real `App` over a made-up home folder in the cache,
+  not a mock-up. It cannot drift from DHD, and new parts of the window show up in it for
+  free. The price was three small hooks in the app (a pretend home folder, restyle now, a
+  pretend running job).
+- **The sample is inert.** Everything it would do about a click or a key is dropped, and its
+  timers are not run. So it never lists the real drives, reads the real config, or acts on
+  a file. Its drives, server, bookmark and jobs are made up. Its states are chosen with
+  buttons. A sample you could click around in was the alternative; it would be a second
+  file manager on a pretend folder, with the question of what Delete does in it.
+- **Twelve states** over the sample: files, marked and found, grid, two panes, prompt,
+  warning, menu, command palette, key hints, progress, error, properties. Each starts the
+  sample afresh, so none leaks into the next.
+- **Hue, saturation and lightness sliders and a hex field**, no colour square. iced has no
+  colour picker and its canvas is not compiled in; three sliders over strips of colour
+  needed neither. Alpha can be typed in the hex but has no slider.
+- **Seven colours can be left out**, as in a theme file, and the editor shows what DHD
+  works out for them. That keeps a theme made here as short as one written by hand.
+- **A contrast warning** (WCAG's ratio) for text on background, surface and selection, and
+  muted and accent on background. It warns and does not stop a save. It already has
+  something to say about catppuccin-latte's muted text (2.8 to 1).
+- **The editor rewrites only files it made**, known by their first line and by holding
+  nothing it would not have written. A hand-written theme with rules is imported by the new
+  one. This is the cheap answer to round-tripping CSS, and it loses nothing of the user's.
+- **A theme of the same name made here earlier** is replaced only on a second Save.
+  Beginning from another theme, or closing, with edits unsaved is said once first.
+- **"Save and use" writes the same note the theme picker writes** (`state/theme`), so new
+  windows wear it. It does not edit the config file. A window already open is not told:
+  that would need a way to reach it, which DHD does not have. It follows saves to a theme
+  it already wears, because it watches the file.
+- **The config's `[theme]` pins are listed, not applied to the sample.** The sample shows
+  the theme; DHD may differ where the config insists.
+- **The editor's own look is fixed** (DHD's dark colours), so its controls stay readable
+  while the theme being edited is made unreadable.
+- **Not in it yet:** rules for single parts, a font list (the font is typed), an alpha
+  slider, starting from the desktop's colours (`auto`), and undo within the editor.
+- **Not seen in a real window.** It was drawn headless and looked at in both a dark and a
+  light theme, and its tests drive every control and scene. The real program was run only
+  as far as `--help`.

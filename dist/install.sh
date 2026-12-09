@@ -40,8 +40,12 @@ for program in dhd dhd-portal dhd-root; do
     cp "$here/target/release/$program" "$bin/$program.new"
     mv "$bin/$program.new" "$bin/$program"
 done
+# The theme editor is dhd under another name.
+ln -sf dhd "$bin/dhd-theme"
 
 sed "s|^Exec=dhd |Exec=$bin/dhd |" "$here/dist/dhd.desktop" > "$data/applications/dhd.desktop"
+sed "s|^Exec=dhd-theme|Exec=$bin/dhd-theme|" "$here/dist/dhd-theme.desktop" \
+    > "$data/applications/dhd-theme.desktop"
 cp "$here/dist/dhd.svg" "$data/icons/hicolor/scalable/apps/dhd.svg"
 cp "$here/dist/dhd.portal" "$data/xdg-desktop-portal/portals/dhd.portal"
 cat > "$data/dbus-1/services/org.freedesktop.impl.portal.desktop.dhd.service" <<SERVICE
@@ -61,7 +65,7 @@ if [ -z "${DHD_SKIP_REFRESH:-}" ]; then
         gtk-update-icon-cache -q -t "$data/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
-echo "Installed dhd, dhd-portal and dhd-root in $bin"
+echo "Installed dhd, dhd-portal and dhd-root in $bin, and the theme editor as dhd-theme"
 case ":$PATH:" in
 *":$bin:"*) ;;
 *) echo "Note: $bin is not in your PATH." ;;

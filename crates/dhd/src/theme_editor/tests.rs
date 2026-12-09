@@ -1,0 +1,594 @@
+//! Drives the editor without a window, as the app's own tests drive it:
+//! messages in, and what `update` asks for run until nothing is left.
+//! The sample window inside is the tests' kind of DHD window, which
+//! touches nothing of the real desktop.
+
+use std::fs;
+use std::path::PathBuf;
+
+use iced::futures::StreamExt;
+use iced_runtime::Action as RuntimeAction;
+use iced_runtime::task::into_stream;
+
+use super::*;
+
+struct Bench {
+    editor: Editor,
+    runtime: tokio::runtime::Runtime,
+    exited: bool,
+    /// DHD's own folders, as the editor is told of them.
+    config_dir: PathBuf,
+    state_dir: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Bench {
+    fn new() -> Self {
+        Self::with("", &[], None)
+    }
+
+    /// With this in DHD's config file, these theme files of the user's,
+    /// and this theme asked for.
+    fn with(config: &str, themes: &[(&str, &str)], start: Option<&str>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let config_dir = root.join("config");
+        let state_dir = root.join("state");
+        fs::create_dir_all(config_dir.join("themes")).unwrap();
+        if !config.is_empty() {
+            fs::write(config_dir.join("config.toml"), config).unwrap();
+        }
+        for (name, css) in themes {
+            fs::write(config_dir.join("themes").join(format!("{name}.css")), css).unwrap();
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let (editor, task) = Editor::new(Setup {
+            config_path: Some(config_dir.join("config.toml")),
+            state_dir: Some(state_dir.clone()),
+            work: Arc::new(Work::make(root.join("work")).unwrap()),
+            start: start.map(str::to_string),
+            // Never the real desktop's icons.
+            icons: dhd_core::icontheme::Sources {
+                icon_dirs: vec![root.join("icons")],
+                settings: vec![root.join("kdeglobals")],
+            },
+        });
+        let mut bench = Self {
+            editor,
+            runtime,
+            exited: false,
+            config_dir,
+            state_dir,
+            _dir: dir,
+        };
+        bench.pump(task);
+        bench
+    }
+
+    fn pump(&mut self, task: Task<Msg>) {
+        let mut queue = vec![task];
+        while let Some(task) = queue.pop() {
+            let Some(stream) = into_stream(task) else {
+                continue;
+            };
+            let _guard = self.runtime.enter();
+            let actions: Vec<_> = self.runtime.block_on(stream.collect());
+            for action in actions {
+                match action {
+                    RuntimeAction::Output(message) => queue.push(self.editor.update(message)),
+                    RuntimeAction::Exit => self.exited = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, message: Msg) {
+        let task = self.editor.update(message);
+        self.pump(task);
+    }
+
+    fn theme_file(&self, name: &str) -> PathBuf {
+        self.config_dir.join("themes").join(format!("{name}.css"))
+    }
+
+    /// The theme of this name as DHD would work it out.
+    fn as_dhd_sees(&self, name: &str) -> themes::Resolved {
+        themes::resolve(
+            &dhd_config::Theme::default(),
+            Some(name),
+            themes::Sources {
+                config_dir: Some(&self.config_dir),
+                gtk_css: None,
+            },
+        )
+    }
+
+    fn names(&self) -> Vec<&str> {
+        self.editor
+            .sample
+            .browser()
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect()
+    }
+}
+
+fn rgb(text: &str) -> Color {
+    Color::parse(text).unwrap()
+}
+
+fn painted(color: Color) -> iced::Color {
+    paint(color)
+}
+
+const BY_HAND: &str = "/* Mine, written by hand. */\n\
+    :root {\n  --ink: #101418;\n  --background: var(--ink);\n  --text: #e6e6e6;\n  --accent: #ff8800;\n}\n\
+    .sidebar { background: #203040; }\n";
+
+#[test]
+fn colours_go_to_and_from_hue_saturation_and_lightness() {
+    for hex in [
+        "#000000", "#ffffff", "#808080", "#ff0000", "#00ff00", "#0000ff", "#2e3440", "#88c0d0",
+        "#ebcb8b", "#bf616a", "#123456", "#fedcba",
+    ] {
+        let colour = rgb(hex);
+        assert_eq!(from_hsl(to_hsl(colour), 255), colour, "{hex}");
+    }
+    assert_eq!(to_hsl(rgb("#ff0000")), (0.0, 1.0, 0.5));
+    assert_eq!(to_hsl(rgb("#00ff00")).0, 120.0);
+    assert_eq!(to_hsl(rgb("#0000ff")).0, 240.0);
+    // Alpha is carried, not worked out.
+    assert_eq!(from_hsl((0.0, 1.0, 0.5), 0x80).to_string(), "#ff000080");
+
+    assert!((contrast(rgb("#000"), rgb("#fff")) - 21.0).abs() < 0.01);
+    assert!((contrast(rgb("#777"), rgb("#777")) - 1.0).abs() < 0.01);
+    assert!((contrast(rgb("#fff"), rgb("#000")) - 21.0).abs() < 0.01);
+}
+
+#[test]
+fn a_built_in_theme_is_copied_edited_and_saved() {
+    let mut b = Bench::with("", &[], Some("nord"));
+    assert_eq!(b.editor.from, "nord");
+    assert_eq!(b.editor.name, "my-nord");
+    assert!(b.editor.is_changed(), "a copy is not yet a file");
+    assert_eq!(b.editor.title(), "my-nord • — DHD Themes");
+    assert!(b.editor.note.text.is_empty(), "{}", b.editor.note.text);
+    // The sample window is DHD's own, in the made-up home, wearing it.
+    assert_eq!(
+        b.names(),
+        [
+            "assets",
+            "src",
+            "Cargo.toml",
+            "horizon.svg",
+            "main.rs",
+            "notes.md",
+            "readme.txt",
+            "stars.json"
+        ]
+    );
+    assert_eq!(b.editor.sample.tabs.len(), 2);
+    assert_eq!(b.editor.sample.devices.len(), 2);
+    assert_eq!(b.editor.sample.style.background, painted(rgb("#2e3440")));
+    assert_eq!(b.editor.colour(0), rgb("#2e3440"));
+    let _ = b.editor.view();
+
+    // A colour is opened and slid: the sample wears it at once.
+    b.send(Msg::Colour(4));
+    assert_eq!(b.editor.hex, "#88c0d0");
+    b.send(Msg::Hue(0.0));
+    let accent = b.editor.colour(4);
+    assert_ne!(accent, rgb("#88c0d0"));
+    assert_eq!(b.editor.hex, accent.to_string());
+    assert_eq!(b.editor.sample.style.accent, painted(accent));
+    assert_eq!(to_hsl(accent).0, 0.0);
+    // Typed, with or without the hash; half-typed, nothing changes.
+    b.send(Msg::Hex("#12".to_string()));
+    assert_eq!(b.editor.colour(4), accent);
+    b.send(Msg::Hex("a3be8c".to_string()));
+    assert_eq!(b.editor.colour(4), rgb("#a3be8c"));
+    assert_eq!(b.editor.sample.style.accent, painted(rgb("#a3be8c")));
+    let _ = b.editor.view();
+
+    // One that can be worked out is left out, and is; the three that
+    // cannot, stay.
+    b.send(Msg::Colour(1));
+    b.send(Msg::Unset(1));
+    assert_eq!(b.editor.draft.colors[1], None);
+    assert_ne!(b.editor.colour(1), rgb("#292e39"), "worked out now");
+    b.send(Msg::Unset(0));
+    assert_eq!(b.editor.draft.colors[0], Some(rgb("#2e3440")));
+
+    // Sizes and names: set, they are the theme's; unticked, they are not.
+    b.send(Msg::Size(Setting::FontSize, 16.0));
+    b.send(Msg::Size(Setting::RowHeight, 34.0));
+    b.send(Msg::Size(Setting::Radius, 0.0));
+    b.send(Msg::FontTyped("Fira Sans ".to_string()));
+    b.send(Msg::Chosen(Setting::Icons, "desktop".to_string()));
+    assert_eq!(b.editor.sample.style.font_size, 16.0);
+    assert_eq!(b.editor.sample.style.row_height, 34.0);
+    assert_eq!(b.editor.draft.font.as_deref(), Some("Fira Sans"));
+    b.send(Msg::Own(Setting::RowHeight, false));
+    assert_eq!(b.editor.draft.row_height, None);
+    assert_eq!(b.editor.sample.style.row_height, 28.0);
+    b.send(Msg::Own(Setting::RowHeight, true));
+    assert_eq!(b.editor.draft.row_height, Some(28.0));
+    let _ = b.editor.view();
+
+    // Saved, it is a theme in the user's folder that DHD reads the same.
+    assert!(!b.theme_file("my-nord").exists());
+    b.send(Msg::Save);
+    assert_eq!(b.editor.note.text, "Saved as themes/my-nord.css");
+    assert!(!b.editor.is_changed());
+    assert_eq!(b.editor.title(), "my-nord — DHD Themes");
+    let css = fs::read_to_string(b.theme_file("my-nord")).unwrap();
+    assert_eq!(Draft::read(&css), Some(b.editor.draft.clone()));
+    let seen = b.as_dhd_sees("my-nord");
+    assert_eq!(seen.complaint, None);
+    assert_eq!(seen.theme.accent, rgb("#a3be8c"));
+    assert_eq!(seen.theme.surface, b.editor.colour(1));
+    assert_eq!(seen.theme.font, "Fira Sans");
+    assert_eq!((seen.theme.font_size, seen.theme.radius), (16.0, 0.0));
+    assert_eq!(seen.theme.icons, "desktop");
+    assert_eq!(seen.theme.syntax, "Nord");
+    // Nothing is left behind in the folder but the theme.
+    let left: Vec<_> = fs::read_dir(b.config_dir.join("themes"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(left, ["my-nord.css"]);
+
+    // It is among the themes now, and saving again goes to the same file.
+    assert_eq!(b.editor.from, "my-nord");
+    assert!(b.editor.listed.contains(&"my-nord".to_string()));
+    b.send(Msg::Size(Setting::Radius, 12.0));
+    assert!(b.editor.is_changed());
+    b.send(Msg::Save);
+    assert_eq!(b.as_dhd_sees("my-nord").theme.radius, 12.0);
+}
+
+#[test]
+fn a_theme_written_by_hand_is_built_on_and_never_rewritten() {
+    let mut b = Bench::with("", &[("mine", BY_HAND)], Some("mine"));
+    // Its rules cannot be held here, so it is imported and added to.
+    assert_eq!(b.editor.draft, Draft::on("mine.css"));
+    assert_eq!(b.editor.name, "my-mine");
+    assert_eq!(b.editor.colour(0), rgb("#101418"));
+    assert_eq!(b.editor.colour(4), rgb("#ff8800"));
+    let _ = b.editor.view();
+
+    b.send(Msg::Colour(4));
+    b.send(Msg::Hex("#00aaff".to_string()));
+    assert_eq!(b.editor.sample.style.accent, painted(rgb("#00aaff")));
+    // The sample has the rule too: it reads the file itself.
+    let sidebar = b.editor.sample.style.part(&[("sidebar", &[])]);
+    assert_eq!(sidebar.background, Some(painted(rgb("#203040"))));
+    // With a file to fall back on, any colour can be left to it.
+    b.send(Msg::Unset(4));
+    assert_eq!(b.editor.colour(4), rgb("#ff8800"));
+    b.send(Msg::Hex("#00aaff".to_string()));
+
+    // Its own name is refused: the file stays as it was written.
+    b.send(Msg::Name("mine".to_string()));
+    b.send(Msg::Save);
+    assert!(b.editor.note.is_error);
+    assert!(
+        b.editor.note.text.contains("needs a name of its own"),
+        "{}",
+        b.editor.note.text
+    );
+    assert_eq!(fs::read_to_string(b.theme_file("mine")).unwrap(), BY_HAND);
+
+    // So is the name of any other file written by hand.
+    fs::write(b.theme_file("theirs"), BY_HAND).unwrap();
+    b.send(Msg::Name("theirs".to_string()));
+    b.send(Msg::Save);
+    assert!(
+        b.editor.note.text.contains("was written by hand"),
+        "{}",
+        b.editor.note.text
+    );
+    assert_eq!(fs::read_to_string(b.theme_file("theirs")).unwrap(), BY_HAND);
+
+    // And names that could not be a file's.
+    for bad in ["", "auto", "a/b", ".dot"] {
+        b.send(Msg::Name(bad.to_string()));
+        b.send(Msg::Save);
+        assert!(b.editor.note.is_error, "{bad:?}");
+    }
+
+    b.send(Msg::Name("mine-blue".to_string()));
+    b.send(Msg::Save);
+    assert_eq!(b.editor.note.text, "Saved as themes/mine-blue.css");
+    let css = fs::read_to_string(b.theme_file("mine-blue")).unwrap();
+    assert!(css.contains("@import \"mine.css\";"), "{css}");
+    let seen = b.as_dhd_sees("mine-blue");
+    assert_eq!(seen.complaint, None);
+    assert_eq!(seen.warnings, Vec::<String>::new());
+    assert_eq!(seen.theme.accent, rgb("#00aaff"));
+    assert_eq!(seen.theme.background, rgb("#101418"));
+    let sidebar = crate::style::Style::with_look(&seen.theme, seen.look).part(&[("sidebar", &[])]);
+    assert_eq!(sidebar.background, Some(painted(rgb("#203040"))));
+
+    // Opened again, a theme made here is itself, and saves in place.
+    b.send(Msg::From("mine-blue".to_string()));
+    assert_eq!(b.editor.name, "mine-blue");
+    assert!(!b.editor.is_changed());
+    assert_eq!(b.editor.draft.import.as_deref(), Some("mine.css"));
+    assert_eq!(b.editor.colour(4), rgb("#00aaff"));
+}
+
+#[test]
+fn another_theme_made_here_is_replaced_only_when_told_twice() {
+    let mut b = Bench::with("", &[], Some("dracula"));
+    b.send(Msg::Name("night".to_string()));
+    b.send(Msg::Save);
+    let first = fs::read_to_string(b.theme_file("night")).unwrap();
+
+    // Begun again from something else, under the same name.
+    b.send(Msg::From("gruvbox-dark".to_string()));
+    assert_eq!(b.editor.name, "my-gruvbox-dark");
+    b.send(Msg::Name("night".to_string()));
+    b.send(Msg::Save);
+    assert!(!b.editor.note.is_error);
+    assert!(
+        b.editor.note.text.contains("Save again to replace it"),
+        "{}",
+        b.editor.note.text
+    );
+    assert_eq!(fs::read_to_string(b.theme_file("night")).unwrap(), first);
+    // Anything changed in between, and it is asked again.
+    b.send(Msg::Name("nigh".to_string()));
+    b.send(Msg::Name("night".to_string()));
+    b.send(Msg::Save);
+    assert_eq!(fs::read_to_string(b.theme_file("night")).unwrap(), first);
+    b.send(Msg::Save);
+    assert_eq!(b.editor.note.text, "Saved as themes/night.css");
+    assert_ne!(fs::read_to_string(b.theme_file("night")).unwrap(), first);
+
+    // A second copy of a built-in theme gets a name that is free.
+    b.send(Msg::Name("my-nord".to_string()));
+    b.send(Msg::Save);
+    b.send(Msg::From("nord".to_string()));
+    assert_eq!(b.editor.name, "my-nord-2");
+}
+
+#[test]
+fn it_begins_from_the_theme_dhd_wears() {
+    // The one picked while running.
+    let dir = tempfile::tempdir().unwrap();
+    drop(dir);
+    let mut b = Bench::new();
+    assert_eq!(b.editor.from, themes::DEFAULT, "auto is not one to edit");
+    assert!(b.editor.note.text.is_empty());
+
+    // "Save and use" notes the choice where DHD looks for it.
+    b.send(Msg::Use);
+    assert!(
+        b.editor
+            .note
+            .text
+            .starts_with("Saved. DHD wears my-dhd-dark"),
+        "{}",
+        b.editor.note.text
+    );
+    assert_eq!(
+        fs::read_to_string(b.state_dir.join("theme")).unwrap(),
+        "my-dhd-dark\n"
+    );
+    assert!(b.theme_file("my-dhd-dark").exists());
+
+    // The config's own word wins over that, in DHD and so here.
+    let mut b = Bench::with(
+        "[theme]\nname = \"tokyo-night\"\nfont_size = 15\n",
+        &[],
+        None,
+    );
+    assert_eq!(b.editor.from, "tokyo-night");
+    assert_eq!(b.editor.pinned, ["font_size"]);
+    let _ = b.editor.view();
+    b.send(Msg::Use);
+    assert!(
+        b.editor.note.text.contains("Your config names its theme"),
+        "{}",
+        b.editor.note.text
+    );
+    assert!(!b.state_dir.join("theme").exists());
+    assert!(b.theme_file("my-tokyo-night").exists());
+
+    // One that is not there is said, and the built-in look begun from.
+    let b = Bench::with("", &[], Some("missing"));
+    assert_eq!(b.editor.from, themes::DEFAULT);
+    assert_eq!(b.editor.note.text, "There is no theme called missing");
+}
+
+#[test]
+fn each_scene_shows_what_it_says() {
+    use crate::app::Prompt;
+
+    let mut b = Bench::with("", &[], Some("nord"));
+    let under_cursor = |b: &Bench| {
+        b.editor
+            .sample
+            .browser()
+            .current()
+            .map(|entry| entry.name.clone())
+    };
+    assert_eq!(under_cursor(&b).as_deref(), Some("main.rs"));
+
+    for scene in Scene::ALL {
+        b.send(Msg::Show(scene));
+        let sample = &b.editor.sample;
+        assert_eq!(b.editor.scene, scene);
+        match scene {
+            Scene::Files => assert!(sample.prompt.is_none() && sample.menu.is_none()),
+            Scene::Marked => {
+                assert_eq!(sample.browser().marked.len(), 2);
+                assert_eq!(under_cursor(&b).as_deref(), Some("stars.json"));
+            }
+            Scene::Grid => assert!(sample.grid(sample.browser()).is_some()),
+            Scene::TwoPanes => assert_eq!(sample.tab().panes.len(), 2),
+            Scene::Rename => assert!(matches!(sample.prompt, Some(Prompt::Rename { .. }))),
+            Scene::Delete => assert!(sample.prompt.is_some()),
+            Scene::Menu => assert!(sample.menu.is_some()),
+            Scene::Palette => assert!(sample.picker.is_some()),
+            Scene::KeyHints => assert!(sample.hints_due, "the hints came up by themselves"),
+            Scene::Progress => assert_eq!(sample.jobs.len(), 2),
+            Scene::Error => assert!(sample.status.is_error),
+            Scene::Properties => assert!(sample.props.is_some()),
+        }
+        // Each begins from the top: nothing of the last one is left.
+        if scene != Scene::Grid {
+            assert!(sample.grid(sample.browser()).is_none(), "{scene:?}");
+        }
+        let _ = b.editor.view();
+    }
+    // Nothing in the made-up home was changed by any of it.
+    b.send(Msg::Show(Scene::Files));
+    assert_eq!(b.names().len(), 8);
+    assert!(!b.exited);
+
+    // The sample is told how much room it has.
+    b.send(Msg::Resized(Size::new(1200.0, 700.0)));
+    assert_eq!(b.editor.sample.window_width, 1200.0 - PANEL - 2.0 * GAP);
+}
+
+#[test]
+fn closing_with_changes_unsaved_is_said_first() {
+    // Nothing changed, nothing to say: a copy that was only looked at.
+    let mut b = Bench::with("", &[], Some("nord"));
+    b.send(Msg::Close);
+    assert!(b.exited);
+
+    let mut b = Bench::with("", &[], Some("nord"));
+    b.send(Msg::Size(Setting::RowHeight, 40.0));
+    b.send(Msg::Close);
+    assert!(!b.exited);
+    assert!(b.editor.note.text.starts_with("Not saved"));
+    // A change in between, and it is said again.
+    b.send(Msg::Size(Setting::Radius, 3.0));
+    b.send(Msg::Close);
+    assert!(!b.exited);
+    b.send(Msg::Close);
+    assert!(b.exited);
+
+    // Saved, there is nothing to say.
+    let mut b = Bench::with("", &[], Some("nord"));
+    b.send(Msg::Size(Setting::RowHeight, 40.0));
+    b.send(Msg::Save);
+    b.send(Msg::Close);
+    assert!(b.exited);
+
+    // Beginning from another theme would lose them as well.
+    let mut b = Bench::with("", &[], Some("nord"));
+    b.send(Msg::Size(Setting::RowHeight, 40.0));
+    b.send(Msg::From("dracula".to_string()));
+    assert_eq!(b.editor.from, "nord");
+    assert_eq!(
+        b.editor.note.text,
+        "The changes to my-nord are not saved. Choose dracula again to drop them"
+    );
+    assert_eq!(b.editor.draft.row_height, Some(40.0));
+    b.send(Msg::From("dracula".to_string()));
+    assert_eq!(b.editor.from, "dracula");
+    assert_eq!(b.editor.draft.row_height, None);
+    assert_eq!(b.editor.sample.style.row_height, 28.0);
+    // Freshly opened, there is nothing to lose.
+    b.send(Msg::From("nord".to_string()));
+    assert_eq!(b.editor.from, "nord");
+    b.send(Msg::Close);
+    assert!(b.exited);
+}
+
+#[test]
+fn colours_too_alike_to_read_are_pointed_out() {
+    let mut b = Bench::with("", &[], Some("nord"));
+    assert_eq!(b.editor.hard_to_read(), Vec::<String>::new());
+    b.send(Msg::Colour(2));
+    b.send(Msg::Hex("#3b4252".to_string()));
+    let said = b.editor.hard_to_read();
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("Text on background is hard to read")),
+        "{said:?}"
+    );
+    let _ = b.editor.view();
+}
+
+#[test]
+fn the_sample_folder_goes_with_the_editor() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("all").join("77");
+    let work = Work::make(root.clone()).unwrap();
+    assert!(work.start.join("main.rs").is_file());
+    assert!(work.css.parent().unwrap().is_dir());
+    drop(work);
+    assert!(!root.exists());
+
+    // What a run that ended badly left is cleared by the next: folders
+    // named for programs that are not running. This one is.
+    let all = dir.path().join("all");
+    let gone = all.join("4194999");
+    let here = all.join(std::process::id().to_string());
+    fs::create_dir_all(gone.join("home")).unwrap();
+    fs::create_dir_all(&here).unwrap();
+    sample::clear_stale(&all);
+    assert!(!gone.exists());
+    assert!(here.exists());
+}
+
+/// Draws the editor without opening a window, for looking at. Run with
+///
+/// ```text
+/// ICED_TEST_BACKEND=tiny-skia cargo test -p dhd -- --ignored draws_the_theme_editor
+/// ```
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn draws_the_theme_editor() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+    fs::create_dir_all(&directory).unwrap();
+    let shoot = |b: &Bench, name: &str| {
+        for entry in fs::read_dir(&directory).unwrap().flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            if file.starts_with(&format!("{name}-")) {
+                fs::remove_file(entry.path()).unwrap();
+            }
+        }
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            Size::new(WINDOW.0, WINDOW.1),
+            b.editor.view(),
+        );
+        let snapshot = ui.snapshot(&b.editor.theme()).unwrap();
+        assert!(snapshot.matches_image(directory.join(name)).unwrap());
+    };
+
+    let mut b = Bench::with("", &[], Some("nord"));
+    shoot(&b, "theme-editor");
+    b.send(Msg::Colour(4));
+    b.send(Msg::Hue(28.0));
+    b.send(Msg::Size(Setting::Radius, 2.0));
+    shoot(&b, "theme-editor-colour");
+    for (scene, name) in [
+        (Scene::Marked, "theme-editor-marked"),
+        (Scene::Grid, "theme-editor-grid"),
+        (Scene::Delete, "theme-editor-warning"),
+        (Scene::Menu, "theme-editor-menu"),
+        (Scene::KeyHints, "theme-editor-hints"),
+        (Scene::Progress, "theme-editor-progress"),
+        (Scene::Properties, "theme-editor-properties"),
+    ] {
+        b.send(Msg::Show(scene));
+        shoot(&b, name);
+    }
+    let mut light = Bench::with("", &[], Some("catppuccin-latte"));
+    light.send(Msg::Show(Scene::Palette));
+    shoot(&light, "theme-editor-light");
+}

@@ -1,6 +1,7 @@
 //! DHD's configuration: theme, layout, general behaviour and keymap, read
 //! from a TOML file. UI-free, like the core.
 
+pub mod draft;
 pub mod keymap;
 pub mod look;
 pub mod themes;

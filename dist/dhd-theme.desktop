@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=DHD Themes
+GenericName=Theme Editor
+Comment=Make and change themes for the DHD file manager
+Exec=dhd-theme
+Icon=dhd
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=theme;colours;colors;appearance;dhd;
+StartupWMClass=dhd-theme
+StartupNotify=true

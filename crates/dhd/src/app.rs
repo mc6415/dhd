@@ -436,14 +436,14 @@ pub struct Status {
 }
 
 impl Status {
-    fn info(text: impl Into<String>) -> Self {
+    pub(crate) fn info(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             is_error: false,
         }
     }
 
-    fn error(text: impl Into<String>) -> Self {
+    pub(crate) fn error(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             is_error: true,
@@ -611,6 +611,19 @@ pub(crate) fn describe(request: &Request) -> String {
             place(parent)
         ),
     }
+}
+
+/// An operation to list as running, which is not: see [`App::pretend_job`].
+pub(crate) struct PretendJob {
+    pub verb: &'static str,
+    /// How many things it is over, and how many of them are done.
+    pub total: usize,
+    pub items_done: usize,
+    /// Bytes done, bytes in all, and bytes a second; for a copy.
+    pub bytes: Option<(u64, u64, u64)>,
+    /// The name of what it is on now.
+    pub doing: &'static str,
+    pub dest: Option<PathBuf>,
 }
 
 /// An operation that is running in the background.
@@ -1485,7 +1498,7 @@ pub struct App {
     /// keys since abandoned.
     hint_round: u64,
     /// The wait is over: what can follow the pending keys may be shown.
-    hints_due: bool,
+    pub(crate) hints_due: bool,
     pub(crate) prompt: Option<Prompt>,
     pub(crate) picker: Option<Picker>,
     pub(crate) previews: Previews,
@@ -7703,6 +7716,46 @@ impl App {
         complaint
     }
 
+    /// Works the look out again now. For the theme editor, which has just
+    /// rewritten the theme this window wears and does not want to wait for
+    /// the change to be noticed. Returns what is wrong with the theme.
+    pub(crate) fn theme_edited(&mut self) -> Option<String> {
+        let theme = self.config.theme.clone();
+        self.restyle(&theme)
+    }
+
+    /// Lists an operation as running that is not, for the theme editor to
+    /// show what one looks like. Nothing is done to any file.
+    pub(crate) fn pretend_job(&mut self, pretend: PretendJob) {
+        let now = std::time::Instant::now();
+        let control = Arc::new(Control::new());
+        control.set_items(pretend.items_done);
+        control.set_doing(Path::new(pretend.doing));
+        let mut samples = std::collections::VecDeque::new();
+        if let Some((done, total, speed)) = pretend.bytes {
+            control.set_total(total);
+            control.set_bytes(done);
+            // As if it had been going at that speed for a while.
+            samples.push_back((
+                now - SPEED_WINDOW,
+                done.saturating_sub(speed * SPEED_WINDOW.as_secs()),
+            ));
+            samples.push_back((now, done));
+        }
+        self.last_job_id += 1;
+        self.jobs.push(Job {
+            id: self.last_job_id,
+            verb: pretend.verb,
+            total: pretend.total,
+            control,
+            started: now,
+            touches: Touched::Paths(Vec::new()),
+            dest: pretend.dest,
+            samples,
+            told: None,
+        });
+    }
+
     fn reload_config(&mut self, path: &Path) -> Task<Message> {
         let config = match Config::load(path) {
             Ok(config) => config,
@@ -8360,7 +8413,28 @@ pub(crate) fn name_fits(typed: &str, name: &str) -> bool {
 /// stand a folder of its own in for it.
 #[cfg(not(test))]
 pub(crate) fn home_dir() -> Option<PathBuf> {
-    dirs::home_dir()
+    PRETEND_HOME
+        .lock()
+        .ok()
+        .and_then(|home| home.clone())
+        .or_else(dirs::home_dir)
+}
+
+/// A folder to take for the home folder from now on, in this program: the
+/// theme editor's, whose sample window shows a made-up home.
+#[cfg(not(test))]
+static PRETEND_HOME: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+#[cfg(not(test))]
+pub(crate) fn pretend_home(home: PathBuf) {
+    if let Ok(mut pretend) = PRETEND_HOME.lock() {
+        *pretend = Some(home);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn pretend_home(home: PathBuf) {
+    tests::HOME.set(Some(home));
 }
 
 #[cfg(test)]

@@ -184,6 +184,11 @@ did can be undone, a copy left half-made is finished where it is, the grid's ico
 remembered between runs, and an opened phone is listed once. `DECISIONS.md` ("The decisions,
 gone through") has the detail. Committed, not pushed.
 
+**A theme editor, asked for the same day.** `dhd-theme` opens a window with the theme's
+colours, font and sizes on one side and a sample DHD window wearing them on the other; saving
+writes a theme file. First version: variables only, no rules for single parts yet. Built and
+committed, not pushed, and not yet seen in a real window.
+
 ## Risks
 
 - **Scope.** All four feature groups are in v1, which is a large build. The phasing keeps it usable

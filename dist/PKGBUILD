@@ -76,7 +76,11 @@ package() {
     install -Dm644 dist/org.dhd.root.policy \
         "$pkgdir/usr/share/polkit-1/actions/org.dhd.root.policy"
 
+    # The theme editor is dhd under another name, with a launcher entry.
+    ln -s dhd "$pkgdir/usr/bin/dhd-theme"
     install -Dm644 dist/dhd.desktop "$pkgdir/usr/share/applications/dhd.desktop"
+    install -Dm644 dist/dhd-theme.desktop \
+        "$pkgdir/usr/share/applications/dhd-theme.desktop"
     install -Dm644 dist/dhd.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dhd.svg"
 
     # What lets DHD answer Open/Save dialogs. It answers none until someone

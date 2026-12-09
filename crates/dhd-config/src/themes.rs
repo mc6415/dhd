@@ -567,6 +567,12 @@ fn load(path: &Path, strict: bool, files: &mut Vec<PathBuf>) -> Result<Option<Sh
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Reads a theme file of the user's, with what it imports.
+pub fn read(path: &Path) -> Result<Sheet, String> {
+    load(path, true, &mut Vec::new())
+        .map(|sheet| sheet.expect("a strict sheet is there or an error"))
+}
+
 /// A theme that can be named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {

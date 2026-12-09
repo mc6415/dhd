@@ -1,0 +1,1451 @@
+//! The theme editor: `dhd --theme-editor`, or DHD run as `dhd-theme`.
+//!
+//! A panel of controls beside a sample window. The controls edit a
+//! [`Draft`], the part of a theme that is variables; every change is
+//! written to a theme file of the sample's own, which the sample wears at
+//! once. Saving writes the same file into the user's `themes` folder,
+//! where a running DHD picks changes up by itself.
+//!
+//! Files the editor wrote are the only ones it rewrites. A theme written
+//! by hand is built on by importing it, and saved under another name.
+
+mod sample;
+#[cfg(test)]
+mod tests;
+
+use std::f32::consts::FRAC_PI_2;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use dhd_config::draft::{self, Draft};
+use dhd_config::themes::{self, COLORS};
+use dhd_config::{Color, Config};
+use iced::widget::{
+    Column, Row, Space, button, checkbox, column, container, pick_list, row, scrollable, slider,
+    stack, text, text_input, themer,
+};
+use iced::{
+    Alignment, Background, Border, Element, Font, Length, Radians, Size, Subscription, Task, Theme,
+    event, gradient, keyboard, window,
+};
+
+use crate::app::{self, App};
+pub use sample::Work;
+use sample::{Scene, WORN};
+
+/// The size the editor's window opens at.
+const WINDOW: (f32, f32) = (1560.0, 900.0);
+/// How wide the panel of controls is.
+const PANEL: f32 = 352.0;
+/// The room around the sample window.
+const GAP: f32 = 18.0;
+/// How tall the two rows of scene buttons are, with the room over them.
+const SCENES: f32 = 84.0;
+
+/// The editor's own colours. Fixed, so that the controls stay readable
+/// whatever is done to the theme being edited.
+mod chrome {
+    use iced::Color;
+
+    pub const DESK: Color = Color::from_rgb8(0x0d, 0x10, 0x14);
+    pub const PANEL: Color = Color::from_rgb8(0x17, 0x1c, 0x22);
+    pub const RAISED: Color = Color::from_rgb8(0x22, 0x29, 0x32);
+    pub const TEXT: Color = Color::from_rgb8(0xd7, 0xdd, 0xe5);
+    pub const MUTED: Color = Color::from_rgb8(0x8a, 0x95, 0xa3);
+    pub const ACCENT: Color = Color::from_rgb8(0x4f, 0xb3, 0xd9);
+    pub const BORDER: Color = Color::from_rgb8(0x2c, 0x35, 0x40);
+    pub const DANGER: Color = Color::from_rgb8(0xe0, 0x6c, 0x75);
+    pub const WARNING: Color = Color::from_rgb8(0xe0, 0xaf, 0x68);
+}
+
+/// The ten colours as the panel names them, in the order of [`COLORS`].
+const COLOUR_NAMES: [(&str, &str); 10] = [
+    ("Background", "the file list"),
+    ("Surface", "header, sidebar, preview, status bar"),
+    ("Text", "names and other main text"),
+    ("Muted", "sizes, dates, hints, icons"),
+    ("Accent", "folders, the active place, focus"),
+    ("Selection", "the row under the cursor"),
+    ("Marked", "marked entries"),
+    ("Search", "behind what a search matched"),
+    ("Border", "the lines between panes"),
+    ("Danger", "errors and warnings"),
+];
+
+/// The colours a theme has to give itself: the rest can be worked out
+/// from these.
+const NEEDED: [usize; 3] = [0, 2, 4];
+
+/// What the editor is started with.
+#[derive(Debug, Clone)]
+pub struct Setup {
+    /// DHD's config file. Themes are saved in `themes` beside it.
+    pub config_path: Option<PathBuf>,
+    /// Where DHD remembers the theme chosen while running.
+    pub state_dir: Option<PathBuf>,
+    /// The sample window's folders.
+    pub work: Arc<Work>,
+    /// The theme to begin from. Left out, the one DHD wears.
+    pub start: Option<String>,
+    /// Where the desktop's icon themes are, for a theme that asks for them.
+    pub icons: dhd_core::icontheme::Sources,
+}
+
+/// A size or a name a theme can set beside its colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Font,
+    FontSize,
+    RowHeight,
+    Radius,
+    Syntax,
+    Icons,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    /// From the sample window's own work, for the sample of this number.
+    Sample(u64, Box<app::Message>),
+    /// The sample of this number has listed its folder and can be set to
+    /// show its scene.
+    Staged(u64),
+    /// Something was done to the sample window with the mouse or the
+    /// keyboard. It is only to be looked at.
+    Ignored,
+    Show(Scene),
+    /// Begin again from the theme of this name.
+    From(String),
+    Name(String),
+    /// Open or close a colour's sliders.
+    Colour(usize),
+    Hue(f32),
+    Saturation(f32),
+    Lightness(f32),
+    Hex(String),
+    /// Leave a colour out of the theme.
+    Unset(usize),
+    FontTyped(String),
+    Size(Setting, f32),
+    Chosen(Setting, String),
+    /// Whether the theme sets this itself.
+    Own(Setting, bool),
+    Save,
+    /// Save, and have DHD wear it.
+    Use,
+    Resized(Size),
+    Close,
+}
+
+/// What the editor last had to say.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Note {
+    pub text: String,
+    pub is_error: bool,
+}
+
+impl Note {
+    fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: false,
+        }
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: true,
+        }
+    }
+}
+
+pub struct Editor {
+    setup: Setup,
+    /// The user's `themes` folder.
+    themes_dir: Option<PathBuf>,
+    /// The themes there are to begin from, by name.
+    listed: Vec<String>,
+    /// The one this was begun from.
+    from: String,
+    /// The name it is saved under.
+    pub(crate) name: String,
+    pub(crate) draft: Draft,
+    /// The name and the draft as last saved or opened: anything else is a
+    /// change not yet saved.
+    kept: Option<(String, Draft)>,
+    /// A theme made here under another name that a save would replace,
+    /// once it has been said that it would.
+    may_replace: Option<String>,
+    /// The theme as it comes out, with what was left out filled in.
+    shown: dhd_config::Theme,
+    /// What is wrong with the theme as it stands.
+    complaint: Option<String>,
+    /// The colour whose sliders are showing.
+    open: Option<usize>,
+    /// Hue (0 to 360), saturation and lightness (0 to 1) of that colour.
+    /// Kept apart from the colour so that a grey does not lose its hue.
+    hsl: (f32, f32, f32),
+    /// What is typed in its hex field.
+    hex: String,
+    /// What is typed in the font field.
+    font: String,
+    pub(crate) scene: Scene,
+    pub(crate) sample: App,
+    /// The number of the sample window there is now. Work begun for an
+    /// earlier one is dropped when it arrives.
+    generation: u64,
+    pub(crate) note: Note,
+    window: Size,
+    /// The window was asked to close with changes unsaved, and said so.
+    closing: bool,
+    /// Something has been changed since the theme was opened or saved.
+    edited: bool,
+    /// The theme that was asked to be begun from with changes unsaved,
+    /// once it has been said that they would be lost.
+    dropping: Option<String>,
+    /// What the user's config sets under `[theme]` itself, which stays as
+    /// written whatever a theme says.
+    pinned: Vec<String>,
+    /// The user's config names its theme, so one chosen elsewhere does
+    /// not last.
+    config_names_theme: bool,
+    /// The colour themes for code there are to choose from.
+    syntaxes: Vec<String>,
+    chrome: Theme,
+}
+
+/// A theme opened to work on.
+struct Opened {
+    draft: Draft,
+    /// The name to save it under.
+    name: String,
+    /// It is a file made here, opened as itself.
+    ours: bool,
+}
+
+/// A name for a copy of the theme `name` that no file in `dir` has yet.
+fn fresh_name(dir: Option<&Path>, name: &str) -> String {
+    let taken = |candidate: &str| {
+        dir.is_some_and(|dir| dir.join(format!("{candidate}.css")).exists())
+            || themes::builtin(candidate).is_some()
+    };
+    let first = format!("my-{name}");
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .map(|number| format!("my-{name}-{number}"))
+        .find(|candidate| !taken(candidate))
+        .expect("there is always another number")
+}
+
+/// Opens the theme `name` to work on: a file made here as itself, a
+/// theme of variables alone as a copy of it, and one with rules as
+/// something to build on.
+fn open(dir: Option<&Path>, name: &str) -> Result<Opened, String> {
+    let file = dir
+        .map(|dir| dir.join(format!("{name}.css")))
+        .filter(|file| file.exists());
+    let Some(file) = file else {
+        let css = themes::builtin(name).ok_or(format!("There is no theme called {name}"))?;
+        let sheet = themes::parse(css)?;
+        let draft = Draft::of(&sheet).ok_or(format!("{name} cannot be copied"))?;
+        return Ok(Opened {
+            draft,
+            name: fresh_name(dir, name),
+            ours: false,
+        });
+    };
+    let css = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    if let Some(draft) = Draft::read(&css) {
+        return Ok(Opened {
+            draft,
+            name: name.to_string(),
+            ours: true,
+        });
+    }
+    let sheet = themes::read(&file)?;
+    let import = format!("{name}.css");
+    if import != draft::plain(&import) {
+        return Err(format!(
+            "{name} has a name that cannot be written in a theme file"
+        ));
+    }
+    Ok(Opened {
+        // Rules, variables of its own, comments: all of that stays in the
+        // file, and this says only what differs.
+        draft: Draft::of(&sheet).unwrap_or_else(|| Draft::on(&import)),
+        name: fresh_name(dir, name),
+        ours: false,
+    })
+}
+
+/// The ten colours of a theme, in the order of [`COLORS`].
+fn colours(theme: &dhd_config::Theme) -> [Color; 10] {
+    [
+        theme.background,
+        theme.surface,
+        theme.text,
+        theme.muted,
+        theme.accent,
+        theme.selection,
+        theme.marked,
+        theme.search,
+        theme.border,
+        theme.danger,
+    ]
+}
+
+fn paint(color: Color) -> iced::Color {
+    iced::Color::from_rgba8(color.r, color.g, color.b, f32::from(color.a) / 255.0)
+}
+
+/// Hue in degrees, saturation and lightness from nought to one.
+pub(crate) fn to_hsl(color: Color) -> (f32, f32, f32) {
+    let [r, g, b] = [color.r, color.g, color.b].map(|part| f32::from(part) / 255.0);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let lightness = (most + least) / 2.0;
+    let spread = most - least;
+    if spread == 0.0 {
+        return (0.0, 0.0, lightness);
+    }
+    let saturation = spread / (1.0 - (2.0 * lightness - 1.0).abs());
+    let hue = if most == r {
+        ((g - b) / spread).rem_euclid(6.0)
+    } else if most == g {
+        (b - r) / spread + 2.0
+    } else {
+        (r - g) / spread + 4.0
+    };
+    (hue * 60.0, saturation.min(1.0), lightness)
+}
+
+pub(crate) fn from_hsl((hue, saturation, lightness): (f32, f32, f32), alpha: u8) -> Color {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let sector = hue.rem_euclid(360.0) / 60.0;
+    let second = chroma * (1.0 - (sector.rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match sector as u8 {
+        0 => (chroma, second, 0.0),
+        1 => (second, chroma, 0.0),
+        2 => (0.0, chroma, second),
+        3 => (0.0, second, chroma),
+        4 => (second, 0.0, chroma),
+        _ => (chroma, 0.0, second),
+    };
+    let lift = lightness - chroma / 2.0;
+    let part = |value: f32| ((value + lift) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color {
+        r: part(r),
+        g: part(g),
+        b: part(b),
+        a: alpha,
+    }
+}
+
+/// How far apart two colours are to the eye, from 1 (the same) to 21
+/// (black on white), as WCAG works it out.
+pub(crate) fn contrast(one: Color, other: Color) -> f32 {
+    let light = |color: Color| {
+        let part = |value: u8| {
+            let value = f32::from(value) / 255.0;
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(color.r) + 0.7152 * part(color.g) + 0.0722 * part(color.b)
+    };
+    let (a, b) = (light(one), light(other));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Writes a file whole: under another name first, then moved into place,
+/// so that a DHD reading it never finds half of one.
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let beside = file.with_file_name(format!(".{name}.saving"));
+    std::fs::write(&beside, text)?;
+    std::fs::rename(&beside, file)
+}
+
+impl Editor {
+    pub fn new(setup: Setup) -> (Self, Task<Msg>) {
+        app::pretend_home(setup.work.home.clone());
+        let config = setup
+            .config_path
+            .as_deref()
+            .and_then(|path| Config::load(path).ok())
+            .unwrap_or_default();
+        let config_names_theme = config.theme.written.iter().any(|key| key == "name");
+        let pinned: Vec<String> = config
+            .theme
+            .written
+            .iter()
+            .filter(|key| *key != "name")
+            .cloned()
+            .collect();
+        let themes_dir = setup
+            .config_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|dir| dir.join("themes"));
+
+        // Begun from the theme that was asked for, else the one DHD
+        // wears, else the built-in look.
+        let worn = setup
+            .state_dir
+            .as_ref()
+            .filter(|_| !config_names_theme)
+            .and_then(|dir| std::fs::read_to_string(dir.join("theme")).ok())
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| config.theme.name.clone());
+        let wanted = setup.start.clone().unwrap_or(worn);
+        let (from, opened, note) = match open(themes_dir.as_deref(), &wanted) {
+            Ok(opened) => (wanted, opened, Note::default()),
+            Err(error) => {
+                let opened = open(themes_dir.as_deref(), themes::DEFAULT)
+                    .expect("the built-in look can be copied");
+                // Following the desktop is not a theme to edit, and
+                // nothing to complain of.
+                let note = if wanted == themes::AUTO {
+                    Note::default()
+                } else {
+                    Note::error(error)
+                };
+                (themes::DEFAULT.to_string(), opened, note)
+            }
+        };
+
+        // The sample wears the theme from its first frame.
+        let _ = write_whole(&setup.work.css, &opened.draft.css(themes_dir.as_deref()));
+        let (sample, task) = App::new(setup.work.args(setup.icons.clone()));
+        let mut syntaxes = vec!["auto".to_string()];
+        syntaxes.extend(
+            dhd_core::highlight::theme_names()
+                .into_iter()
+                .map(str::to_string),
+        );
+        let mut editor = Self {
+            listed: Vec::new(),
+            themes_dir,
+            from,
+            name: opened.name.clone(),
+            kept: opened
+                .ours
+                .then(|| (opened.name.clone(), opened.draft.clone())),
+            font: opened.draft.font.clone().unwrap_or_default(),
+            draft: opened.draft,
+            may_replace: None,
+            shown: dhd_config::Theme::default(),
+            complaint: None,
+            open: None,
+            hsl: (0.0, 0.0, 0.0),
+            hex: String::new(),
+            scene: Scene::Files,
+            sample,
+            generation: 1,
+            note,
+            window: Size::new(WINDOW.0, WINDOW.1),
+            closing: false,
+            edited: false,
+            dropping: None,
+            pinned,
+            config_names_theme,
+            syntaxes,
+            chrome: Theme::custom(
+                "DHD Themes",
+                iced::theme::Palette {
+                    background: chrome::PANEL,
+                    text: chrome::TEXT,
+                    primary: chrome::ACCENT,
+                    success: chrome::ACCENT,
+                    warning: chrome::WARNING,
+                    danger: chrome::DANGER,
+                },
+            ),
+            setup,
+        };
+        editor.list();
+        editor.resolve();
+        let staged = editor
+            .of_sample(task)
+            .chain(Task::done(Msg::Staged(editor.generation)));
+        (editor, staged)
+    }
+
+    pub fn title(&self) -> String {
+        let unsaved = if self.is_changed() { " •" } else { "" };
+        format!("{}{unsaved} — DHD Themes", self.name)
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.chrome.clone()
+    }
+
+    pub fn subscription(&self) -> Subscription<Msg> {
+        Subscription::batch([
+            event::listen_with(on_event),
+            window::close_requests().map(|_| Msg::Close),
+        ])
+    }
+
+    /// Whether there is anything a save would write that is not written.
+    pub(crate) fn is_changed(&self) -> bool {
+        self.kept
+            .as_ref()
+            .is_none_or(|(name, draft)| *name != self.name || *draft != self.draft)
+    }
+
+    /// Lists the themes there are to begin from.
+    fn list(&mut self) {
+        let config_dir = self.setup.config_path.as_deref().and_then(Path::parent);
+        self.listed = themes::list(config_dir)
+            .into_iter()
+            .map(|theme| theme.name)
+            .collect();
+    }
+
+    /// Works out the theme as it comes out of the sample's file.
+    fn resolve(&mut self) {
+        let found = themes::resolve(
+            &dhd_config::Theme::default(),
+            Some(WORN),
+            themes::Sources {
+                config_dir: self.setup.work.config.parent(),
+                gtk_css: None,
+            },
+        );
+        self.complaint = found.complaint.or(found.warnings.into_iter().next());
+        self.shown = found.theme;
+    }
+
+    /// After a change to the draft: the sample wears it at once.
+    fn changed(&mut self) {
+        self.closing = false;
+        self.edited = true;
+        self.dropping = None;
+        self.may_replace = None;
+        let css = self.draft.css(self.themes_dir.as_deref());
+        if let Err(error) = write_whole(&self.setup.work.css, &css) {
+            self.note = Note::error(format!("Could not show the change: {error}"));
+            return;
+        }
+        self.sample.theme_edited();
+        self.resolve();
+    }
+
+    /// A colour as it comes out: the theme's own, or what stands in for
+    /// one it leaves out.
+    pub(crate) fn colour(&self, index: usize) -> Color {
+        colours(&self.shown)[index]
+    }
+
+    /// Whether a colour may be left out of the theme: the three the rest
+    /// are worked out from may not, unless a theme this builds on has them.
+    fn can_unset(&self, index: usize) -> bool {
+        self.draft.import.is_some() || !NEEDED.contains(&index)
+    }
+
+    /// Sets the sliders and the hex field to a colour as it stands.
+    fn tune_to(&mut self, index: usize) {
+        let colour = self.colour(index);
+        let (hue, saturation, lightness) = to_hsl(colour);
+        // A grey has no hue of its own: the slider stays where it was.
+        self.hsl = if saturation == 0.0 {
+            (self.hsl.0, 0.0, lightness)
+        } else {
+            (hue, saturation, lightness)
+        };
+        self.hex = colour.to_string();
+    }
+
+    /// A slider moved: the open colour becomes what the three now say.
+    fn slide(&mut self, set: impl FnOnce(&mut (f32, f32, f32))) {
+        let Some(index) = self.open else {
+            return;
+        };
+        set(&mut self.hsl);
+        let colour = from_hsl(self.hsl, self.colour(index).a);
+        self.draft.colors[index] = Some(colour);
+        self.hex = colour.to_string();
+        self.changed();
+    }
+
+    /// How big the sample window is drawn, from the size of the editor's.
+    fn sample_size(&self) -> Size {
+        Size::new(
+            (self.window.width - PANEL - 2.0 * GAP).max(480.0),
+            (self.window.height - SCENES - 2.0 * GAP).max(240.0),
+        )
+    }
+
+    /// The sample window's own work, to be run and handed back to it.
+    fn of_sample(&self, task: Task<app::Message>) -> Task<Msg> {
+        let generation = self.generation;
+        task.map(move |message| Msg::Sample(generation, Box::new(message)))
+    }
+
+    /// Starts the sample window again, to show the scene from the top.
+    fn restage(&mut self) -> Task<Msg> {
+        self.generation += 1;
+        let _ = self.setup.work.forget();
+        let (sample, task) = App::new(self.setup.work.args(self.setup.icons.clone()));
+        self.sample = sample;
+        self.of_sample(task)
+            .chain(Task::done(Msg::Staged(self.generation)))
+    }
+
+    /// Begins again from another theme.
+    fn begin_from(&mut self, name: String) -> Task<Msg> {
+        // What was changed would be lost: said once, done when asked again.
+        if self.edited && self.dropping.as_deref() != Some(&name) {
+            self.note = Note::error(format!(
+                "The changes to {} are not saved. Choose {name} again to drop them",
+                self.name
+            ));
+            self.dropping = Some(name);
+            return Task::none();
+        }
+        match open(self.themes_dir.as_deref(), &name) {
+            Ok(opened) => {
+                self.from = name;
+                self.name = opened.name.clone();
+                self.kept = opened.ours.then(|| (opened.name, opened.draft.clone()));
+                self.font = opened.draft.font.clone().unwrap_or_default();
+                self.draft = opened.draft;
+                self.open = None;
+                self.note = Note::default();
+                self.changed();
+                // Worn by the sample, and as yet untouched.
+                self.edited = false;
+            }
+            Err(error) => self.note = Note::error(error),
+        }
+        Task::none()
+    }
+
+    /// Writes the theme into the user's `themes` folder under its name.
+    fn save(&mut self) -> Result<String, Note> {
+        let dir = self
+            .themes_dir
+            .clone()
+            .ok_or_else(|| Note::error("There is no config folder to save a theme in"))?;
+        let name = self.name.clone();
+        draft::check_name(&name).map_err(Note::error)?;
+        let file = dir.join(format!("{name}.css"));
+        if self.draft.import.as_deref() == Some(&format!("{name}.css")) {
+            return Err(Note::error(format!(
+                "This builds on the theme called {name}, so it needs a name of its own"
+            )));
+        }
+        if file.exists() {
+            let made_here = std::fs::read_to_string(&file)
+                .ok()
+                .is_some_and(|css| Draft::read(&css).is_some());
+            if !made_here {
+                return Err(Note::error(format!(
+                    "themes/{name}.css was written by hand, and is left as it is. \
+                     Choose another name"
+                )));
+            }
+            let this_one = self.kept.as_ref().is_some_and(|(kept, _)| *kept == name);
+            if !this_one && self.may_replace.as_deref() != Some(&name) {
+                self.may_replace = Some(name.clone());
+                return Err(Note::info(format!(
+                    "There is already a theme called {name}, made here earlier. \
+                     Save again to replace it"
+                )));
+            }
+        }
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| write_whole(&file, &self.draft.css(None)))
+            .map_err(|error| Note::error(format!("Could not save {}: {error}", file.display())))?;
+        self.kept = Some((name.clone(), self.draft.clone()));
+        self.may_replace = None;
+        self.closing = false;
+        self.edited = false;
+        self.dropping = None;
+        self.list();
+        self.from = name.clone();
+        Ok(name)
+    }
+
+    /// Has DHD wear the theme that was just saved, from its next window.
+    fn wear(&mut self, name: &str) -> Note {
+        if self.config_names_theme {
+            return Note::info(format!(
+                "Saved. Your config names its theme: write name = \"{name}\" under \
+                 [theme] there for DHD to wear this one"
+            ));
+        }
+        let Some(dir) = &self.setup.state_dir else {
+            return Note::error("Saved, but there is nowhere to note the choice");
+        };
+        match std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(dir.join("theme"), format!("{name}\n")))
+        {
+            Ok(()) => Note::info(format!(
+                "Saved. DHD wears {name} from the next window it opens; in one \
+                 that is open, choose it in the theme picker"
+            )),
+            Err(error) => Note::error(format!("Saved, but the choice was not noted: {error}")),
+        }
+    }
+
+    pub fn update(&mut self, message: Msg) -> Task<Msg> {
+        match message {
+            Msg::Sample(generation, message) => {
+                if generation != self.generation {
+                    return Task::none();
+                }
+                let task = self.sample.update(*message);
+                self.of_sample(task)
+            }
+            Msg::Staged(generation) => {
+                if generation != self.generation {
+                    return Task::none();
+                }
+                let size = self.sample_size();
+                let tasks = sample::stage(&mut self.sample, self.scene, size);
+                self.of_sample(Task::batch(tasks))
+            }
+            Msg::Ignored => Task::none(),
+            Msg::Show(scene) => {
+                self.scene = scene;
+                self.restage()
+            }
+            Msg::From(name) => self.begin_from(name),
+            Msg::Name(name) => {
+                self.name = name;
+                self.may_replace = None;
+                Task::none()
+            }
+            Msg::Colour(index) => {
+                if self.open == Some(index) {
+                    self.open = None;
+                } else if index < COLORS.len() {
+                    self.open = Some(index);
+                    self.tune_to(index);
+                }
+                Task::none()
+            }
+            Msg::Hue(hue) => {
+                self.slide(|hsl| hsl.0 = hue);
+                Task::none()
+            }
+            Msg::Saturation(saturation) => {
+                self.slide(|hsl| hsl.1 = saturation);
+                Task::none()
+            }
+            Msg::Lightness(lightness) => {
+                self.slide(|hsl| hsl.2 = lightness);
+                Task::none()
+            }
+            Msg::Hex(typed) => {
+                let trimmed = typed.trim();
+                let written = if trimmed.starts_with('#') {
+                    trimmed.to_string()
+                } else {
+                    format!("#{trimmed}")
+                };
+                self.hex = typed;
+                if let (Some(index), Ok(colour)) = (self.open, Color::parse(&written)) {
+                    self.draft.colors[index] = Some(colour);
+                    self.changed();
+                    let (hue, saturation, lightness) = to_hsl(colour);
+                    self.hsl = if saturation == 0.0 {
+                        (self.hsl.0, 0.0, lightness)
+                    } else {
+                        (hue, saturation, lightness)
+                    };
+                }
+                Task::none()
+            }
+            Msg::Unset(index) => {
+                if index < COLORS.len() && self.can_unset(index) {
+                    self.draft.colors[index] = None;
+                    self.changed();
+                    if self.open == Some(index) {
+                        self.tune_to(index);
+                    }
+                }
+                Task::none()
+            }
+            Msg::FontTyped(typed) => {
+                self.draft.font = Some(draft::plain(&typed));
+                self.font = typed;
+                self.changed();
+                Task::none()
+            }
+            Msg::Size(setting, size) => {
+                match setting {
+                    Setting::FontSize => self.draft.font_size = Some(size),
+                    Setting::RowHeight => self.draft.row_height = Some(size),
+                    Setting::Radius => self.draft.radius = Some(size),
+                    _ => {}
+                }
+                self.changed();
+                Task::none()
+            }
+            Msg::Chosen(setting, value) => {
+                match setting {
+                    Setting::Syntax => self.draft.syntax = Some(value),
+                    Setting::Icons => self.draft.icons = Some(value),
+                    _ => {}
+                }
+                self.changed();
+                Task::none()
+            }
+            Msg::Own(setting, own) => {
+                let shown = &self.shown;
+                match setting {
+                    Setting::Font => {
+                        self.draft.font = own.then(|| shown.font.clone());
+                        self.font = self.draft.font.clone().unwrap_or_default();
+                    }
+                    Setting::FontSize => self.draft.font_size = own.then_some(shown.font_size),
+                    Setting::RowHeight => self.draft.row_height = own.then_some(shown.row_height),
+                    Setting::Radius => self.draft.radius = own.then_some(shown.radius),
+                    Setting::Syntax => self.draft.syntax = own.then(|| shown.syntax.clone()),
+                    Setting::Icons => self.draft.icons = own.then(|| shown.icons.clone()),
+                }
+                self.changed();
+                Task::none()
+            }
+            Msg::Save => {
+                self.note = match self.save() {
+                    Ok(name) => Note::info(format!("Saved as themes/{name}.css")),
+                    Err(note) => note,
+                };
+                Task::none()
+            }
+            Msg::Use => {
+                self.note = match self.save() {
+                    Ok(name) => self.wear(&name),
+                    Err(note) => note,
+                };
+                Task::none()
+            }
+            Msg::Resized(size) => {
+                self.window = size;
+                let task = self
+                    .sample
+                    .update(app::Message::Resized(self.sample_size()));
+                self.of_sample(task)
+            }
+            Msg::Close => {
+                if self.edited && !self.closing {
+                    self.closing = true;
+                    self.note = Note::error("Not saved. Close again to throw the changes away");
+                    return Task::none();
+                }
+                iced::exit()
+            }
+        }
+    }
+
+    // --- The window -------------------------------------------------------
+
+    pub fn view(&self) -> Element<'_, Msg> {
+        let panel = container(scrollable(self.controls()).height(Length::Fill))
+            .width(PANEL)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(chrome::PANEL.into()),
+                ..container::Style::default()
+            });
+        let line =
+            container(Space::new().width(1).height(Length::Fill)).style(|_| container::Style {
+                background: Some(chrome::BORDER.into()),
+                ..container::Style::default()
+            });
+
+        // The window DHD itself draws, in the theme being edited. Whatever
+        // it would have done about a click or a key is dropped.
+        let sample = themer(
+            Some(self.sample.theme()),
+            self.sample.view().map(|_| Msg::Ignored),
+        );
+        let desk = container(
+            column![
+                self.scenes(),
+                container(sample).width(Length::Fill).height(Length::Fill),
+            ]
+            .spacing(GAP),
+        )
+        .padding(GAP)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(chrome::DESK.into()),
+            ..container::Style::default()
+        });
+
+        row![panel, line, desk].into()
+    }
+
+    /// The buttons that say what the sample shows, in two rows.
+    fn scenes(&self) -> Element<'_, Msg> {
+        let half = Scene::ALL.len() / 2;
+        let line = |scenes: &[Scene]| {
+            let mut line = Row::new().spacing(6);
+            for scene in scenes {
+                let chosen = *scene == self.scene;
+                line = line.push(
+                    button(text(scene.title()).size(13).center().width(Length::Fill))
+                        .width(Length::FillPortion(1))
+                        .padding([5, 4])
+                        .style(move |_, status| flat_button(chosen, status))
+                        .on_press(Msg::Show(*scene)),
+                );
+            }
+            line
+        };
+        column![line(&Scene::ALL[..half]), line(&Scene::ALL[half..])]
+            .spacing(6)
+            .height(SCENES - GAP)
+            .into()
+    }
+
+    /// The panel: the theme's name, its colours, its sizes.
+    fn controls(&self) -> Element<'_, Msg> {
+        let small = |words: String| text(words).size(12).color(chrome::MUTED);
+        let mut panel = Column::new().spacing(8).padding(16).width(Length::Fill);
+
+        panel = panel.push(heading("Theme"));
+        panel = panel.push(labelled(
+            "Begin from",
+            pick_list(self.listed.clone(), Some(self.from.clone()), Msg::From)
+                .width(Length::Fill)
+                .text_size(14)
+                .into(),
+        ));
+        panel = panel.push(labelled(
+            "Save as",
+            text_input("a name for it", &self.name)
+                .on_input(Msg::Name)
+                .on_submit(Msg::Save)
+                .size(14)
+                .into(),
+        ));
+        panel = panel.push(
+            row![
+                button(text("Save").size(14))
+                    .padding([6, 14])
+                    .on_press(Msg::Save),
+                button(text("Save and use").size(14))
+                    .padding([6, 14])
+                    .style(button::secondary)
+                    .on_press(Msg::Use),
+            ]
+            .spacing(8),
+        );
+        if !self.note.text.is_empty() {
+            panel = panel.push(text(&self.note.text).size(13).color(if self.note.is_error {
+                chrome::DANGER
+            } else {
+                chrome::ACCENT
+            }));
+        }
+        if let Some(complaint) = &self.complaint {
+            panel = panel.push(text(complaint).size(13).color(chrome::DANGER));
+        }
+        if let Some(import) = &self.draft.import {
+            panel = panel.push(small(format!(
+                "Builds on {import}, which has rules of its own. What is not set here is \
+                 as that file has it."
+            )));
+        }
+        if !self.pinned.is_empty() {
+            panel = panel.push(small(format!(
+                "Your config sets {} itself under [theme]. In DHD that stays as the \
+                 config has it, whatever a theme says.",
+                self.pinned.join(", ")
+            )));
+        }
+
+        panel = panel.push(Space::new().height(6));
+        panel = panel.push(heading("Colours"));
+        for index in 0..COLORS.len() {
+            panel = panel.push(self.colour_row(index));
+            if self.open == Some(index) {
+                panel = panel.push(self.tuner(index));
+            }
+        }
+        for warning in self.hard_to_read() {
+            panel = panel.push(text(warning).size(12).color(chrome::WARNING));
+        }
+
+        panel = panel.push(Space::new().height(6));
+        panel = panel.push(heading("Text and shape"));
+        panel = panel.push(small(
+            "Ticked, the theme sets it. Unticked, it is left to the config.".to_string(),
+        ));
+        let draft = &self.draft;
+        let shown = &self.shown;
+        panel = panel.push(
+            self.setting(
+                Setting::Font,
+                "Font",
+                draft.font.is_some(),
+                text_input(
+                    if shown.font.is_empty() {
+                        "the desktop's"
+                    } else {
+                        &shown.font
+                    },
+                    &self.font,
+                )
+                .on_input(Msg::FontTyped)
+                .size(14)
+                .into(),
+            ),
+        );
+        panel = panel.push(self.sized(
+            Setting::FontSize,
+            "Text size",
+            draft.font_size,
+            shown.font_size,
+            (8.0, 28.0),
+            0.5,
+        ));
+        panel = panel.push(self.sized(
+            Setting::RowHeight,
+            "Row height",
+            draft.row_height,
+            shown.row_height,
+            (16.0, 60.0),
+            1.0,
+        ));
+        panel = panel.push(self.sized(
+            Setting::Radius,
+            "Corners",
+            draft.radius,
+            shown.radius,
+            draft::RADIUS,
+            1.0,
+        ));
+        let syntax = self
+            .syntaxes
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(&shown.syntax))
+            .cloned();
+        panel = panel.push(
+            self.setting(
+                Setting::Syntax,
+                "Code colours",
+                draft.syntax.is_some(),
+                pick_list(self.syntaxes.clone(), syntax, |name| {
+                    Msg::Chosen(Setting::Syntax, name)
+                })
+                .width(Length::Fill)
+                .text_size(14)
+                .into(),
+            ),
+        );
+        let mut icons = vec!["dhd".to_string(), "desktop".to_string()];
+        if !icons.contains(&shown.icons) {
+            icons.push(shown.icons.clone());
+        }
+        panel = panel.push(
+            self.setting(
+                Setting::Icons,
+                "Icons",
+                draft.icons.is_some(),
+                pick_list(icons, Some(shown.icons.clone()), |name| {
+                    Msg::Chosen(Setting::Icons, name)
+                })
+                .width(Length::Fill)
+                .text_size(14)
+                .into(),
+            ),
+        );
+        panel.into()
+    }
+
+    /// One colour: what it is now, what it is for, and how it is written.
+    fn colour_row(&self, index: usize) -> Element<'_, Msg> {
+        let (name, what) = COLOUR_NAMES[index];
+        let colour = self.colour(index);
+        let own = self.draft.colors[index].is_some();
+        let open = self.open == Some(index);
+        let swatch =
+            container(Space::new().width(24).height(24)).style(move |_| container::Style {
+                background: Some(paint(colour).into()),
+                border: Border {
+                    color: chrome::BORDER,
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                ..container::Style::default()
+            });
+        let written = if own {
+            colour.to_string()
+        } else if self.draft.import.is_some() {
+            "as it builds on".to_string()
+        } else {
+            "worked out".to_string()
+        };
+        button(
+            row![
+                swatch,
+                column![
+                    text(name).size(14),
+                    text(what).size(11).color(chrome::MUTED),
+                ]
+                .width(Length::Fill),
+                text(written).size(12).font(Font::MONOSPACE).color(if own {
+                    chrome::TEXT
+                } else {
+                    chrome::MUTED
+                }),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .style(move |_, status| flat_button(open, status))
+        .on_press(Msg::Colour(index))
+        .into()
+    }
+
+    /// The open colour's hex field and its three sliders.
+    fn tuner(&self, index: usize) -> Element<'_, Msg> {
+        let (hue, saturation, lightness) = self.hsl;
+        let at = |hsl: (f32, f32, f32)| paint(from_hsl(hsl, 255));
+        let across = |stops: &[(f32, iced::Color)]| {
+            let mut strip = gradient::Linear::new(Radians(FRAC_PI_2));
+            for (offset, colour) in stops {
+                strip = strip.add_stop(*offset, *colour);
+            }
+            strip
+        };
+        let hues: Vec<(f32, iced::Color)> = (0..=6)
+            .map(|step| {
+                let part = step as f32 / 6.0;
+                (part, at((part * 360.0, 1.0, 0.5)))
+            })
+            .collect();
+        let mut top = row![
+            text_input("#rrggbb", &self.hex)
+                .on_input(Msg::Hex)
+                .font(Font::MONOSPACE)
+                .size(13)
+                .width(112),
+            Space::new().width(Length::Fill),
+        ]
+        .align_y(Alignment::Center);
+        if self.can_unset(index) && self.draft.colors[index].is_some() {
+            let words = if self.draft.import.is_some() {
+                "As it builds on"
+            } else {
+                "Work it out"
+            };
+            top = top.push(
+                button(text(words).size(12))
+                    .padding([4, 10])
+                    .style(button::secondary)
+                    .on_press(Msg::Unset(index)),
+            );
+        }
+        container(
+            column![
+                top,
+                strip(
+                    across(&hues),
+                    slider(0.0..=360.0, hue, Msg::Hue).step(1.0_f32)
+                ),
+                strip(
+                    across(&[
+                        (0.0, at((hue, 0.0, lightness))),
+                        (1.0, at((hue, 1.0, lightness))),
+                    ]),
+                    slider(0.0..=1.0, saturation, Msg::Saturation).step(0.005_f32),
+                ),
+                strip(
+                    across(&[
+                        (0.0, iced::Color::BLACK),
+                        (0.5, at((hue, saturation, 0.5))),
+                        (1.0, iced::Color::WHITE),
+                    ]),
+                    slider(0.0..=1.0, lightness, Msg::Lightness).step(0.005_f32),
+                ),
+            ]
+            .spacing(8),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(chrome::RAISED.into()),
+            border: Border {
+                radius: 6.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+    }
+
+    /// One of the settings, with the box that says the theme sets it.
+    fn setting<'a>(
+        &self,
+        setting: Setting,
+        label: &'a str,
+        own: bool,
+        control: Element<'a, Msg>,
+    ) -> Element<'a, Msg> {
+        row![
+            checkbox(own)
+                .on_toggle(move |own| Msg::Own(setting, own))
+                .size(16),
+            text(label).size(14).width(92),
+            control,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// A setting that is a number, as a slider with what it stands at.
+    fn sized(
+        &self,
+        setting: Setting,
+        label: &'static str,
+        own: Option<f32>,
+        shown: f32,
+        (least, most): (f32, f32),
+        step: f32,
+    ) -> Element<'_, Msg> {
+        // A size from a file may lie outside what the slider offers.
+        let range = least.min(shown)..=most.max(shown);
+        self.setting(
+            setting,
+            label,
+            own.is_some(),
+            row![
+                slider(range, shown, move |size| Msg::Size(setting, size)).step(step),
+                text(format!("{shown}"))
+                    .size(13)
+                    .font(Font::MONOSPACE)
+                    .width(34)
+                    .align_x(Alignment::End),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        )
+    }
+
+    /// Pairs of colours that are put one on the other and are too alike
+    /// to read: what to say about each.
+    pub(crate) fn hard_to_read(&self) -> Vec<String> {
+        // (what is written, what it is written on, the least that reads)
+        let pairs = [
+            (2, 0, 4.5),
+            (2, 1, 4.5),
+            (2, 5, 4.5),
+            (3, 0, 3.0),
+            (4, 0, 3.0),
+        ];
+        pairs
+            .into_iter()
+            .filter_map(|(over, under, least)| {
+                let ratio = contrast(self.colour(over), self.colour(under));
+                (ratio < least).then(|| {
+                    format!(
+                        "{} on {} is hard to read: {ratio:.1} to 1, where {least} is comfortable",
+                        COLOUR_NAMES[over].0,
+                        COLOUR_NAMES[under].0.to_lowercase(),
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
+fn heading<'a>(words: &'a str) -> Element<'a, Msg> {
+    text(words)
+        .size(12)
+        .color(chrome::MUTED)
+        .font(Font {
+            weight: iced::font::Weight::Bold,
+            ..Font::DEFAULT
+        })
+        .into()
+}
+
+fn labelled<'a>(label: &'a str, control: Element<'a, Msg>) -> Element<'a, Msg> {
+    row![text(label).size(14).width(92), control]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// A slider drawn over a strip of the colours it runs through.
+fn strip<'a>(
+    colours: gradient::Linear,
+    over: iced::widget::Slider<'a, f32, Msg>,
+) -> Element<'a, Msg> {
+    const KNOB: f32 = 8.0;
+    let band = container(
+        container(Space::new().width(Length::Fill).height(10)).style(move |_| container::Style {
+            background: Some(Background::Gradient(colours.into())),
+            border: Border {
+                color: chrome::BORDER,
+                width: 1.0,
+                radius: 5.0.into(),
+            },
+            ..container::Style::default()
+        }),
+    )
+    // The knob's middle stops its own radius short of each end.
+    .padding([0.0, KNOB])
+    .height(20)
+    .align_y(Alignment::Center);
+    let clear = Background::Color(iced::Color::TRANSPARENT);
+    let knob = over.height(20).style(move |_, _| slider::Style {
+        rail: slider::Rail {
+            backgrounds: (clear, clear),
+            width: 0.0,
+            border: Border::default(),
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius: KNOB },
+            background: iced::Color::WHITE.into(),
+            border_width: 2.0,
+            border_color: chrome::DESK,
+        },
+    });
+    stack![band, knob].into()
+}
+
+/// A button that is a row of the panel, or one of the scenes: nothing
+/// behind it until it is pointed at or chosen.
+fn flat_button(chosen: bool, status: button::Status) -> button::Style {
+    let background = match (chosen, status) {
+        (true, _) => Some(chrome::RAISED),
+        (false, button::Status::Hovered | button::Status::Pressed) => Some(chrome::BORDER),
+        (false, _) => None,
+    };
+    button::Style {
+        background: background.map(Background::Color),
+        text_color: if chosen { chrome::ACCENT } else { chrome::TEXT },
+        border: Border {
+            color: if chosen {
+                chrome::ACCENT
+            } else {
+                iced::Color::TRANSPARENT
+            },
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+fn on_event(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Msg> {
+    match event {
+        iced::Event::Window(window::Event::Resized(size)) => Some(Msg::Resized(size)),
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+            if modifiers.command() && key.as_ref() == keyboard::Key::Character("s") =>
+        {
+            Some(Msg::Save)
+        }
+        _ => None,
+    }
+}
+
+const USAGE: &str = "\
+Usage: dhd --theme-editor [OPTIONS] [THEME]
+       dhd-theme [OPTIONS] [THEME]
+
+Opens the theme editor: controls for a theme's colours, font and sizes beside
+a sample window that wears it. Saving writes ~/.config/dhd/themes/<name>.css.
+
+Arguments:
+  [THEME]   The theme to begin from (default: the one DHD wears)
+
+Options:
+  -c, --config <FILE>    DHD's config file; themes are saved beside it
+      --state-dir <DIR>  Where DHD remembers a theme chosen while running
+  -h, --help             Print help";
+
+/// Runs the editor with what was written after the program's name, less
+/// `--theme-editor` itself.
+pub fn main(mut raw: impl Iterator<Item = String>) -> iced::Result {
+    let mut config_path = None;
+    let mut state_dir = None;
+    let mut start = None;
+    let wrong = |message: String| -> ! {
+        eprintln!("dhd: {message}\n\n{USAGE}");
+        std::process::exit(2);
+    };
+    while let Some(arg) = raw.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            "-c" | "--config" => match raw.next() {
+                Some(path) => config_path = Some(PathBuf::from(path)),
+                None => wrong("--config needs a file path".to_string()),
+            },
+            "--state-dir" => match raw.next() {
+                Some(path) => state_dir = Some(PathBuf::from(path)),
+                None => wrong("--state-dir needs a directory".to_string()),
+            },
+            flag if flag.starts_with('-') => wrong(format!("unknown option {flag}")),
+            _ if start.is_some() => wrong("one theme to begin from".to_string()),
+            _ => start = Some(arg),
+        }
+    }
+
+    // A folder of this run's own for the sample window, cleared away at
+    // the end; what runs that ended badly left is cleared now.
+    let all = dirs::cache_dir()
+        .map(|dir| dir.join("dhd"))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("theme-editor");
+    sample::clear_stale(&all);
+    let work = match Work::make(all.join(std::process::id().to_string())) {
+        Ok(work) => Arc::new(work),
+        Err(error) => {
+            eprintln!(
+                "dhd: could not make the sample folder under {}: {error}",
+                all.display()
+            );
+            std::process::exit(1);
+        }
+    };
+    let setup = Setup {
+        config_path: config_path.or_else(Config::default_path),
+        state_dir: state_dir.or_else(|| dirs::state_dir().map(|dir| dir.join("dhd"))),
+        work,
+        start,
+        icons: dhd_core::icontheme::Sources::system(),
+    };
+
+    iced::application(
+        move || Editor::new(setup.clone()),
+        Editor::update,
+        Editor::view,
+    )
+    .title(Editor::title)
+    .theme(Editor::theme)
+    .subscription(Editor::subscription)
+    // The editor decides when to close, so it can say what is unsaved.
+    .exit_on_close_request(false)
+    .window(window::Settings {
+        size: Size::new(WINDOW.0, WINDOW.1),
+        min_size: Some(Size::new(960.0, 560.0)),
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "dhd-theme".to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .run()
+}

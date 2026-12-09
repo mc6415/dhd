@@ -83,7 +83,8 @@ dist/install.sh --no-build  # install what is already in target/release
 | What | Where |
 | --- | --- |
 | `dhd`, `dhd-portal`, `dhd-root` | `~/.local/bin/` |
-| the launcher entry | `~/.local/share/applications/dhd.desktop` |
+| `dhd-theme`, the [theme editor](Themes.md#the-theme-editor): a link to `dhd` | `~/.local/bin/` |
+| the launcher entries, for DHD and for the theme editor | `~/.local/share/applications/dhd.desktop`, `dhd-theme.desktop` |
 | the icon | `~/.local/share/icons/hicolor/scalable/apps/dhd.svg` |
 | the portal definition | `~/.local/share/xdg-desktop-portal/portals/dhd.portal` |
 | the D-Bus service file for the portal | `~/.local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.dhd.service` |
@@ -121,8 +122,8 @@ It builds from the checkout it sits in, with a target folder of its own so your
 file say how to point it at a published release instead, for a package repository or a
 distribution of your own.
 
-As well as the three programs, the launcher entry, the icon and the portal files, the package
-installs:
+As well as the three programs, the theme editor's link and launcher entry, DHD's launcher
+entry, the icon and the portal files, the package installs:
 
 | What | Where |
 | --- | --- |

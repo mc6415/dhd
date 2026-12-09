@@ -83,12 +83,68 @@ picker and in `dhd --themes` under that name.
 - Theme files are reread as you save them, and so is anything they `@import`. There is no need
   to restart.
 
-The quickest start is a copy of a built-in one:
+There are two ways to make one: the theme editor, below, or a text editor. To start a file by
+hand, copy a built-in one:
 
 ```sh
 mkdir -p ~/.config/dhd/themes
 dhd --print-theme nord > ~/.config/dhd/themes/mine.css
 ```
+
+## The theme editor
+
+```sh
+dhd-theme            # or: dhd --theme-editor
+dhd-theme nord       # begin from a theme by name
+```
+
+It is also in the launcher as "DHD Themes". On the left are the controls; on the right a
+sample DHD window wearing the theme as you change it. The sample is the real window, drawn
+over a made-up home folder: what you see is what DHD will look like. It is only for looking
+at, and clicks and keys do nothing in it.
+
+**Begin from** any theme, built in or yours. It starts from the one DHD wears. A built-in
+theme is copied, under a name such as `my-nord`; change the name in **Save as**.
+
+**Colours.** The ten colours a theme has. Click one to open it: type a colour as hex, or move
+the three sliders for hue, saturation and lightness. Only background, text and accent have to
+be given. The other seven can be left for DHD to work out from those: "Work it out" does that,
+and the row then says "worked out" and shows what it came to. Under the list the editor says
+when two colours that sit on one another are too alike to read, text on the background for
+one.
+
+**Text and shape.** The font, text size, row height, how round the corners are, the colours
+for code in the preview, and the icons. Each has a box: ticked, the theme sets it; unticked,
+the theme says nothing and it is as your config has it.
+
+**The buttons over the sample** put it in the states a theme has a say in: files marked and a
+search found, the grid, two panes, a prompt, a warning, a menu, the command palette, key
+hints, operations in progress, an error, and the properties of a file.
+
+**Save** (`ctrl+s`) writes `~/.config/dhd/themes/<name>.css`. A DHD that is wearing that theme
+follows every save without being restarted. **Save and use** also has DHD wear it from the
+next window it opens; in a window that is open, choose it in the theme picker (`T` /
+`ctrl+alt+t`). If your config names its theme under `[theme]`, that wins, and the editor says
+what to write there.
+
+What it will and will not touch:
+
+- **It rewrites only files it made.** They begin with a line that says so. Open one and it
+  is edited in place.
+- **A theme you wrote by hand is never rewritten.** One that is only variables is copied.
+  One with rules is built on: the new theme imports yours and says what differs, so your
+  rules, your own variables and your comments stay where they are, in your file.
+- **Edit a file it made by hand, and it is yours**: from then on the editor treats it as
+  written by hand.
+- **It does not edit rules.** Restyling one part of the window (a rule such as
+  `.sidebar { … }`) is still done in a text editor; see the three steps below and the
+  [Theme reference](Theme-reference.md).
+- What your config pins under `[theme]` is not shown in the sample: the sample shows the
+  theme. The editor lists what is pinned, since DHD will keep those as the config has them.
+- `auto` (following the desktop) is not a theme to edit. With `auto` in use the editor
+  begins from the built-in look.
+
+Closing with changes unsaved says so once; closing again drops them.
 
 ## What the config pins
 

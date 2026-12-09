@@ -19,7 +19,9 @@ done
 "$here/default-file-manager.sh" disable
 
 rm -f "$prefix/bin/dhd" "$prefix/bin/dhd-portal" "$prefix/bin/dhd-root" \
+    "$prefix/bin/dhd-theme" \
     "$data/applications/dhd.desktop" \
+    "$data/applications/dhd-theme.desktop" \
     "$data/icons/hicolor/scalable/apps/dhd.svg" \
     "$data/xdg-desktop-portal/portals/dhd.portal" \
     "$data/dbus-1/services/org.freedesktop.impl.portal.desktop.dhd.service"

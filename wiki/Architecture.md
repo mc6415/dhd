@@ -12,7 +12,7 @@ A Cargo workspace, 2024 edition, all `GPL-3.0-or-later`.
 | `dhd-core` | The file model and everything done to files: listing, sorting, copy/move/trash, undo, archives, drives, servers, previews, properties, searching inside files, fuzzy matching, frecency, the applications that open a file, icon themes | no other DHD crate, and no UI toolkit |
 | `dhd-config` | The config file, the keymap, themes and the theme rule engine | no other DHD crate, and no UI toolkit |
 | `dhd-plugin` | The Lua plugin host | only `mlua` |
-| `dhd` | The window: the `dhd` program, built on iced | the three above |
+| `dhd` | The window: the `dhd` program, built on iced. The theme editor is the same program under another name (`dhd-theme`) | the three above |
 | `dhd-portal` | The `dhd-portal` program, which is everything of DHD's that speaks D-Bus: Open/Save dialogs, "Show in folder", and the desktop's view of running operations | no other DHD crate |
 | `dhd-root` | The `dhd-root` program: one file operation done as the administrator | only `dhd-core` |
 
@@ -35,6 +35,14 @@ The rules these keep:
   `dhd_core::elevated` has the request, how it is written, the helper's side and the
   window's. Taking such a thing back is another request (`Undo::AsAdmin`), asked for the
   same way. The helper has no trash: what it deletes or replaces is gone.
+
+- **The theme editor's sample is the window itself.** `theme_editor` holds a real `App` over
+  a made-up home folder and draws its `view()`. Every message that view would send is
+  dropped, and its subscriptions are not run, so it does nothing but be looked at; what it
+  shows is set by sending it messages (`theme_editor::sample::stage`). The theme being
+  edited is a file in the sample's own config folder, which the sample reads as DHD reads
+  any theme. What the editor can hold of a theme, and how it is written and read back, is
+  `dhd_config::draft`, which has no UI in it.
 
 If something needs both files and the window, the part that touches files goes in `dhd-core`
 as a plain function, and the window calls it.

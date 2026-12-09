@@ -210,6 +210,9 @@ keymap. Press a prefix key such as `g` and wait a moment to see what can follow 
 
 ## Themes
 
+`dhd-theme` (or `dhd --theme-editor`) opens the theme editor: the colours, font and sizes on
+one side, a sample window wearing them on the other. Or write one by hand.
+
 A theme is a CSS file of custom properties:
 
 ```css

@@ -728,3 +728,33 @@ agent as well), and what the folder for a phone is called on your machine, which
 tells DHD that a "Network" entry is a phone (`mtp/…` under kio-fuse, `mtp:host=…` under
 GVfs). If the phone still shows twice, the path in the status bar while inside it is what
 I need to see.
+
+## The theme editor (2026-12-09)
+
+Built, committed, not pushed. **I have not opened it in a real window**: it was drawn
+headless (pictures in `target/screenshots/theme-editor-*.png`) and driven by tests.
+
+To try: `dist/install.sh`, then `dhd-theme` (or "DHD Themes" in the launcher), or without
+installing, `cargo run --release -p dhd -- --theme-editor`.
+
+1. It should open on the theme DHD wears, as a copy called `my-<name>`, with a sample window
+   on the right showing a made-up project folder.
+2. Click **Accent**, drag the hue slider: the folders and highlights in the sample should
+   follow as you drag. Type a hex in the field.
+3. Try the buttons over the sample, each in turn.
+4. Tick **Corners** and **Row height** and move them.
+5. **Save**, then in DHD press `T` and pick it. With DHD still open, change a colour in the
+   editor and save again: DHD should follow within a second.
+6. Close with something unsaved: it should say so and stay open; close again to drop it.
+
+Things I could not judge from a picture and would like to hear about:
+
+- Whether dragging a slider is smooth. Each step rewrites a small file and restyles the
+  sample; I expect it to be fine but have only seen single frames.
+- Whether the window's size and the split between panel and sample feel right on your
+  screen (it opens at 1560 by 900; the panel is 352 wide).
+- Whether three sliders are enough, or a colour square is wanted.
+- On niri, whether the window tiles sensibly.
+
+What is deliberately not there yet: restyling single parts of the window (rules). That is
+the next piece if this one is worth keeping.

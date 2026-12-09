@@ -16,6 +16,7 @@ mod pick;
 mod picker;
 mod previewer;
 mod style;
+mod theme_editor;
 mod view;
 
 use std::path::PathBuf;
@@ -40,6 +41,9 @@ Options:
                        theme and the plugins, and exit; with 1 when something is.
                        The window has room for the first problem only
       --themes         List the themes there are
+      --theme-editor [THEME]
+                       Open the theme editor, to make a theme of your own beside a
+                       sample window that wears it. dhd --theme-editor --help
       --print-theme <NAME>
                        Print a built-in theme's CSS, to start one of your own
                        from: dhd --print-theme nord > ~/.config/dhd/themes/mine.css
@@ -273,7 +277,19 @@ impl Args {
 }
 
 fn main() -> iced::Result {
-    let mut args = match Args::parse(std::env::args().skip(1)) {
+    // The theme editor is this program under another name, or asked for
+    // by an option: a window of its own, with its own options.
+    let mut raw = std::env::args();
+    let called_as = raw.next().unwrap_or_default();
+    let rest: Vec<String> = raw.collect();
+    let as_editor = std::path::Path::new(&called_as)
+        .file_name()
+        .is_some_and(|name| name == "dhd-theme");
+    if as_editor || rest.iter().any(|arg| arg == "--theme-editor") {
+        return theme_editor::main(rest.into_iter().filter(|arg| arg != "--theme-editor"));
+    }
+
+    let mut args = match Args::parse(rest.into_iter()) {
         Ok(args) => args,
         Err(message) => {
             eprintln!("dhd: {message}\n\n{USAGE}");
