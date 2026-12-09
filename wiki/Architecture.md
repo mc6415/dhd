@@ -381,6 +381,10 @@ Copying and moving are tested by more than examples, in `crates/dhd-core/src/ops
   copies or none; a move must leave each thing whole in one place and absent from the other;
   replacing must lose no file's contents, counting the bin; and an undo, itself stopped
   anywhere, must be able to finish.
+- **With every write failing in turn.** `Control::failing_at(n)` has the `n`th thing written
+  refused as if the disk were full: a folder made, a piece of a file, a link, the removing of
+  what was moved. After each, the source must be untouched, no file at the other end may be
+  less than its source, and going on with what was begun must finish it, once and whole.
 - **On an awkward tree** (`awkward`): a file longer than is copied in one piece, a pipe, links
   that lead nowhere, a name that is not UTF-8, a file that may not be written.
 - **On trees made by dice** (`grow`), sixty of them, the same each run: each is copied, held

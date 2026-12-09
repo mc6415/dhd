@@ -528,6 +528,20 @@ clearing a search can never stop a copy by accident.
 - A stopped move keeps the cut, so you can paste again to finish it.
 - A stopped extract or compress leaves nothing behind.
 
+### When the drive fills up, or goes
+
+A copy that cannot go on (no room left, a stick pulled out, a server gone quiet) says which
+thing it failed on and why, in the status bar, and carries on with the others.
+
+- **A file is all there or not there.** One that was part-written when it went wrong is taken
+  away again, so nothing under a file's name is ever less than the file.
+- **A folder is left as far as it got**, every file in it whole. Pasting again makes a second
+  copy beside it, `Photos (1)`: delete the part, or the whole, as you like.
+- **A move takes nothing away until all of it is across.** What failed is still where it was.
+- **Permissions stay behind where the drive has none.** A stick or a card in FAT, and a phone,
+  cannot be told who may read or run a file. The files go across all the same and get what
+  the drive gives everything.
+
 ### When it ends
 
 A job the desktop was showing ends there, as above. Any other job that ran for five seconds

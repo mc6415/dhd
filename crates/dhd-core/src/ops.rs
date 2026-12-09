@@ -35,6 +35,13 @@ pub struct Control {
     looks: AtomicUsize,
     #[cfg(test)]
     stop_at: AtomicUsize,
+    /// For tests that have every write fail in turn: how many places where
+    /// something is written have been come to, and at which of them the
+    /// disk is said to be full. At nought, at none.
+    #[cfg(test)]
+    writes: AtomicUsize,
+    #[cfg(test)]
+    fail_at: AtomicUsize,
 }
 
 impl Control {
@@ -83,6 +90,37 @@ impl Control {
             self.cancel();
         }
         self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Called before each thing an operation writes, with where. It does
+    /// nothing, but in a test it can stand in for the disk and refuse.
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn before_writing(&self, _at: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn before_writing(&self, at: &Path) -> Result<()> {
+        if self.writes.fetch_add(1, Ordering::Relaxed) + 1 == self.fail_at.load(Ordering::Relaxed) {
+            return Err(Error::io(at, io::Error::from(io::ErrorKind::StorageFull)));
+        }
+        Ok(())
+    }
+
+    /// One for which the `write`th thing written fails, the disk being
+    /// full.
+    #[cfg(test)]
+    pub(crate) fn failing_at(write: usize) -> Self {
+        let control = Self::new();
+        control.fail_at.store(write, Ordering::Relaxed);
+        control
+    }
+
+    /// Whether it got as far as the write that was to fail.
+    #[cfg(test)]
+    pub(crate) fn has_failed(&self) -> bool {
+        self.writes.load(Ordering::Relaxed) >= self.fail_at.load(Ordering::Relaxed)
     }
 
     /// One that stops of itself the `look`th time it is asked whether to.
@@ -748,6 +786,7 @@ pub(crate) fn move_to(source: &Path, dest: &Path, control: &Control) -> Result<(
         // A rename cannot cross filesystems: copy, then remove the original.
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
             copy_tidily(source, dest, control)?;
+            control.before_writing(source)?;
             remove_any(source).map_err(|e| Error::io(source, e))
         }
         Err(error) => Err(Error::io(source, error)),
@@ -772,14 +811,17 @@ fn copy_recursive(source: &Path, dest: &Path, control: &Control) -> Result<()> {
 
     if meta.file_type().is_symlink() {
         let target = fs::read_link(source).map_err(|e| Error::io(source, e))?;
+        control.before_writing(dest)?;
         std::os::unix::fs::symlink(target, dest).map_err(|e| Error::io(dest, e))?;
     } else if meta.is_dir() {
+        control.before_writing(dest)?;
         fs::create_dir(dest).map_err(|e| Error::io(dest, e))?;
         for item in fs::read_dir(source).map_err(|e| Error::io(source, e))? {
             let item = item.map_err(|e| Error::io(source, e))?;
             copy_recursive(&item.path(), &dest.join(item.file_name()), control)?;
         }
-        fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))?;
+        control.before_writing(dest)?;
+        keep_permissions(dest, &meta)?;
         // Last, since putting things into it counts as changing it.
         if let Ok(folder) = File::open(dest) {
             keep_date(&folder, &meta);
@@ -787,9 +829,28 @@ fn copy_recursive(source: &Path, dest: &Path, control: &Control) -> Result<()> {
     } else if meta.is_file() {
         copy_file(source, dest, &meta, control)?;
     } else {
+        control.before_writing(dest)?;
         copy_special(source, dest, &meta)?;
     }
     Ok(())
+}
+
+/// Gives a copy the permissions of its source. Some places cannot hold
+/// them: a drive in FAT, as most sticks and cards are, has no such thing,
+/// and a phone will not be told. The copy is no less a copy for that, so
+/// there it is left with what the place gives it.
+fn keep_permissions(dest: &Path, source: &fs::Metadata) -> Result<()> {
+    match fs::set_permissions(dest, source.permissions()) {
+        Err(error)
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Err(Error::io(dest, error))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Makes at `dest` what `source` is, where that is not a file, a folder or
@@ -812,7 +873,7 @@ fn copy_special(source: &Path, dest: &Path, meta: &fs::Metadata) -> Result<()> {
     mknodat(CWD, dest, kind, Mode::from_raw_mode(meta.mode()), 0)
         .map_err(|e| Error::io(dest, e.into()))?;
     // What was asked for is cut down to what new files are allowed here.
-    fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))
+    keep_permissions(dest, meta)
 }
 
 /// Copies one file's contents and permissions, a chunk at a time.
@@ -832,24 +893,48 @@ fn copy_file(source: &Path, dest: &Path, meta: &fs::Metadata, control: &Control)
         let changed = io::Error::new(io::ErrorKind::InvalidInput, "it is no longer a file");
         return Err(Error::io(source, changed));
     }
+    control.before_writing(dest)?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(dest)
         .map_err(|e| Error::io(dest, e))?;
 
-    loop {
-        control.check()?;
-        let copied = io::copy(&mut (&mut input).take(COPY_CHUNK), &mut output)
-            .map_err(|e| Error::io(source, e))?;
-        if copied == 0 {
-            break;
+    let mut fill = || -> Result<()> {
+        loop {
+            control.check()?;
+            let copied =
+                io::copy(&mut (&mut input).take(COPY_CHUNK), &mut output).map_err(|error| {
+                    // One word for both ends: which of them it was is told
+                    // by what went wrong.
+                    let writing = matches!(
+                        error.kind(),
+                        io::ErrorKind::StorageFull
+                            | io::ErrorKind::QuotaExceeded
+                            | io::ErrorKind::FileTooLarge
+                            | io::ErrorKind::ReadOnlyFilesystem
+                    );
+                    Error::io(if writing { dest } else { source }, error)
+                })?;
+            if copied == 0 {
+                break;
+            }
+            control.bytes.fetch_add(copied, Ordering::Relaxed);
+            control.before_writing(dest)?;
         }
-        control.bytes.fetch_add(copied, Ordering::Relaxed);
+        control.before_writing(dest)?;
+        keep_permissions(dest, meta)?;
+        keep_date(&output, meta);
+        Ok(())
+    };
+    let filled = fill();
+    if filled.is_err() {
+        // Part of a file under the whole file's name is worse than none:
+        // it looks like the file. It was made here a moment ago, so it is
+        // this copy's to take away again.
+        let _ = fs::remove_file(dest);
     }
-    fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))?;
-    keep_date(&output, meta);
-    Ok(())
+    filled
 }
 
 /// Gives a copy the date its source was last changed, as other file
@@ -1815,7 +1900,7 @@ mod tests {
     /// stopping at each place in turn. Where they go has files where files
     /// are coming, a folder where a folder is, and files where a folder
     /// and a link are.
-    fn onto_what_is_there(way: Way, dir: &Path, other: &Path) {
+    fn onto_what_is_there(way: Way, trouble: Trouble, dir: &Path, other: &Path) {
         let mut stops = 0;
         for look in 1.. {
             let (src, dst) = (
@@ -1842,28 +1927,35 @@ mod tests {
             let before = contents(&everywhere);
             let sources_before = snapshot(&src);
 
-            let control = Control::stopping_at(look);
+            let control = trouble.at(look);
             let report = match way {
                 Way::Move => move_into_with(&sources, &dst, Clash::Replace, &bin, &control),
                 Way::Copy => copy_into_with(&sources, &dst, Clash::Replace, &bin, &control),
             };
-            let why = format!("stopped at look {look}");
-            assert!(report.failed.is_empty(), "{:?}, {why}", report.failed);
+            let why = format!("{trouble:?} at {look}");
+            let ended = trouble.did_not_come(&control, &report);
+            if trouble == Trouble::Stopped {
+                assert!(report.failed.is_empty(), "{:?}, {why}", report.failed);
+            }
             let after = contents(&everywhere);
-            match way {
+            if way == Way::Copy {
+                assert_eq!(snapshot(&src), sources_before, "{why}");
+            }
+            if way == Way::Move && trouble == Trouble::Stopped {
                 // Each file is in one place still: where it was, where it
                 // was going, or the bin.
-                Way::Move => assert!(after == before, "{why}"),
-                Way::Copy => {
-                    assert_eq!(snapshot(&src), sources_before, "{why}");
-                    let mut left = after.clone();
-                    for file in &before {
-                        let found = left.iter().position(|other| other == file);
-                        left.remove(found.unwrap_or_else(|| panic!("a file is gone, {why}")));
-                    }
+                assert!(after == before, "{why}");
+            } else {
+                // Each is somewhere still. There may be two of one: a
+                // copy, or what a move left of itself when the disk was
+                // full, which is there to be gone on with.
+                let mut left = after.clone();
+                for file in &before {
+                    let found = left.iter().position(|other| other == file);
+                    left.remove(found.unwrap_or_else(|| panic!("a file is gone, {why}")));
                 }
             }
-            if !report.cancelled {
+            if ended {
                 assert_eq!(report.done.len(), sources.len());
                 assert_eq!(
                     fs::read_to_string(dst.join("thing/deep/beside")).unwrap(),
@@ -1878,7 +1970,7 @@ mod tests {
             for folder in [&src, &dst, &kept] {
                 fs::remove_dir_all(folder).unwrap();
             }
-            if !report.cancelled {
+            if ended {
                 break;
             }
             stops += 1;
@@ -1886,11 +1978,40 @@ mod tests {
         assert!(stops > 15, "{stops}");
     }
 
+    /// What goes wrong part-way, at each place in turn that it can.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Trouble {
+        /// It is asked to stop.
+        Stopped,
+        /// The disk is full: what it goes to write next is refused.
+        DiskFull,
+    }
+
+    impl Trouble {
+        fn at(self, place: usize) -> Control {
+            match self {
+                Self::Stopped => Control::stopping_at(place),
+                Self::DiskFull => Control::failing_at(place),
+            }
+        }
+
+        /// Whether the operation was over before it got to that place: so
+        /// that every place has had its turn.
+        fn did_not_come(self, control: &Control, report: &Report) -> bool {
+            match self {
+                Self::Stopped => !report.cancelled,
+                Self::DiskFull => !control.has_failed(),
+            }
+        }
+    }
+
     #[test]
     fn replacing_stopped_anywhere_loses_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        onto_what_is_there(Way::Move, dir.path(), dir.path());
-        onto_what_is_there(Way::Copy, dir.path(), dir.path());
+        onto_what_is_there(Way::Move, Trouble::Stopped, dir.path(), dir.path());
+        onto_what_is_there(Way::Copy, Trouble::Stopped, dir.path(), dir.path());
+        // A move within one drive writes nothing, so has nothing to fail.
+        onto_what_is_there(Way::Copy, Trouble::DiskFull, dir.path(), dir.path());
     }
 
     #[test]
@@ -1899,8 +2020,10 @@ mod tests {
         let Some(other) = elsewhere(dir.path()) else {
             return;
         };
-        onto_what_is_there(Way::Move, dir.path(), other.path());
-        onto_what_is_there(Way::Copy, dir.path(), other.path());
+        for trouble in [Trouble::Stopped, Trouble::DiskFull] {
+            onto_what_is_there(Way::Move, trouble, dir.path(), other.path());
+            onto_what_is_there(Way::Copy, trouble, dir.path(), other.path());
+        }
     }
 
     /// Moves the awkward things, stopping at each place in turn, and takes
@@ -2184,5 +2307,118 @@ mod tests {
             assert!(report.is_clean(), "{:?}, {why}", report.failed);
             assert!(all.iter().all(|path| !path.exists()), "{why}");
         }
+    }
+
+    /// Every file at and under `root` that is not, byte for byte, the file
+    /// of its name under `like`.
+    fn unlike(root: &Path, like: &Path) -> Vec<PathBuf> {
+        fn walk(at: &Path, like: &Path, wrong: &mut Vec<PathBuf>) {
+            let meta = fs::symlink_metadata(at).unwrap();
+            if meta.is_dir() {
+                for item in fs::read_dir(at).unwrap() {
+                    let item = item.unwrap();
+                    walk(&item.path(), &like.join(item.file_name()), wrong);
+                }
+            } else if meta.is_file() && fs::read(at).ok() != fs::read(like).ok() {
+                wrong.push(at.to_path_buf());
+            }
+        }
+        let mut wrong = Vec::new();
+        walk(root, like, &mut wrong);
+        wrong
+    }
+
+    /// Copies, or moves, the awkward things with the disk full at each
+    /// write in turn, and then goes on with what was begun.
+    fn with_the_disk_full(way: Way, dir: &Path, other: &Path) {
+        let mut failures = 0;
+        for write in 1.. {
+            let (src, dst) = (
+                dir.join(format!("src-{write}")),
+                other.join(format!("dst-{write}")),
+            );
+            fs::create_dir(&src).unwrap();
+            fs::create_dir(&dst).unwrap();
+            let sources = awkward(&src);
+            let before: Vec<_> = sources.iter().map(|source| snapshot(source)).collect();
+            let control = Control::failing_at(write);
+            let report = match way {
+                Way::Copy => copy_into(&sources, &dst, &control),
+                Way::Move => move_into(&sources, &dst, &control),
+            };
+            let why = format!("the disk full at write {write}");
+
+            if control.has_failed() {
+                // It is said, of the one thing it happened to, and the
+                // others went all the same.
+                assert_eq!(report.failed.len(), 1, "{:?}, {why}", report.failed);
+                assert!(
+                    matches!(&report.failed[0].1, Error::Io { source, .. }
+                        if source.kind() == io::ErrorKind::StorageFull),
+                    "{}, {why}",
+                    report.failed[0].1
+                );
+                assert_eq!(report.done.len(), sources.len() - 1, "{why}");
+                // What it was happening to is all still where it was, and
+                // no part of a file is left under the file's name.
+                let failed = &report.failed[0].0;
+                let which = sources.iter().position(|source| source == failed).unwrap();
+                assert_eq!(snapshot(failed), before[which], "{why}");
+                let part = dst.join(failed.file_name().unwrap());
+                if part.exists() {
+                    assert_eq!(unlike(&part, failed), Vec::<PathBuf>::new(), "{why}");
+                    assert_eq!(report.begun, [(failed.clone(), part)], "{why}");
+                }
+                // With room made, going on with it finishes it where it
+                // is; had nothing been begun, it is done as if for the
+                // first time.
+                let more = match (way, report.begun.is_empty()) {
+                    (Way::Copy, false) => finish_copies(&report.begun, &Control::new()),
+                    (Way::Move, false) => finish_moves(&report.begun, &Control::new()),
+                    (Way::Copy, true) => {
+                        copy_into(std::slice::from_ref(failed), &dst, &Control::new())
+                    }
+                    (Way::Move, true) => {
+                        move_into(std::slice::from_ref(failed), &dst, &Control::new())
+                    }
+                };
+                assert!(more.is_clean(), "{:?}, {why}", more.failed);
+                failures += 1;
+            } else {
+                assert!(report.is_clean(), "{:?}, {why}", report.failed);
+            }
+
+            // Either way it is all there in the end, once each.
+            assert_eq!(fs::read_dir(&dst).unwrap().count(), sources.len(), "{why}");
+            for (source, before) in sources.iter().zip(&before) {
+                let there = dst.join(source.file_name().unwrap());
+                assert_eq!(&snapshot(&there), before, "{why}");
+                match way {
+                    Way::Copy => assert_eq!(&snapshot(source), before, "{why}"),
+                    Way::Move => assert!(fs::symlink_metadata(source).is_err(), "{why}"),
+                }
+            }
+            fs::remove_dir_all(&src).unwrap();
+            fs::remove_dir_all(&dst).unwrap();
+            if !control.has_failed() {
+                break;
+            }
+        }
+        assert!(failures > 15, "{failures}");
+    }
+
+    #[test]
+    fn a_copy_with_the_disk_full_anywhere_can_be_gone_on_with() {
+        let dir = tempfile::tempdir().unwrap();
+        with_the_disk_full(Way::Copy, dir.path(), dir.path());
+    }
+
+    #[test]
+    fn a_move_to_another_drive_that_fills_up_anywhere_can_be_gone_on_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(other) = elsewhere(dir.path()) else {
+            return;
+        };
+        with_the_disk_full(Way::Move, dir.path(), other.path());
     }
 }
