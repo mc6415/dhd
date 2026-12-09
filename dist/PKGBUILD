@@ -30,6 +30,7 @@ optdepends=(
     'poppler: previews of PDFs'
     'ffmpegthumbnailer: previews of videos'
     'libnotify: a notification when a long operation ends out of sight'
+    'polkit: doing what was refused as administrator (with an agent to ask for the password)'
     'xdg-desktop-portal: Open/Save dialogs of other programs through DHD'
     'matugen: colours that follow the wallpaper'
 )
@@ -53,7 +54,7 @@ build() {
     # Apart from the checkout's own target folder: makepkg builds with
     # other flags, and would otherwise throw away what is built there.
     export CARGO_TARGET_DIR="$srcdir/target"
-    cargo build --frozen --release -p dhd -p dhd-portal
+    cargo build --frozen --release -p dhd -p dhd-portal -p dhd-root
 }
 
 check() {
@@ -67,6 +68,11 @@ package() {
     cd "$_repo"
     install -Dm755 "$srcdir/target/release/dhd" "$pkgdir/usr/bin/dhd"
     install -Dm755 "$srcdir/target/release/dhd-portal" "$pkgdir/usr/bin/dhd-portal"
+    # Does one file operation as administrator, when asked through pkexec.
+    # It has no rights of its own: no setuid bit.
+    install -Dm755 "$srcdir/target/release/dhd-root" "$pkgdir/usr/bin/dhd-root"
+    install -Dm644 dist/org.dhd.root.policy \
+        "$pkgdir/usr/share/polkit-1/actions/org.dhd.root.policy"
 
     install -Dm644 dist/dhd.desktop "$pkgdir/usr/share/applications/dhd.desktop"
     install -Dm644 dist/dhd.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dhd.svg"

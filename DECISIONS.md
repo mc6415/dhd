@@ -970,3 +970,37 @@ left to me in each, marked **(Claude)**.
 - Names take two lines at most and are cut off after that, without an ellipsis.
 - DHD's own line-drawn icons are drawn at 60% of the cell's picture size: scaled to fill it
   they grow heavy. Icons from the desktop's theme fill it.
+
+### As administrator **(Claude)**
+
+- **A separate helper, `dhd-root`, not the window's own binary with a flag.** What runs as
+  root is then some hundreds of lines over `dhd-core`, with no toolkit, no config, no plugins
+  and no arguments.
+- **One request, on its input; a line protocol of DHD's own** (`dhd_core::elevated`), with
+  paths percent-escaped. Not on the command line, where length is limited. A request with
+  any line the helper does not understand is refused whole. Only whole paths are taken.
+- **`pkexec --disable-internal-agent`.** Without an agent, pkexec would ask on the terminal
+  DHD was started from, where no one is looking; this way it fails and DHD says why.
+- **The password every time** (`auth_admin`, not `auth_admin_keep`). With "keep", anything
+  running as you could use the helper unasked for some minutes after.
+- **Offered for:** copy and move (paste and drops), delete, rename, new file and new folder.
+  **Not for:** the trash (root's trash is not yours), replacing on paste (what was replaced
+  would have nowhere to go), extract, compress, links, bulk rename, undo. Those report the
+  refusal as before.
+- **Only what failed for want of permission is handed over**, not the whole operation again.
+  A folder that was copied half way before something inside was refused is handed over
+  whole, and with "keep both" would land beside its half-made self under a numbered name.
+  I did not find a tidy answer to that in the time; it wants a look.
+- **Not undoable.** Undoing would need the administrator again, and the trash is not used.
+- **Files made this way are root's.** As `sudo cp` leaves them. Not changed to yours.
+- **Stopping** is a line to the helper, or its input closing: DHD cannot signal a root
+  process. If DHD dies, the helper sees its input close and stops.
+- **The polkit action is `org.dhd.root`**, in `dist/org.dhd.root.policy`, installed by the
+  package only. `install.sh` installs under your home and cannot add a policy without root,
+  so there pkexec uses its own general wording ("Authentication is needed to run
+  `…/dhd-root` as the super user"). `org.dhd` is not a domain anyone has registered for
+  this; rename it if DHD gets a home on the web.
+- With `install.sh`, `dhd-root` is a file of yours in `~/.local/bin`. That is no weaker than
+  `sudo` running a program of yours: the password is still asked for each time.
+- Editing a root-owned file in an editor is not part of this. `sudoedit` in a terminal, or
+  an editor with its own support, is the way.

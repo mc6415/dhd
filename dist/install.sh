@@ -4,7 +4,7 @@
 #   dist/install.sh             build, then install
 #   dist/install.sh --no-build  install what is already in target/release
 #
-# Puts in place the two programs, the launcher entry, the icon, and the files
+# Puts in place the three programs, the launcher entry, the icon, and the files
 # that let DHD answer Open/Save dialogs and "Show in folder". Those last two
 # stay switched off until you run:
 #
@@ -20,9 +20,9 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 bin=$prefix/bin
 
 if [ "${1:-}" != "--no-build" ]; then
-    (cd "$here" && cargo build --release -p dhd -p dhd-portal)
+    (cd "$here" && cargo build --release -p dhd -p dhd-portal -p dhd-root)
 fi
-for program in dhd dhd-portal; do
+for program in dhd dhd-portal dhd-root; do
     if [ ! -x "$here/target/release/$program" ]; then
         echo "install.sh: target/release/$program is missing; run without --no-build" >&2
         exit 1
@@ -33,7 +33,10 @@ mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps" \
     "$data/xdg-desktop-portal/portals" "$data/dbus-1/services"
 
 # Replaced by renaming, so a DHD that is running is not written over.
-for program in dhd dhd-portal; do
+# dhd-root is what does one thing as administrator when you say so; polkit
+# asks for the password each time. It is an ordinary file of yours here,
+# with no special rights of its own.
+for program in dhd dhd-portal dhd-root; do
     cp "$here/target/release/$program" "$bin/$program.new"
     mv "$bin/$program.new" "$bin/$program"
 done
@@ -58,7 +61,7 @@ if [ -z "${DHD_SKIP_REFRESH:-}" ]; then
         gtk-update-icon-cache -q -t "$data/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
-echo "Installed dhd and dhd-portal in $bin"
+echo "Installed dhd, dhd-portal and dhd-root in $bin"
 case ":$PATH:" in
 *":$bin:"*) ;;
 *) echo "Note: $bin is not in your PATH." ;;

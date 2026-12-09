@@ -93,6 +93,7 @@ cargo build --release
 ./target/release/dhd            # or: dhd ~/Projects ~/Downloads   (a tab each)
 ```
 
+Doing what was refused as administrator needs polkit (`pkexec`) and a polkit agent.
 Preview extras, all optional: `ffmpegthumbnailer` (video), `pdftoppm` (PDF), `bsdtar`
 (archives). Drives need UDisks2; network places need gvfs or kio-fuse.
 

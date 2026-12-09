@@ -14,6 +14,7 @@ A Cargo workspace, 2024 edition, all `GPL-3.0-or-later`.
 | `dhd-plugin` | The Lua plugin host | only `mlua` |
 | `dhd` | The window: the `dhd` program, built on iced | the three above |
 | `dhd-portal` | The `dhd-portal` program: Open/Save dialogs and "Show in folder" over D-Bus | no other DHD crate |
+| `dhd-root` | The `dhd-root` program: one file operation done as the administrator | only `dhd-core` |
 
 The rules these keep:
 
@@ -26,6 +27,13 @@ The rules these keep:
 - **`dhd-portal` does not link the file manager.** It runs `dhd --pick` as a program. The file
   manager stays free of D-Bus, and a dialog that crashes cannot take the service down. See
   [File dialogs](File-dialogs.md).
+
+- **The window never runs as root.** What needs the administrator is one request, written
+  down and handed to `dhd-root`, which polkit starts (`pkexec`) after asking for the
+  password. The helper does that one thing and ends. It takes no arguments and reads no
+  config; a request with a line it does not understand is refused whole.
+  `dhd_core::elevated` has the request, how it is written, the helper's side and the
+  window's.
 
 If something needs both files and the window, the part that touches files goes in `dhd-core`
 as a plain function, and the window calls it.
@@ -344,7 +352,7 @@ cargo test -p dhd --release -- --ignored --nocapture measures_a_very_large_folde
 cargo fmt --all
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo build --release -p dhd -p dhd-portal
+cargo build --release -p dhd -p dhd-portal -p dhd-root
 ```
 
 All four clean. Then the paperwork, which is part of the change:

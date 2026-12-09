@@ -309,6 +309,17 @@ Pictures are made for pictures and drawings, PDFs (with `pdftoppm`) and videos (
 be read as a picture keeps its icon until it changes. `[general] thumbnails = false` in the
 config turns them all off.
 
+### "Do it as administrator?" and then nothing is done
+
+- **"Not done: it was not authorised. Is a polkit agent running?"** Something has to ask for
+  the password. KDE Plasma runs an agent itself. On niri, start one with the session, for
+  example `/usr/lib/polkit-kde-authentication-agent-1`.
+- **"pkexec was not found"**: install polkit.
+- **"dhd-root … is not installed beside dhd"**: the helper is a separate program, installed by
+  `dist/install.sh` and the package next to `dhd`. A `dhd` run straight from `target/` needs
+  `cargo build -p dhd-root` to have been run too.
+- **"Not done: the password was not given"**: the question was dismissed.
+
 ### No notification when a long copy ends
 
 DHD sends one only when its window is not the one in front and the job ran for `notify_after`

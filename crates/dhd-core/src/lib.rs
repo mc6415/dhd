@@ -7,6 +7,7 @@ pub mod apps;
 pub mod archive;
 pub mod bulk;
 pub mod devices;
+pub mod elevated;
 pub mod entry;
 pub mod error;
 pub mod frecency;

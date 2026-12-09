@@ -389,6 +389,42 @@ dialog and nothing changes.
 There is no changing the owner or the group, and a folder's switches change the folder alone,
 not what is inside it.
 
+## As administrator
+
+Some folders are not yours to change: `/etc`, `/usr`, another person's home. A paste, a new
+file or folder, a rename or a delete that is refused there for want of permission brings up a
+question: **Do it as administrator?**
+
+Say yes (`enter` or `y`) and your desktop asks for the administrator's password, as it does
+when you install software. Given it, that one operation is done, and the status bar says so:
+"Copied 1 item, as administrator". Say no (`n` or `esc`) and it stays refused.
+
+What to know:
+
+- **Only what was refused is done again.** Of ten files pasted where three were refused, the
+  three are what the administrator copies.
+- **It cannot be undone** with `u`. There is no trash for it either: moving to the trash is
+  never done as administrator, since the administrator's trash is not yours. To remove
+  something you may not, delete it for good (`D` / `shift+delete`), and say yes.
+- **What it makes belongs to the administrator**, as anything made in such a folder does.
+- **Nothing is replaced.** A paste that was told to replace what is in the way is not offered:
+  move or delete the old one first.
+- **The password is asked for every time.** DHD does not see it and keeps nothing.
+- Stopping works as for any long job (`ctrl+c` / `shift+esc`).
+
+DHD's window never runs as administrator. The work is done by a small separate program,
+`dhd-root`, which is started through polkit (`pkexec`), does the one thing it was handed, and
+ends. So this needs polkit, and a polkit agent running to ask for the password: KDE Plasma
+has one; on niri start one yourself (`polkit-kde-agent`, `polkit-gnome` or the like).
+
+Not offered: anything in the trash, extracting and compressing, links, and renaming several
+at once. To never be asked:
+
+```toml
+[general]
+offer_admin = false
+```
+
 ## Long jobs
 
 Copying, moving, deleting, extracting and compressing run in the background, so the window

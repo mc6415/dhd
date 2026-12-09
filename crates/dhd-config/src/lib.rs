@@ -160,6 +160,9 @@ pub struct General {
     pub notify: bool,
     /// How many seconds an operation must have run to be worth one.
     pub notify_after: u64,
+    /// Whether something refused for want of permission is offered to be
+    /// done as the administrator.
+    pub offer_admin: bool,
     /// Whether the size column says what each folder holds, added up in
     /// the background.
     pub folder_sizes: bool,
@@ -207,6 +210,7 @@ impl Default for General {
             clipboard: true,
             notify: true,
             notify_after: 5,
+            offer_admin: true,
             folder_sizes: true,
             thumbnails: true,
             archives: Archives::Browse,

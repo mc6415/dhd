@@ -66,6 +66,7 @@ start: everything under `[window]`, and turning `drag_and_drop` off.
 | `notify` | true/false | `true` | Ask the desktop to show a notification when a copy, a move or any other operation finishes while DHD's window is not the one in front. See [Files and folders](Files-and-folders.md#while-it-runs). |
 | `notify_after` | whole number, seconds | `5` | An operation must have run at least this long to send one. `0` sends one for every operation that ends out of sight. |
 | `thumbnails` | true/false | `true` | The grid shows pictures of what files hold, kept in `~/.cache/thumbnails`, which other file managers and viewers share. `false` shows icons only. See [Getting around](Getting-around.md#the-grid). |
+| `offer_admin` | true/false | `true` | When something is refused for want of permission, DHD asks whether to do it as administrator. `false` only reports the refusal. See [Files and folders](Files-and-folders.md#as-administrator). |
 | `folder_sizes` | true/false | `true` | The size column says what each folder holds, added up in the background. `false` shows a dash for folders. See [Getting around](Getting-around.md#folder-sizes). |
 | `archives` | `"browse"`, `"open"` | `"browse"` | What opening an archive does. `"browse"` goes inside it as into a folder, to look round and copy things out; `"open"` starts the desktop's application for archives. See [Files and folders](Files-and-folders.md#looking-inside-an-archive). |
 

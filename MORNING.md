@@ -629,3 +629,11 @@ Built in the order in `BRIEF.md`, one commit each, not pushed. Choices of mine a
   right starting size, and whether `h`/`l` changing meaning in a grid feels right or wrong.
   Thumbnails land in `~/.cache/thumbnails`, shared with Dolphin; a folder Dolphin has already
   seen should fill in at once.
+- **As administrator** (done, **untested for real**: I ran nothing as root). To try: run
+  `dist/install.sh` (it now installs `dhd-root` too), then in DHD copy a file, go to `/etc`
+  (or any root-owned folder), paste. You should get "Do it as administrator?", then Plasma's
+  password prompt, then "Copied 1 item, as administrator". Then delete it with `D` the same
+  way. Things I could not check: that `pkexec` finds an agent, what the prompt says, and
+  that stopping a long copy as administrator works. On niri you need a polkit agent running.
+  The helper was tested end to end as an ordinary user, and the question and its answers
+  with a stand-in for polkit.

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/dhd-core", "crates/dhd-config", "crates/dhd-plugin",
-    "crates/dhd-portal", "crates/dhd"]
+    "crates/dhd-portal", "crates/dhd-root", "crates/dhd"]
 
 [workspace.package]
 version = "0.1.0"

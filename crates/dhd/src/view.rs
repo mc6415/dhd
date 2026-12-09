@@ -156,6 +156,23 @@ impl App {
             (None, Some(Prompt::Run { path, runnable })) => {
                 layers = layers.push(self.run_overlay(path, runnable));
             }
+            (None, Some(Prompt::Admin { request, .. })) => {
+                layers = layers.push(
+                    self.question(
+                        "Do it as administrator?".to_string(),
+                        "You are not allowed to do this here. Your desktop will ask for \
+                         the administrator's password, and this one thing will be done. \
+                         It cannot be undone from here, and what it makes belongs to the \
+                         administrator."
+                            .to_string(),
+                        crate::app::describe(request),
+                        vec![
+                            ("No", "n", Message::AdminAnswer(false)),
+                            ("As administrator", "enter", Message::AdminAnswer(true)),
+                        ],
+                    ),
+                );
+            }
             (
                 None,
                 Some(Prompt::Clash {
@@ -1813,6 +1830,7 @@ impl App {
             Some(Prompt::Run { path, .. }) => self
                 .words(&asking, format!("Run {}?", crate::app::bookmark_name(path)))
                 .into(),
+            Some(Prompt::Admin { .. }) => self.words(&asking, "Do it as administrator?").into(),
             // Asked in a dialog over the window too.
             Some(Prompt::Clash { clashing, .. }) => self
                 .words(

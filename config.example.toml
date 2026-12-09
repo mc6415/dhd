@@ -51,6 +51,10 @@ clipboard = true
 # operation that ends out of sight.
 notify = true
 notify_after = 5
+# When something is refused for want of permission (a paste into /etc, say),
+# DHD asks whether to do it as administrator; your desktop then asks for the
+# password, and that one thing is done. false only reports the refusal.
+offer_admin = true
 # The size column says what each folder holds, added up in the background a
 # folder at a time. false leaves a dash there, as for a link to a folder.
 folder_sizes = true

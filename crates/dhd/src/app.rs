@@ -11,6 +11,7 @@ use dhd_config::{
 use dhd_core::archive;
 use dhd_core::bulk::{self, Planned};
 use dhd_core::devices::Volume;
+use dhd_core::elevated::{self, Request};
 use dhd_core::frecency::{self, Frecency};
 use dhd_core::fuzzy::Fuzzy;
 use dhd_core::goto;
@@ -113,6 +114,8 @@ pub enum Message {
     /// An answer to "run this program?" from its dialog: how to run it, or
     /// not to.
     RunAnswer(Option<RunAs>),
+    /// An answer to "do it as administrator?" from its dialog.
+    AdminAnswer(bool),
     RowOpened {
         browser: BrowserId,
         index: usize,
@@ -393,6 +396,12 @@ pub enum Prompt {
         paths: Vec<PathBuf>,
         everything: bool,
     },
+    /// Asking whether to do, as the administrator, what was refused.
+    Admin {
+        request: Request,
+        /// What was said when it was refused.
+        why: String,
+    },
     /// Asking whether to run the program that was opened, and how.
     Run {
         path: PathBuf,
@@ -496,6 +505,48 @@ enum Op {
         step: Undo,
         redo: bool,
     },
+    /// Something that was refused, done as the administrator by the
+    /// helper that polkit starts.
+    AsAdmin(Request),
+}
+
+/// The sources of an operation that failed for want of permission.
+fn denied(report: &ops::Report) -> Vec<PathBuf> {
+    report
+        .failed
+        .iter()
+        .filter(|(_, error)| elevated::is_denied(error))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// What a request does, said to whoever is asked to allow it.
+pub(crate) fn describe(request: &Request) -> String {
+    let home = home_dir();
+    let place = |path: &Path| format::tilde(path, home.as_deref());
+    let things = |paths: &[PathBuf]| match paths {
+        [one] => place(one),
+        many => count(many.len(), "item"),
+    };
+    match request {
+        Request::Copy { sources, dest, .. } => {
+            format!("Copy {} into {}", things(sources), place(dest))
+        }
+        Request::Move { sources, dest, .. } => {
+            format!("Move {} into {}", things(sources), place(dest))
+        }
+        Request::Delete(paths) => format!("Delete {} for good", things(paths)),
+        Request::Rename { path, name } => format!("Rename {} to {name}", place(path)),
+        Request::Create {
+            parent,
+            name,
+            folder,
+        } => format!(
+            "Make the {} {name} in {}",
+            if *folder { "folder" } else { "file" },
+            place(parent)
+        ),
+    }
 }
 
 /// An operation that is running in the background.
@@ -578,6 +629,9 @@ pub struct OpDone {
     undo: Option<(&'static str, Undo)>,
     /// Whether it was something new, or an undo or a redo of something.
     turn: Turn,
+    /// What of it was refused for want of permission, as something the
+    /// administrator could do: it is offered.
+    refused: Option<Request>,
 }
 
 /// What an operation was, which decides where its way back is kept.
@@ -615,6 +669,12 @@ impl OpDone {
         self
     }
 
+    /// Notes what of the operation was refused for want of permission.
+    fn refusing(mut self, refused: Option<Request>) -> Self {
+        self.refused = refused;
+        self
+    }
+
     /// Notes how the operation can be taken back, if it did anything.
     fn undoable(mut self, what: &'static str, undo: Option<Undo>) -> Self {
         self.undo = undo
@@ -636,6 +696,11 @@ impl Op {
             Op::Delete(_) | Op::Purge(_) => "Deleting",
             Op::Rename { .. } | Op::BulkRename(_) => "Renaming",
             Op::NewDir { .. } | Op::NewFile { .. } => "Creating",
+            Op::AsAdmin(Request::Copy { .. }) => "Copying",
+            Op::AsAdmin(Request::Move { .. }) => "Moving",
+            Op::AsAdmin(Request::Delete(_)) => "Deleting",
+            Op::AsAdmin(Request::Rename { .. }) => "Renaming",
+            Op::AsAdmin(Request::Create { .. }) => "Creating",
             Op::Extract(_) | Op::ExtractTrash(_) | Op::ExtractTo { .. } => "Extracting",
             Op::Compress { .. } => "Compressing",
             Op::Undo { redo: false, .. } => "Undoing",
@@ -664,6 +729,15 @@ impl Op {
             Op::NewDir { parent, .. } | Op::NewFile { parent, .. } => vec![parent.clone()],
             // Names change, sizes do not.
             Op::Rename { .. } | Op::BulkRename(_) => Vec::new(),
+            Op::AsAdmin(Request::Copy { sources, dest, .. })
+            | Op::AsAdmin(Request::Move { sources, dest, .. }) => sources
+                .iter()
+                .chain(std::iter::once(dest))
+                .cloned()
+                .collect(),
+            Op::AsAdmin(Request::Delete(paths)) => paths.clone(),
+            Op::AsAdmin(Request::Create { parent, .. }) => vec![parent.clone()],
+            Op::AsAdmin(Request::Rename { .. }) => Vec::new(),
             // Where things go back to is known only to the bin.
             Op::PutBack(_) | Op::Undo { .. } => return Touched::Anything,
         })
@@ -689,6 +763,7 @@ impl Op {
                 .count(),
             Op::Rename { .. } | Op::NewDir { .. } | Op::NewFile { .. } | Op::Compress { .. } => 1,
             Op::Undo { step, .. } => step.len(),
+            Op::AsAdmin(request) => request.total(),
         }
     }
 
@@ -712,6 +787,7 @@ impl Op {
                 cut_sources: Vec::new(),
                 undo: None,
                 turn: Turn::Fresh,
+                refused: None,
             }
         };
         let single = |result: dhd_core::Result<PathBuf>, verb: &str| match result {
@@ -727,6 +803,7 @@ impl Op {
                 cut_sources: Vec::new(),
                 undo: None,
                 turn: Turn::Fresh,
+                refused: None,
             },
             Err(error) => OpDone {
                 job: 0,
@@ -737,6 +814,7 @@ impl Op {
                 cut_sources: Vec::new(),
                 undo: None,
                 turn: Turn::Fresh,
+                refused: None,
             },
         };
         // What a single thing made is taken back by binning it.
@@ -774,13 +852,21 @@ impl Op {
                         cut_sources: Vec::new(),
                         undo: None,
                         turn: Turn::Fresh,
+                        refused: None,
                     }
                     .undoable(
                         if folder { "new folder" } else { "new file" },
                         Some(Undo::Discard(vec![created.top])),
                     )
                 }
-                Err(error) => single(Err(error), "Created"),
+                Err(error) => {
+                    let refused = elevated::is_denied(&error).then(|| Request::Create {
+                        parent: parent.to_path_buf(),
+                        name: name.to_string(),
+                        folder,
+                    });
+                    single(Err(error), "Created").refusing(refused)
+                }
             };
 
         match self {
@@ -794,9 +880,19 @@ impl Op {
                 // was there before and stays.
                 let undo = Undo::Discard(report.made.clone());
                 let (replaced, left) = (report.replaced.len(), report.skipped.len());
+                // Replacing is not for the administrator: what was in the
+                // way would have no bin to go to.
+                let refused = Some(denied(&report))
+                    .filter(|sources| !sources.is_empty() && clash != ops::Clash::Replace)
+                    .map(|sources| Request::Copy {
+                        sources,
+                        dest: dest.clone(),
+                        keep_both: clash == ops::Clash::KeepBoth,
+                    });
                 batch("Copied", report, false)
                     .with_clashes(clash, replaced, left)
                     .undoable("copy", Some(undo))
+                    .refusing(refused)
             }
             Op::Move {
                 sources,
@@ -806,9 +902,17 @@ impl Op {
                 let report = ops::move_into_with(&sources, &dest, clash, bin, control);
                 let undo = Undo::of_moves(&report);
                 let (replaced, left) = (report.replaced.len(), report.skipped.len());
+                let refused = Some(denied(&report))
+                    .filter(|sources| !sources.is_empty() && clash != ops::Clash::Replace)
+                    .map(|sources| Request::Move {
+                        sources,
+                        dest: dest.clone(),
+                        keep_both: clash == ops::Clash::KeepBoth,
+                    });
                 let mut done = batch("Moved", report, true)
                     .with_clashes(clash, replaced, left)
-                    .undoable("move", undo);
+                    .undoable("move", undo)
+                    .refusing(refused);
                 if done.consumed_cut {
                     done.cut_sources = sources;
                 }
@@ -844,7 +948,13 @@ impl Op {
                 batch("Trashed", report, false).undoable("trash", Some(undo))
             }
             // Gone for good: there is nothing to take back.
-            Op::Delete(paths) => batch("Deleted", ops::delete(&paths, control), false),
+            Op::Delete(paths) => {
+                let report = ops::delete(&paths, control);
+                let refused = Some(denied(&report))
+                    .filter(|paths| !paths.is_empty())
+                    .map(Request::Delete);
+                batch("Deleted", report, false).refusing(refused)
+            }
             Op::Rename { path, name } => {
                 let renamed = ops::rename(&path, &name);
                 let undo = renamed
@@ -852,7 +962,46 @@ impl Op {
                     .ok()
                     .filter(|now| **now != path)
                     .map(|now| Undo::MoveBack(vec![(now.clone(), path.clone())]));
-                single(renamed, "Renamed to").undoable("rename", undo)
+                let refused = renamed
+                    .as_ref()
+                    .err()
+                    .filter(|error| elevated::is_denied(error))
+                    .map(|_| Request::Rename {
+                        path: path.clone(),
+                        name: name.clone(),
+                    });
+                single(renamed, "Renamed to")
+                    .undoable("rename", undo)
+                    .refusing(refused)
+            }
+            Op::AsAdmin(request) => {
+                let report = as_administrator(&request, control);
+                let (verb, is_cut) = match &request {
+                    Request::Copy { .. } => ("Copied", false),
+                    Request::Move { .. } => ("Moved", true),
+                    Request::Delete(_) => ("Deleted", false),
+                    Request::Rename { .. } => ("Renamed", false),
+                    Request::Create { .. } => ("Created", false),
+                };
+                let clean = report.is_clean() && !report.cancelled;
+                let did = !report.done.is_empty();
+                let left = report.skipped.len();
+                let mut done = batch(verb, report, is_cut);
+                if did {
+                    done.message.push_str(if clean {
+                        ", as administrator"
+                    } else {
+                        " (as administrator)"
+                    });
+                }
+                if left > 0 {
+                    done.message
+                        .push_str(&format!(", {} already there", count(left, "item")));
+                }
+                if let (true, Request::Move { sources, .. }) = (done.consumed_cut, request) {
+                    done.cut_sources = sources;
+                }
+                done
             }
             Op::BulkRename(plan) => {
                 let report = bulk::apply(&plan, control);
@@ -951,6 +1100,7 @@ impl Op {
                     // The way back from this, for the other list.
                     undo: step.inverse(&report).map(|back| (what, back)),
                     turn: if redo { Turn::Redone } else { Turn::Undone },
+                    refused: None,
                 }
             }
         }
@@ -1715,7 +1865,10 @@ impl App {
             // Enter held a moment too long on a program must not answer
             // the question it has just raised.
             Message::Key { repeat: true, .. }
-                if matches!(self.prompt, Some(Prompt::Run { .. } | Prompt::Clash { .. })) =>
+                if matches!(
+                    self.prompt,
+                    Some(Prompt::Run { .. } | Prompt::Clash { .. } | Prompt::Admin { .. })
+                ) =>
             {
                 Task::none()
             }
@@ -1945,6 +2098,20 @@ impl App {
                         ("failed", dhd_plugin::Detail::Flag(done.is_error)),
                     ],
                 );
+                // Refused for want of permission: the administrator could do
+                // it. Asked over the window, unless something else is being
+                // asked there already.
+                if let Some(request) = done.refused
+                    && self.config.general.offer_admin
+                    && self.prompt.is_none()
+                    && self.picker.is_none()
+                {
+                    self.pending.clear();
+                    self.prompt = Some(Prompt::Admin {
+                        request,
+                        why: done.message.clone(),
+                    });
+                }
                 self.status = Status {
                     text: done.message,
                     is_error: done.is_error,
@@ -2200,6 +2367,7 @@ impl App {
                     | Prompt::ConfirmPurge { .. }
                     | Prompt::Clash { .. }
                     | Prompt::Run { .. }
+                    | Prompt::Admin { .. }
                     | Prompt::Letter { .. }
                     | Prompt::BulkRename(_),
                 )
@@ -2261,6 +2429,7 @@ impl App {
                 self.menu = None;
                 Task::none()
             }
+            Message::AdminAnswer(yes) => self.answer_admin(yes),
             // A button of the "run this?" dialog, or a click outside it,
             // which is a no.
             Message::RunAnswer(Some(how)) => self.answer_run(how),
@@ -4523,6 +4692,21 @@ impl App {
         self.sorted()
     }
 
+    /// Takes the answer to "do it as administrator?": has the helper do
+    /// it, or leaves it refused.
+    fn answer_admin(&mut self, yes: bool) -> Task<Message> {
+        let Some(Prompt::Admin { request, why }) = self.prompt.take() else {
+            return Task::none();
+        };
+        if !yes {
+            // What was refused stays said.
+            self.status = Status::error(why);
+            return Task::none();
+        }
+        self.status = Status::info("Waiting for the administrator's password…");
+        self.spawn(Op::AsAdmin(request))
+    }
+
     /// How a folder is shown: as it was switched to with the keys, else as
     /// the config has folders shown.
     pub(crate) fn view_for(&self, folder: &Path) -> dhd_config::View {
@@ -4880,6 +5064,12 @@ impl App {
             }
             (Some(Prompt::Run { .. }), KeyName::Char('y' | 'Y') | KeyName::Enter) if plain => {
                 self.answer_run(RunAs::Itself)
+            }
+            (Some(Prompt::Admin { .. }), KeyName::Char('y' | 'Y') | KeyName::Enter) if plain => {
+                self.answer_admin(true)
+            }
+            (Some(Prompt::Admin { .. }), KeyName::Char('n' | 'N')) if plain => {
+                self.answer_admin(false)
             }
             (Some(Prompt::Clash { .. }), KeyName::Char('k' | 'K') | KeyName::Enter) if plain => {
                 self.answer_clash(Some(ops::Clash::KeepBoth))
@@ -6000,6 +6190,10 @@ impl App {
                 self.prompt = Some(asked);
                 self.answer_run(RunAs::Itself)
             }
+            Some(asked @ Prompt::Admin { .. }) => {
+                self.prompt = Some(asked);
+                self.answer_admin(true)
+            }
             Some(Prompt::Rename { path, input }) => self.spawn(Op::Rename { path, name: input }),
             Some(Prompt::BulkRename(bulk)) => {
                 let (changing, problems) = bulk.counts();
@@ -6453,6 +6647,7 @@ impl App {
                     cut_sources: Vec::new(),
                     undo: None,
                     turn: Turn::Fresh,
+                    refused: None,
                 })
             },
             Message::OpDone,
@@ -8094,6 +8289,52 @@ fn clear_unpacked(all: &Path) {
             let _ = std::fs::remove_dir_all(folder.path());
         }
     }
+}
+
+/// Where the helper that works as the administrator is: beside this
+/// program, as both are installed.
+#[cfg(not(test))]
+fn admin_helper() -> Option<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("dhd-root")));
+    beside
+        .into_iter()
+        .chain([
+            PathBuf::from("/usr/lib/dhd/dhd-root"),
+            PathBuf::from("/usr/bin/dhd-root"),
+        ])
+        .find(|helper| helper.is_file())
+}
+
+/// Does something as the administrator: polkit asks for the password and
+/// starts the helper, which does this one thing and ends.
+#[cfg(not(test))]
+fn as_administrator(request: &Request, control: &Control) -> ops::Report {
+    let Some(helper) = admin_helper() else {
+        let mut report = ops::Report::default();
+        report.failed.push((
+            request.first_path().to_path_buf(),
+            dhd_core::Error::Tool(
+                "dhd-root, which does things as administrator, is not installed beside dhd"
+                    .to_string(),
+            ),
+        ));
+        return report;
+    };
+    let mut command = std::process::Command::new("pkexec");
+    // Without an agent to ask with, pkexec would ask on the terminal DHD
+    // was started from, where no one is looking.
+    command.arg("--disable-internal-agent").arg(helper);
+    elevated::ask(command, request, control)
+}
+
+/// Tests must never run anything as root, nor ask anyone for a password.
+/// There the request is written down, and done in the test's own process
+/// if the test stands for an administrator who says yes.
+#[cfg(test)]
+fn as_administrator(request: &Request, control: &Control) -> ops::Report {
+    tests::as_administrator(request, control)
 }
 
 /// Asks the desktop to show a notification.

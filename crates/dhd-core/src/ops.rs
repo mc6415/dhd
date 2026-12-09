@@ -33,6 +33,12 @@ impl Control {
         self.bytes.store(bytes, Ordering::Relaxed);
     }
 
+    /// Sets how many items have been dealt with: for an operation done
+    /// by another process, which says how far it has got.
+    pub(crate) fn set_items(&self, items: usize) {
+        self.items.store(items, Ordering::Relaxed);
+    }
+
     /// Counts one more item as dealt with.
     pub(crate) fn item_done(&self) {
         self.items.fetch_add(1, Ordering::Relaxed);

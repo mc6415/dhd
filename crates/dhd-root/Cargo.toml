@@ -1,0 +1,12 @@
+[package]
+name = "dhd-root"
+description = "DHD's helper for doing one file operation as the administrator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dhd-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

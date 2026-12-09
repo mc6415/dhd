@@ -21,6 +21,60 @@ pub(super) static CONNECTABLE: std::sync::Mutex<std::collections::BTreeMap<Strin
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// Devices and network folders the app asked to eject.
 pub(super) static EJECTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// What the app asked to have done as administrator, as it would be said
+/// in the dialog. Kept apart by each test's paths being its own.
+pub(super) static ASKED_AS_ADMIN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Folders where the administrator's password is given: under them, what
+/// is asked is done. Elsewhere the question is dismissed.
+pub(super) static ADMIN_OVER: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Stands in for polkit and the helper. Nothing runs as root: a test that
+/// has the password given gets the request done in its own process, after
+/// its locked folders are unlocked as only root could.
+pub(super) fn as_administrator(
+    request: &dhd_core::elevated::Request,
+    control: &Control,
+) -> ops::Report {
+    use dhd_core::elevated::Request;
+    use std::os::unix::fs::PermissionsExt;
+    ASKED_AS_ADMIN
+        .lock()
+        .unwrap()
+        .push(super::describe(request));
+    let granted = ADMIN_OVER
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|root| request.first_path().starts_with(root));
+    if !granted {
+        let mut report = ops::Report::default();
+        report.failed.push((
+            request.first_path().to_path_buf(),
+            dhd_core::Error::Tool("Not done: the password was not given".to_string()),
+        ));
+        return report;
+    }
+    let unlock = |folder: &Path| {
+        let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o755));
+    };
+    match request {
+        Request::Copy { sources, dest, .. } | Request::Move { sources, dest, .. } => {
+            unlock(dest);
+            sources
+                .iter()
+                .filter_map(|path| path.parent())
+                .for_each(unlock);
+        }
+        Request::Delete(paths) => paths
+            .iter()
+            .filter_map(|path| path.parent())
+            .for_each(unlock),
+        Request::Rename { path, .. } => path.parent().into_iter().for_each(unlock),
+        Request::Create { parent, .. } => unlock(parent),
+    }
+    request.perform(control)
+}
+
 /// Devices that refuse to be ejected: something is using them.
 pub(super) static STUCK: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
@@ -7242,6 +7296,173 @@ fn menu_titles_after(h: &mut Harness, keys: &str) -> Vec<String> {
     let titles = menu_titles(h);
     h.keys("esc");
     titles
+}
+
+/// Makes a folder that may be read but not changed, as one of root's is
+/// to everyone else.
+fn lock(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+}
+
+/// What was asked of the administrator about things under `root`.
+fn asked_as_admin(root: &Path) -> Vec<String> {
+    let root = root.display().to_string();
+    ASKED_AS_ADMIN
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|asked| asked.contains(&root))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn what_is_refused_is_offered_to_the_administrator() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    let locked = root.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("secret.txt"), "s").unwrap();
+    lock(&locked);
+    if fs::write(locked.join("probe"), "").is_ok() {
+        // Run as root, nothing is ever refused, and there is nothing to
+        // test.
+        return;
+    }
+    h.keys("ctrl+r");
+
+    // A paste into it is refused, and the question is asked.
+    h.cursor_to("one.txt");
+    h.keys("y");
+    h.cursor_to("locked");
+    h.keys("enter p");
+    assert!(matches!(h.app.prompt, Some(Prompt::Admin { .. })));
+    assert!(h.app.status.is_error);
+    assert!(
+        h.app.status.text.contains("1 failed"),
+        "{}",
+        h.app.status.text
+    );
+    let _ = h.app.view();
+    // No: it stays refused, and no one was asked for a password.
+    h.keys("n");
+    assert!(h.app.prompt.is_none());
+    assert!(h.app.status.is_error);
+    assert!(asked_as_admin(&root).is_empty());
+    assert_eq!(h.names(), ["secret.txt"]);
+
+    // Yes, and the password is not given: said, and not asked again.
+    h.keys("p enter");
+    assert_eq!(
+        asked_as_admin(&root),
+        [format!(
+            "Copy {} into {}",
+            root.join("one.txt").display(),
+            locked.display()
+        )]
+    );
+    assert!(h.app.prompt.is_none());
+    assert!(
+        h.app
+            .status
+            .text
+            .contains("Not done: the password was not given"),
+        "{}",
+        h.app.status.text
+    );
+    assert_eq!(h.names(), ["secret.txt"]);
+
+    // Given, it is done; and it is not something to undo.
+    ADMIN_OVER.lock().unwrap().push(root.clone());
+    let undoable = h.app.undo_stack.len();
+    h.keys("p y");
+    assert_eq!(h.app.status.text, "Copied 1 item, as administrator");
+    assert!(!h.app.status.is_error);
+    assert_eq!(h.names(), ["one.txt", "secret.txt"]);
+    assert_eq!(h.under_cursor(), "one.txt");
+    assert_eq!(h.app.undo_stack.len(), undoable);
+
+    // A new folder, a new name, and a deletion go the same way.
+    lock(&locked);
+    h.send(Message::Run(Action::NewDir));
+    h.send(Message::PromptInput("made".into()));
+    h.send(Message::PromptSubmit);
+    assert!(matches!(h.app.prompt, Some(Prompt::Admin { .. })));
+    assert!(!locked.join("made").exists());
+    h.keys("enter");
+    assert!(locked.join("made").is_dir());
+    assert_eq!(h.app.status.text, "Created 1 item, as administrator");
+    assert_eq!(h.under_cursor(), "made");
+
+    lock(&locked);
+    h.cursor_to("secret.txt");
+    h.send(Message::Run(Action::Rename));
+    h.send(Message::PromptInput("open.txt".into()));
+    h.send(Message::PromptSubmit);
+    assert!(matches!(h.app.prompt, Some(Prompt::Admin { .. })));
+    h.keys("y");
+    assert_eq!(h.app.status.text, "Renamed 1 item, as administrator");
+    assert_eq!(h.names(), ["made", "one.txt", "open.txt"]);
+    assert_eq!(h.under_cursor(), "open.txt");
+
+    lock(&locked);
+    h.send(Message::Run(Action::Delete));
+    h.keys("y");
+    assert!(matches!(h.app.prompt, Some(Prompt::Admin { .. })));
+    assert!(locked.join("open.txt").exists());
+    h.keys("y");
+    assert_eq!(h.app.status.text, "Deleted 1 item, as administrator");
+    assert_eq!(h.names(), ["made", "one.txt"]);
+
+    // A cut that the administrator pasted is used up.
+    lock(&locked);
+    h.keys("h");
+    h.cursor_to("two.txt");
+    h.keys("x");
+    h.cursor_to("locked");
+    h.keys("enter p");
+    assert!(matches!(h.app.prompt, Some(Prompt::Admin { .. })));
+    assert!(h.app.yanked.is_some());
+    h.keys("y");
+    assert_eq!(h.app.status.text, "Moved 1 item, as administrator");
+    assert!(h.app.yanked.is_none());
+    assert!(!root.join("two.txt").exists());
+    assert_eq!(h.names(), ["made", "one.txt", "two.txt"]);
+    assert_eq!(asked_as_admin(&root).len(), 6);
+
+    // Told not to offer, the refusal is only reported.
+    lock(&locked);
+    h.write_config("[general]\noffer_admin = false\n");
+    h.keys("h");
+    h.cursor_to("three.tar.gz");
+    h.keys("y");
+    h.cursor_to("locked");
+    h.keys("enter p");
+    assert!(h.app.prompt.is_none());
+    assert!(h.app.status.is_error);
+    assert_eq!(asked_as_admin(&root).len(), 6);
+
+    // The folder is unlocked again, for the test's own tidying up.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn renders_screenshots_of_the_administrator_question() {
+    let mut h = Harness::new();
+    let locked = h.root.join("locked");
+    fs::create_dir(&locked).unwrap();
+    lock(&locked);
+    h.keys("ctrl+r");
+    h.cursor_to("one.txt");
+    h.keys("y");
+    h.cursor_to("locked");
+    h.keys("enter p");
+    shoot(&h, "admin-question");
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Writes a picture, for the grid to show small.

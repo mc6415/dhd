@@ -50,6 +50,7 @@ Optional, each for one thing. Without it, that thing is missing and the rest wor
 | `pdftoppm` (poppler) | previews of PDFs, and their pictures in the grid |
 | `ffmpegthumbnailer` | previews of videos, and their pictures in the grid |
 | `notify-send` (libnotify) | a notification when a long operation ends out of sight |
+| `pkexec` (polkit), and a polkit agent running | doing what was refused [as administrator](Files-and-folders.md#as-administrator) |
 | xdg-desktop-portal | Open/Save dialogs of other programs through DHD |
 | a terminal | "open a terminal here" and running a program in a terminal |
 | Matugen | colours that follow the wallpaper |
@@ -80,7 +81,7 @@ dist/install.sh --no-build  # install what is already in target/release
 
 | What | Where |
 | --- | --- |
-| `dhd`, `dhd-portal` | `~/.local/bin/` |
+| `dhd`, `dhd-portal`, `dhd-root` | `~/.local/bin/` |
 | the launcher entry | `~/.local/share/applications/dhd.desktop` |
 | the icon | `~/.local/share/icons/hicolor/scalable/apps/dhd.svg` |
 | the portal definition | `~/.local/share/xdg-desktop-portal/portals/dhd.portal` |
@@ -119,12 +120,13 @@ It builds from the checkout it sits in, with a target folder of its own so your
 file say how to point it at a published release instead, for a package repository or a
 distribution of your own.
 
-As well as the two programs, the launcher entry, the icon and the portal files, the package
+As well as the three programs, the launcher entry, the icon and the portal files, the package
 installs:
 
 | What | Where |
 | --- | --- |
 | the two switch scripts | `/usr/share/dhd/portal.sh`, `/usr/share/dhd/default-file-manager.sh` |
+| what polkit says when DHD asks for the administrator | `/usr/share/polkit-1/actions/org.dhd.root.policy` |
 | the Matugen template | `/usr/share/dhd/matugen/dhd.css` |
 | the README and the example config | `/usr/share/doc/dhd/` |
 | the licence | `/usr/share/licenses/dhd/LICENSE` |

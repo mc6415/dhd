@@ -18,7 +18,7 @@ for file in "$config"/*-portals.conf; do
 done
 "$here/default-file-manager.sh" disable
 
-rm -f "$prefix/bin/dhd" "$prefix/bin/dhd-portal" \
+rm -f "$prefix/bin/dhd" "$prefix/bin/dhd-portal" "$prefix/bin/dhd-root" \
     "$data/applications/dhd.desktop" \
     "$data/icons/hicolor/scalable/apps/dhd.svg" \
     "$data/xdg-desktop-portal/portals/dhd.portal" \
