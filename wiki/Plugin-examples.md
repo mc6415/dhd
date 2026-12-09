@@ -241,6 +241,10 @@ local tools = "Read,Glob,Grep"   -- what Claude may use
 Started from a desktop's menu, DHD may not have `~/.local/bin` on its `PATH`. If the plugin
 says Claude Code was not found though it is installed, give `claude` its whole path.
 
+If it says "this DHD is too old for claude.lua", the DHD that is running was built before
+plugins could leave a program running: build and install it again (`dist/install.sh`), and
+start it afresh.
+
 How it works:
 
 - The question is asked with `dhd.prompt`, and the program started with

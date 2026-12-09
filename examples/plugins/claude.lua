@@ -24,6 +24,12 @@
 --   y    copy the answer      ctrl+c  stop      esc  put it away
 -- `g A` brings the last answer back.
 
+-- A DHD from before plugins could leave a program running cannot do this,
+-- and says so here, not at the first question.
+if not (dhd.job and dhd.json) then
+    error("this DHD (" .. tostring(dhd.version) .. ") is too old for claude.lua: build and install it again", 0)
+end
+
 -- The program. A whole path, if it is not where DHD looks for programs:
 -- started from a desktop's menu, DHD may not have ~/.local/bin on its PATH.
 local claude = "claude"
