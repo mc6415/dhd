@@ -862,12 +862,11 @@ fn draws_the_theme_editor() {
 /// The size of the editor's window in the README's pictures.
 const README_WINDOW: (f32, f32) = (1440.0, 860.0);
 
-/// Draws the editor for the README, with its panel of controls scrolled
-/// this far down.
-fn shoot_for_readme(b: &mut Bench, name: &str, scrolled: f32) {
+/// Draws the editor at the size of the README's pictures, under this name,
+/// with its panel of controls scrolled this far down.
+fn shoot_scrolled(b: &mut Bench, name: &str, scrolled: f32) {
     use iced::mouse;
 
-    let name = format!("readme-editor{name}");
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
     fs::create_dir_all(&directory).unwrap();
     // An existing image would be compared against instead of replaced.
@@ -898,34 +897,71 @@ fn shoot_for_readme(b: &mut Bench, name: &str, scrolled: f32) {
     assert!(snapshot.matches_image(directory.join(name)).unwrap());
 }
 
-/// The pictures of the theme editor in the README. Run
-/// `dist/screenshots.sh`, which runs this and puts them where the README
-/// looks for them. None shows the properties of a file, which name its
-/// owner: the account that drew the picture.
+/// The picture of the theme editor in the README. Run
+/// `dist/screenshots.sh`, which runs this and puts it where the README
+/// looks for it. Neither this nor the moving pictures show the properties
+/// of a file, which name its owner: the account that drew the picture.
 #[test]
 #[ignore = "writes images for the README"]
 fn renders_the_theme_editor_for_the_readme() {
-    use dhd_config::Place;
-
     // A colour being changed, over a list with marks and a search in it.
     let mut b = Bench::with("", &[], Some("tokyo-night"));
     b.send(Msg::Show(Scene::Marked));
     b.send(Msg::Colour(4));
-    shoot_for_readme(&mut b, "", 0.0);
+    shoot_scrolled(&mut b, "readme-editor", 0.0);
+}
 
-    // Thin colours: the desktop behind the window, and a menu still solid.
+/// The moving pictures of the theme editor in the README: frames, which
+/// `dist/screenshots.sh` makes GIFs of. See [`crate::film`].
+#[test]
+#[ignore = "writes images for the README"]
+fn renders_the_theme_editor_moving_for_the_readme() {
+    use crate::film::Film;
+    use dhd_config::Place;
+
+    // Each colour's opacity for itself: the file list, then the bars, and
+    // a menu that stays solid over both.
     let mut b = Bench::with("", &[], Some("tokyo-night"));
-    b.send(Msg::Colour(1));
-    b.send(Msg::Opacity(0.55));
+    let mut film = Film::new("editor-see-through");
     b.send(Msg::Colour(0));
-    b.send(Msg::Opacity(0.7));
+    shoot_scrolled(&mut b, &film.frame(120), 0.0);
+    for step in 1..=5 {
+        b.send(Msg::Opacity(1.0 - step as f32 * 0.1));
+        shoot_scrolled(&mut b, &film.frame(if step == 5 { 110 } else { 22 }), 0.0);
+    }
+    b.send(Msg::Colour(1));
+    shoot_scrolled(&mut b, &film.frame(80), 0.0);
+    for step in 1..=6 {
+        b.send(Msg::Opacity(1.0 - step as f32 * 0.1));
+        shoot_scrolled(&mut b, &film.frame(if step == 6 { 130 } else { 22 }), 0.0);
+    }
     b.send(Msg::Show(Scene::Menu));
-    shoot_for_readme(&mut b, "-see-through", 0.0);
+    shoot_scrolled(&mut b, &film.frame(260), 0.0);
+    film.finish();
 
-    // The key hints put in another corner, with what put them there.
+    // Where things come up: the key hints round the window, then the
+    // command palette down it.
     let mut b = Bench::with("", &[], Some("catppuccin-mocha"));
-    b.send(Msg::Place(2, Place::Center));
-    b.send(Msg::Place(1, Place::Bottom));
-    b.send(Msg::Place(0, Place::TopLeft));
-    shoot_for_readme(&mut b, "-places", 4000.0);
+    let mut film = Film::new("editor-places");
+    b.send(Msg::Show(Scene::KeyHints));
+    shoot_scrolled(&mut b, &film.frame(130), 4000.0);
+    for place in [
+        Place::Bottom,
+        Place::BottomLeft,
+        Place::TopLeft,
+        Place::Top,
+        Place::TopRight,
+    ] {
+        b.send(Msg::Place(0, place));
+        shoot_scrolled(&mut b, &film.frame(85), 4000.0);
+    }
+    for place in [Place::Top, Place::Center, Place::Bottom] {
+        b.send(Msg::Place(2, place));
+        shoot_scrolled(
+            &mut b,
+            &film.frame(if place == Place::Bottom { 240 } else { 110 }),
+            4000.0,
+        );
+    }
+    film.finish();
 }

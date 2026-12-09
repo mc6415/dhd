@@ -7269,17 +7269,10 @@ fn renders_screenshots_for_the_readme() {
     h.cursor_to("dial.rs");
     shoot(&h, "hero");
 
-    // The keys that can follow one already pressed.
-    h.keys("g");
-    shoot(&h, "keys");
-    h.keys("esc");
-
-    // Finding a file, and the palette of everything there is to do.
+    // The palette of everything there is to do. (Finding a file and the
+    // keys that can follow one already pressed are moving pictures.)
     h.send(Message::GoTo(home(&h).join("Projects/dialer")));
-    h.keys("f");
-    h.send(Message::PickerInput("dial".into()));
-    shoot(&h, "find");
-    h.keys("esc :");
+    h.keys(":");
     h.send(Message::PickerInput("tab".into()));
     shoot(&h, "palette");
     h.keys("esc");
@@ -7320,6 +7313,69 @@ fn renders_screenshots_for_the_readme() {
         h.cursor_to("dial.rs");
         shoot(&h, &format!("theme-{theme}"));
     }
+    HOME.with_borrow_mut(|at| *at = None);
+}
+
+/// The moving pictures in the README: frames, which `dist/screenshots.sh`
+/// makes GIFs of. See [`crate::film`].
+#[test]
+#[ignore = "writes images for a person to look at"]
+fn renders_moving_pictures_for_the_readme() {
+    use crate::film::Film;
+
+    let home = |h: &Harness| h.root.join("home");
+    let shoot = |h: &Harness, film: &mut Film, hundredths: u32| {
+        shoot_sized(h, &film.frame(hundredths), README_WINDOW);
+    };
+
+    // Finding a file: the list narrows as its name is typed.
+    let mut h = readme_scene("single");
+    h.send(Message::GoTo(home(&h).join("Projects/dialer")));
+    let mut film = Film::new("find");
+    shoot(&h, &mut film, 110);
+    h.keys("f");
+    shoot(&h, &mut film, 90);
+    for typed in ["d", "di", "dia", "dial"] {
+        h.send(Message::PickerInput(typed.into()));
+        shoot(&h, &mut film, if typed == "dial" { 130 } else { 45 });
+    }
+    h.send(Message::PickerSubmit);
+    h.app.status = Status::default();
+    shoot(&h, &mut film, 260);
+    film.finish();
+
+    // Keys that say what can follow them: sorting, then going home.
+    let mut h = readme_scene("single");
+    h.cursor_to("dial.rs");
+    let mut film = Film::new("keys");
+    shoot(&h, &mut film, 110);
+    h.keys(",");
+    shoot(&h, &mut film, 220);
+    h.keys("s");
+    shoot(&h, &mut film, 170);
+    h.keys("g");
+    shoot(&h, &mut film, 220);
+    h.keys("h");
+    shoot(&h, &mut film, 260);
+    film.finish();
+
+    // Trying themes on: the window changes as the list is moved through.
+    let mut h = readme_scene("single");
+    h.cursor_to("chevron.rs");
+    h.keys("space");
+    h.cursor_to("dial.rs");
+    let mut film = Film::new("themes");
+    shoot(&h, &mut film, 110);
+    h.keys("T");
+    shoot(&h, &mut film, 100);
+    for _ in 0..9 {
+        h.keys("down");
+        shoot(&h, &mut film, 95);
+    }
+    h.send(Message::PickerSubmit);
+    h.app.status = Status::default();
+    shoot(&h, &mut film, 240);
+    film.finish();
     HOME.with_borrow_mut(|at| *at = None);
 }
 

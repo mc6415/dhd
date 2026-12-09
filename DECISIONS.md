@@ -1358,3 +1358,26 @@ Asked for. **(Claude)** for which and how.
 - Their corners are left square. The editor has the desktop's own frame, and what is drawn
   is the inside of it.
 - None shows the properties dialog, which names the file's owner: the account that drew it.
+
+## Moving pictures in the README (2026-12-09)
+
+Asked: "Are you able to make gifs in a headless window? If so could we add some gifs showing
+features that would be better shown like that?" Yes, and five were added. **(Claude)** for
+which and how.
+
+- **A film is frames.** A test puts the window in one state after another and draws each
+  (`crate::film`, test-only), with a list of how long each frame is shown.
+  `dist/screenshots.sh` makes a GIF of each with ffmpeg, which it now needs as well as
+  ImageMagick. So they are drawn from the code like the stills, with no window, and anyone
+  can draw them again.
+- **What they cannot show:** a pointer, typing as it happens, anything that glides. A frame
+  is the window after something was done to it.
+- **The five:** finding a file as its name is typed, keys that say what can follow them,
+  trying themes on, and in the theme editor the opacity of two colours and where things
+  come up. Two replace stills in "A look round" (finding, keys) and two replace the
+  editor's smaller stills; the themes one is new.
+- **ffmpeg, one palette a film, a regular dither.** ImageMagick's GIFs were smaller for flat
+  frames but broke the sample wallpaper's gradients into bands; ffmpeg's were clean there
+  and close in size. 1000 pixels wide; between 0.4 and 0.9 MB each, 2.7 MB together.
+- **Rounded corners are cut out as in the stills**, with GIF's all-or-nothing transparency.
+- The stills were redrawn by the same run of the script, so they are of today's code.

@@ -29,7 +29,7 @@ Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best
 <table>
   <tr>
     <td width="50%">
-      <img src="assets/screenshots/find.png" alt="A list over the window with 'dial' typed and two matching files, the matched letters lit">
+      <img src="assets/screenshots/find.gif" alt="Moving: a list of every file under the folder comes up, 'dial' is typed a letter at a time and the list narrows to two files with the matched letters lit, and the window goes to the first">
       <p><b>Find a file</b> under the folder you are in by typing bits of its name (<kbd>f</kbd>).</p>
     </td>
     <td width="50%">
@@ -39,8 +39,8 @@ Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best
   </tr>
   <tr>
     <td>
-      <img src="assets/screenshots/keys.png" alt="A panel at the foot of the window listing the keys that can follow g, each with what it does">
-      <p><b>Keys that explain themselves</b>: press the first of two and DHD shows what can follow.</p>
+      <img src="assets/screenshots/keys.gif" alt="Moving: a comma is pressed and a panel lists the keys that can follow it, s sorts the list by size; then g is pressed, the panel lists what can follow that, and h goes to the home folder">
+      <p><b>Keys that explain themselves</b>: press the first of two and DHD shows what can follow. Here <kbd>,</kbd> <kbd>s</kbd> sorts by size and <kbd>g</kbd> <kbd>h</kbd> goes home.</p>
     </td>
     <td>
       <img src="assets/screenshots/picture.png" alt="A Pictures folder with an SVG under the cursor and the drawing shown in the preview pane">
@@ -61,6 +61,12 @@ Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best
 
 ### In other colours
 
+<p align="center">
+  <img src="assets/screenshots/themes.gif" width="80%" alt="Moving: the theme picker is opened and stepped down through nine themes, the whole window changing colour with each, and the last is kept">
+</p>
+
+<kbd>T</kbd> tries each theme on as you move through the list, and <kbd>enter</kbd> keeps one.
+
 <table>
   <tr>
     <td width="33%"><img src="assets/screenshots/theme-catppuccin-mocha.png" alt="DHD in the Catppuccin Mocha theme"><p align="center">catppuccin-mocha</p></td>
@@ -74,11 +80,11 @@ Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best
   </tr>
 </table>
 
-Six of the thirteen; the first picture on this page is `dhd-dark`. `T` chooses among them with
-a live preview, and [a theme of your own](#themes) is a few lines of CSS.
+Six of the thirteen; the first picture on this page is `dhd-dark`. [A theme of your
+own](#themes) is a few lines of CSS, or a few minutes in the theme editor.
 
-The pictures are drawn by the test suite from the same code that draws the window, of a
-pretend home folder. `dist/screenshots.sh` draws them again.
+The pictures, moving ones included, are drawn by the test suite from the same code that draws
+the window, of a pretend home folder. `dist/screenshots.sh` draws them again.
 
 `BRIEF.md` is the plan, `DECISIONS.md` the choices made while building it.
 
@@ -221,11 +227,11 @@ one side; a sample window wearing them on the other. Or write one by hand.
 <table>
   <tr>
     <td width="50%">
-      <img src="assets/screenshots/editor-see-through.png" alt="The editor with the background at 70% opacity: a sunset wallpaper shows through the sample window's file list and bars, and the right-click menu over it is solid">
+      <img src="assets/screenshots/editor-see-through.gif" alt="Moving: the background's opacity slider is drawn down and a sunset wallpaper shows through the sample's file list; then the surface's, and it shows through the bars as well; then a right-click menu comes up, solid over both">
       <p><b>See-through</b>: every colour has an opacity of its own, and menus stay solid. The sample sits on a pretend wallpaper.</p>
     </td>
     <td width="50%">
-      <img src="assets/screenshots/editor-places.png" alt="The foot of the editor's controls: three little windows of nine places, for the key hints, progress and commands, with the key hints showing in the top left of the sample">
+      <img src="assets/screenshots/editor-places.gif" alt="Moving: in the editor's little window of nine places the key hints are sent along the foot of the sample window and round its top, and then the command palette down its middle">
       <p><b>Where things come up</b>: click one of nine places for the key hints, the progress list and the command palette.</p>
     </td>
   </tr>
