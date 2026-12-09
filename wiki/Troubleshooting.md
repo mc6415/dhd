@@ -133,7 +133,57 @@ A theme name that does not exist is reported with the names that do; `dhd --them
 ### A colour or font from my theme is not applied
 
 Anything written under `[theme]` in the config wins over the theme. Look for a colour, `font`,
-`font_size`, `row_height` or `radius` pinned there.
+`font_size`, `row_height`, `radius`, `blur` or a `…_position` pinned there. The [theme
+editor](Themes.md#the-theme-editor) lists what your config pins.
+
+### A see-through theme is solid
+
+A window is see-through or solid from the moment it opens, and cannot change after.
+
+- **Picked in a window that opened solid**, a see-through theme is drawn solid there and the
+  status bar says so. Open a new window, or restart DHD.
+- **The config may pin the colour solid.** A `background` or `surface` written under
+  `[theme]` wins over the theme's.
+- **Each area has its own colour.** Lowering the background's opacity clears the file list
+  only; the header, sidebar, preview and status bar are the surface. See [See-through
+  windows](Themes.md#see-through-windows).
+- With the desktop's own title bar (`decorations = true`), the title bar is the desktop's
+  and stays as it draws it.
+
+### Nothing is blurred behind a see-through window
+
+The blur is the desktop's, done for windows that ask. DHD asks unless `blur = false` is
+under `[theme]` or the theme says `--blur: off`.
+
+- **KDE Plasma:** the Blur effect must be on, under System Settings, Desktop Effects. Its
+  strength is set there too.
+- **niri:** 26.04 or later. How strong it is belongs to the `blur { }` section of niri's
+  config.
+- **Elsewhere** the desktop has to offer `ext-background-effect-v1`. Where it does not,
+  nothing is blurred and nothing is said. `wayland-info | grep background_effect` shows
+  whether yours does.
+
+In the [theme editor](Themes.md#the-theme-editor) the sample's wallpaper is a drawing, made
+soft or sharp to match: it is not your desktop's blur.
+
+### A block of colour shows behind a see-through window on niri
+
+niri draws the focus ring or border as a block behind the whole window unless told
+otherwise, and a see-through window shows it. `prefer-no-csd` in niri's config, or a window
+rule with `draw-border-with-background false`, draws it around the window only.
+
+### A menu or a dialog is hard to read over the files
+
+What floats over the window has a colour of its own, `--popup` (`popup` under `[theme]`,
+"Popups" in the theme editor). Out of the box it is the surface made solid. If your theme
+or config gives it a thin colour, the files show through it, and the desktop's blur does not
+reach it: make it more solid.
+
+### The key hints or the command palette are in the way
+
+They can be moved, and so can the list of running operations: `hints_position`,
+`picker_position` and `jobs_position` under `[theme]`, or in the theme editor. See [Where
+things come up](Themes.md#where-things-come-up).
 
 ### The theme I picked is not the one I get
 

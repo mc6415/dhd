@@ -210,8 +210,9 @@ keymap. Press a prefix key such as `g` and wait a moment to see what can follow 
 
 ## Themes
 
-`dhd-theme` (or `dhd --theme-editor`) opens the theme editor: the colours, font and sizes on
-one side, a sample window wearing them on the other. Or write one by hand.
+`dhd-theme` (or `dhd --theme-editor`) opens the theme editor: the colours with an opacity
+for each, the font and sizes, and where the key hints and the command palette come up, on
+one side; a sample window wearing them on the other. Or write one by hand.
 
 A theme is a CSS file of custom properties:
 
@@ -237,17 +238,28 @@ Those three are enough. Everything a theme can set:
 | `--search` | behind the part of a name that matches a search |
 | `--border` | the lines between panes |
 | `--danger` | errors and destructive prompts |
+| `--popup` | what floats over the window: menus, dialogs, the command palette, key hints |
 | `--font`, `--font-size`, `--row-height` | the font and the density of the list |
 | `--radius` | how round highlights and buttons are; `0` is square |
 | `--syntax` | the colours for code in the preview, by name |
+| `--hints-position`, `--jobs-position`, `--picker-position` | where the key hints, the running operations and the command palette come up: `top-left`, `bottom`, `center` and so on |
+| `--blur` | `off` to leave the desktop sharp behind a see-through window |
 
 Icons are DHD's own drawings, tinted by the theme. `icons = "desktop"` under `[theme]` in the
 config uses your desktop's icon theme for files, folders and places instead, and
 `icons = "Papirus"` any installed theme by name. A theme can name the icons that go with it,
 `--icons: Papirus;`, which the config's word overrides.
 
-Colours left out are mixed from the three that are there. Colours may be `#rgb`, `#rrggbb`,
-`rgb()`, `rgba()` or `hsl()`. `var(--name)` works, so a file can define its own palette and
+Colours left out are worked out from the three that are there. Colours may be `#rgb`,
+`#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()` or `hsl()`.
+
+**See-through windows.** A colour that is not solid lets what is under it show:
+`--background: #1a1b26cc` clears the file list to the desktop, `--surface` the header,
+sidebar, preview and status bar, each for itself. The desktop blurs what shows where it can
+(KWin, niri 26.04 and later). Menus and dialogs stay solid unless `--popup` says otherwise.
+[Themes](wiki/Themes.md#see-through-windows) has the detail.
+
+ `var(--name)` works, so a file can define its own palette and
 refer to it, and so does `@import`. GTK's `@define-color` lines under libadwaita's names are
 read too, so a colour file made for GTK 4 is a DHD theme as it stands.
 
@@ -259,8 +271,8 @@ Where they go and how to pick one:
   config. Theme files are reread as you save them.
 - `name = "auto"`, the default, follows the desktop: `~/.config/dhd/theme.css` if there is one,
   else the GTK 4 colours in `~/.config/gtk-4.0/gtk.css`, else the built-in `dhd-dark`.
-- Anything written under `[theme]` in the config (a colour, the font, a size) wins over the
-  theme, so you can pin your font across all of them.
+- Anything written under `[theme]` in the config (a colour, the font, a size, where the key
+  hints come up) wins over the theme, so you can pin your font across all of them.
 
 Built in: `dhd-dark`, `dhd-light`, `catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark`,
 `gruvbox-light`, `nord`, `tokyo-night`, `dracula`, `rose-pine`, `solarized-dark`,
@@ -295,7 +307,8 @@ at a time with ordinary CSS rules:
 - A selector, state or property DHD does not have is said in the status bar, with the file and
   line; the rest of the theme still applies. Spare custom properties are never complained of.
 - Sizes and spacing are not a theme's to set: this is DHD's parts restyled, not a layout
-  engine. Text fields (the prompt, the picker's search) keep the look the colours give them.
+  engine. Where three floating panels come up is the one thing of that kind there is, with
+  the `--…-position` properties above. Text fields (the prompt, the picker's search) keep the look the colours give them.
 
 ### Matugen
 

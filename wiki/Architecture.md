@@ -66,6 +66,8 @@ change it, and a function that draws it.
 | `keys.rs` | iced key events to `Chord`s |
 | `format.rs` | Sizes, dates and permissions as text |
 | `dnd.rs` | Drag and drop, spoken to the compositor by hand |
+| `blur.rs` | Asking the compositor to blur what shows through a see-through window, also by hand |
+| `theme_editor.rs` | The theme editor (`dhd-theme`): its controls, and the sample window beside them |
 | `clip.rs` | Files on the desktop's clipboard, to and from other file managers |
 
 ### State, messages, update
@@ -192,7 +194,8 @@ change things there.
 Three steps, the first two in `dhd-config`:
 
 1. **`themes.rs`** finds the theme (your `themes` folder, the built-in ones, or for `auto` the
-   desktop's colours) and reads its CSS into eleven colours, a few sizes, and a list of raw rules.
+   desktop's colours) and reads its CSS into eleven colours, a few sizes, where three floating
+   panels go, whether to blur, and a list of raw rules.
    What `[theme]` in the config writes wins over it.
 2. **`look.rs`** is the rule engine. `PARTS` is the table of every part of the window a theme
    can style: its path from the outside in (`["files", "row", "size"]`), its states
@@ -212,6 +215,32 @@ let row = self.part(&[("files", &[]), ("row", when(selected, &["selected"]))]);
 
 and helpers put it to use: `panel(&part)` for a container, `self.words(&part, text)` for text,
 `self.pressable(outer, leaf, states)` for a button's idle and hovered looks.
+
+**Nothing is drawn under the parts that cover the window.** The header, tabs, sidebar, file
+list, parent column, preview, status bar and pick bar (`style::REGIONS`) are each filled for
+themselves; one with no background of its own takes `.window`'s, which `Style::part` sees to.
+So what a region is filled with is all there is between the eye and the desktop there, and
+each colour's opacity stands alone. A new region that covers part of the window belongs in
+that list, or it leaves a hole.
+
+**See-through is decided when the window opens.** A Wayland window is made with or without
+transparency and cannot change. `app::opens_see_through` reads the theme the window will
+wear before there is a window, and `main.rs` asks for a transparent one if any region or
+separator is not solid, or if DHD rounds its own corners. A see-through theme picked later
+in a window that opened solid is drawn solid (`App::clear_colour`) and the status bar says
+so.
+
+**Blur is `blur.rs`.** winit and iced speak only KDE's older blur protocol
+(`org_kde_kwin_blur`), which the KWin (6.8) and niri (26.04) this was written against do not
+offer. `Blur::start` wraps the window's own Wayland
+connection, as `dnd.rs` does, and asks through `ext-background-effect-v1` for the blur to
+follow the window's rounded shape (`blur::shape`). `App::blur_wanted` says when, and with
+what size; it is asked again when the window is resized or the theme changes. A compositor
+without the protocol is not asked, and nothing is said.
+
+**What floats is placed by the theme.** `dhd_config::Place` is one of nine places, and
+`Style` carries one each for the key hints, the running operations and the picker.
+`App::placed` in `view.rs` puts a panel in its place, clear of the bars.
 
 So a new piece of the window is: a line in `PARTS`, a rule in `base.css`, and `self.part(...)`
 in the view. Tests in `dhd-config` check that `base.css` and `PARTS` agree

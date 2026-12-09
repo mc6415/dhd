@@ -118,11 +118,14 @@ name = "auto"
 # jobs_position = "bottom-right"
 # picker_position = "top"
 #
-# Where a theme's background is see-through, ask the desktop to blur what
-# shows. A theme may say for itself (--blur), which this overrides.
+# Where a theme lets the desktop show through the window, ask the desktop
+# to blur what shows. A theme may say for itself (--blur), which this
+# overrides.
 # blur = true
 #
-# Colours are #rgb, #rrggbb or #rrggbbaa. These are dhd-dark's.
+# Colours are #rgb, #rrggbb or #rrggbbaa. The last pair of #rrggbbaa is how
+# solid the colour is: a background or surface that is not solid lets the
+# desktop show through that part of the window. These are dhd-dark's.
 # background = "#14181d"  # file list
 # surface = "#1a2027"     # header, sidebar, preview pane and status bar
 # text = "#d7dde5"

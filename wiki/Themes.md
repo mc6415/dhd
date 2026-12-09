@@ -106,18 +106,28 @@ at, and clicks and keys do nothing in it.
 **Begin from** any theme, built in or yours. It starts from the one DHD wears. A built-in
 theme is copied, under a name such as `my-nord`; change the name in **Save as**.
 
-**Colours.** The eleven colours a theme has. Click one to open it: type a colour as hex, or move
-the sliders for hue, saturation and lightness. A fourth, **Opacity**, makes the colour thin:
-at 100% it is solid, and below that what is under it shows through. Each colour's is its own.
-For the background and the surface, what is under them is your desktop; see [See-through windows](#see-through-windows). While any
-of the window is see-through the sample is drawn over a made-up wallpaper, so there is something
-to see through to. **Blur what shows through the window**, under the colours, is whether the
-desktop is asked to blur it; the sample's wallpaper is drawn soft or sharp to match, which is
-a likeness of your desktop's blur and not the thing itself. Only background, text and accent have to
-be given. The other seven can be left for DHD to work out from those: "Work it out" does that,
-and the row then says "worked out" and shows what it came to. Under the list the editor says
-when two colours that sit on one another are too alike to read, text on the background for
-one.
+**Colours.** The eleven colours a theme has. Click one to open it: type a colour as hex, or
+move the sliders for hue, saturation and lightness. Only background, text and accent have to
+be given. The other eight can be left for DHD to work out from those: "Work it out" does
+that, and the row then says "worked out" and shows what it came to. Under the list the
+editor says when two colours that sit on one another are too alike to read, text on the
+background for one.
+
+**Opacity.** The fourth slider under each colour makes it thin: at 100% it is solid, and
+below that what is under it shows through. Each colour's opacity is its own, whatever the
+others are.
+
+- Under **Background** (the file list) and **Surface** (header, sidebar, preview, status
+  bar) is your desktop. See [See-through windows](#see-through-windows).
+- Under **Popups**, the last colour, is the window. It is the colour of what floats over
+  the window: menus, dialogs, the command palette, key hints and the list of running
+  operations. Left to be worked out it is the surface made solid, so those stay readable
+  over a window that is see-through.
+- While any of the window is see-through the sample is drawn over a made-up wallpaper, so
+  there is something to see through to.
+- **Blur what shows through the window**, under the colours, is whether the desktop is
+  asked to blur it. The sample's wallpaper is drawn soft or sharp to match, which is a
+  likeness of your desktop's blur and not the thing itself.
 
 **Text and shape.** The font, text size, row height, how round the corners are, the colours
 for code in the preview, and the icons. Each has a box: ticked, the theme sets it; unticked,
@@ -126,9 +136,8 @@ the theme says nothing and it is as your config has it.
 **Where things come up.** The key hints, the list of running operations ("Progress") and
 the command palette with the finders ("Commands") each have a little window of nine places.
 Click one and that thing comes up there, and the sample shows it. Ticked, the theme says
-where; unticked, it is where your config has it. In a theme file these are
-`--hints-position`, `--jobs-position` and `--picker-position`: see the
-[reference](Theme-reference.md).
+where; unticked, it is where your config has it. See [Where things come
+up](#where-things-come-up).
 
 **The buttons over the sample** put it in the states a theme has a say in: files marked and a
 search found, the grid, two panes, a prompt, a warning, a menu, the command palette, key
@@ -184,6 +193,10 @@ In the [theme editor](#the-theme-editor) that is the Opacity slider under each c
   surface made solid, so they stay readable however thin the surface is. Give it an opacity
   and the files under them show through; the desktop's blur is behind the window and does
   not reach them.
+- **A rule's background counts the same way.** `.sidebar { background: #16161e80; }` lets
+  the desktop through the sidebar, and `background: transparent` on one of those areas
+  leaves nothing there but the desktop. To give an area the file list's colour, write
+  `background: var(--background)`.
 - **A window is see-through or solid from the moment it opens.** Choose a see-through theme
   in a window that opened solid and DHD says so in the status bar and stays solid; the next
   window shows it. A window that rounds its own corners is already see-through, so there it
@@ -199,10 +212,55 @@ In the [theme editor](#the-theme-editor) that is the Opacity slider under each c
   then shows through it. niri's `prefer-no-csd`, or a window rule with
   `draw-border-with-background false`, draws it around the window only.
 
+If a see-through theme stays solid, or nothing is blurred, see
+[Troubleshooting](Troubleshooting.md#a-see-through-theme-is-solid).
+
+## Where things come up
+
+Three things that float over the window can be put somewhere else in it:
+
+| Variable | What it places | Where it is if nothing is said |
+| --- | --- | --- |
+| `--hints-position` | the key hints | `bottom-right` |
+| `--jobs-position` | the list of running operations | `bottom-right` |
+| `--picker-position` | the command palette, the finders and the theme picker | `top` |
+
+Each takes one of nine places:
+
+| | | |
+| --- | --- | --- |
+| `top-left` | `top` | `top-right` |
+| `left` | `center` | `right` |
+| `bottom-left` | `bottom` | `bottom-right` |
+
+```css
+:root {
+  --hints-position: top-left;
+  --picker-position: center;
+}
+```
+
+In the [theme editor](#the-theme-editor) that is "Where things come up", at the foot of the
+controls. To have it the same in every theme, write it in the config instead, which wins
+over the theme:
+
+```toml
+[theme]
+hints_position = "top-left"
+```
+
+- Wherever they go, they keep clear of the header, the tab bar and the status bar.
+- The box you type into in the command palette stays where it is while the list under it
+  grows and shrinks, at the bottom of the window as at the top.
+- With the key hints and the running operations in the same place, the operations step
+  aside while the hints are up. In different places both show.
+- Dialogs stay in the middle of the window, and a menu comes up where it was asked for.
+
 ## What the config pins
 
 Anything written under `[theme]` in the config wins over the theme: a colour, the font, a
-size, the icons. So you can keep your font across every theme:
+size, the icons, whether to blur, where things come up. So you can keep your font across
+every theme:
 
 ```toml
 [theme]
@@ -246,7 +304,7 @@ Three colours are enough. Save this as `~/.config/dhd/themes/mine.css` and pick 
 }
 ```
 
-The other seven colours are mixed from those three. Add any you want to choose yourself:
+The other eight colours are worked out from those three. Add any you want to choose yourself:
 
 ```css
 :root {

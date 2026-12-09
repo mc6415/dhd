@@ -55,7 +55,7 @@ start: everything under `[window]`, and turning `drag_and_drop` off.
 | `sort_reverse` | true/false | `false` | Turn that order round. |
 | `sort_scope` | `"folder"`, `"everywhere"` | `"folder"` | What sorting from the keys or a column title applies to. `"folder"` sorts the folder you are in and remembers it for that folder; `"everywhere"` sorts every folder until DHD closes. |
 | `archive_format` | text | `"zip"` | What "compress" makes unless you type another ending. One of `zip`, `7z`, `tar`, `tar.gz`, `tgz`, `tar.bz2`, `tar.xz`, `tar.zst`. |
-| `key_hints` | true/false | `true` | After the first key of a longer binding (`g`, say), show what can follow in a corner of the window. |
+| `key_hints` | true/false | `true` | After the first key of a longer binding (`g`, say), show what can follow in a corner of the window. `hints_position` under [`[theme]`](#theme) says which. |
 | `key_hint_delay` | whole number, milliseconds | `350` | How long to wait before showing them, so keys typed from memory bring nothing up. `0` shows them at once. |
 | `restore_tabs` | true/false | `false` | Started without a folder (from a launcher, say), open the tabs and splits the last run closed with. `dhd some/folder` always opens just that. |
 | `all_destinations` | true/false | `false` | `false`: "go to a drive or server" lists drives and servers, and "go to a place" your places and bookmarks. `true`: one list of all of them on the drives key. |
@@ -65,7 +65,7 @@ start: everything under `[window]`, and turning `drag_and_drop` off.
 | `clipboard` | true/false | `true` | Files copied and cut go on the desktop's clipboard as well, and files copied in another file manager are pasted. `false` keeps copy and paste inside DHD. See [Files and folders](Files-and-folders.md#other-file-managers). |
 | `notify` | true/false | `true` | Ask the desktop to show a notification when a copy, a move or any other operation finishes while DHD's window is not the one in front. See [Files and folders](Files-and-folders.md#when-it-ends). |
 | `notify_after` | whole number, seconds | `5` | An operation must have run at least this long to send one. `0` sends one for every operation that ends out of sight. |
-| `progress_panel` | true/false | `true` | List what is running in a panel in the corner of the window, each operation with a bar, its speed and the time left. `false` shows it only when its key (`toggle_progress`) asks. See [Files and folders](Files-and-folders.md#the-panel). |
+| `progress_panel` | true/false | `true` | List what is running in a panel in the corner of the window (`jobs_position` under [`[theme]`](#theme) says which), each operation with a bar, its speed and the time left. `false` shows it only when its key (`toggle_progress`) asks. See [Files and folders](Files-and-folders.md#the-panel). |
 | `desktop_progress` | true/false | `true` | While DHD's window is not the one in front, have the desktop show what is running as well: Plasma's job popup, or a notification with a bar elsewhere. Needs `dhd-portal` beside `dhd`. See [Files and folders](Files-and-folders.md#when-dhd-is-out-of-sight). |
 | `progress_after` | whole number, seconds | `2` | An operation must have run at least this long to be shown in the panel or by the desktop. `0` shows every one from its start. |
 | `thumbnails` | true/false | `true` | The grid shows pictures of what files hold, kept in `~/.cache/thumbnails`, which other file managers and viewers share. `false` shows icons only. See [Getting around](Getting-around.md#the-grid). |
@@ -91,12 +91,14 @@ wins over whatever the theme says**, and a key left out is the theme's to set. S
 | `icons` | text | `"dhd"` | Where icons of files, folders and places come from: `"dhd"` for DHD's own drawings, tinted by the theme; `"desktop"` for your desktop's icon theme; or an installed theme by the name of its folder, such as `"breeze"` or `"Papirus"`. See [Icons](Icons.md). |
 | `hints_position` | a place | `"bottom-right"` | Where the key hints come up. One of `"top-left"`, `"top"`, `"top-right"`, `"left"`, `"center"`, `"right"`, `"bottom-left"`, `"bottom"`, `"bottom-right"`. A theme may say for itself (`--hints-position`), which this overrides. |
 | `jobs_position` | a place | `"bottom-right"` | Where the list of running operations comes up. In the same place as the key hints, it steps aside while they are up. |
-| `picker_position` | a place | `"top"` | Where the command palette and the finders come up. |
-| `blur` | true/false | `true` | Where a theme's background lets the desktop show, ask the desktop to blur it. `false` leaves it sharp. See [See-through windows](Themes.md#see-through-windows). |
+| `picker_position` | a place | `"top"` | Where the command palette, the finders and the theme picker come up. See [Where things come up](Themes.md#where-things-come-up). |
+| `blur` | true/false | `true` | Where a theme lets the desktop show through the window, ask the desktop to blur it. `false` leaves it sharp. A theme may say for itself (`--blur`), which this overrides. See [See-through windows](Themes.md#see-through-windows). |
 | `syntax` | text | `"auto"` | Colours for code in the preview pane. `"auto"` picks a dark or a light set to suit the surface colour; or name one, such as `"Nord"` or `"Dracula"`. A wrong name lists them all in the status bar. |
 
-The eleven colours, each `#rgb`, `#rrggbb` or `#rrggbbaa`. The defaults shown are the built-in
-dark theme's:
+The eleven colours, each `#rgb`, `#rrggbb` or `#rrggbbaa`. The last pair of `#rrggbbaa` is
+how solid the colour is, and a background or surface that is not solid lets the desktop show
+through: see [See-through windows](Themes.md#see-through-windows). The defaults shown are the
+built-in dark theme's:
 
 | Key | Default | What it colours |
 | --- | --- | --- |

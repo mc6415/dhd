@@ -454,7 +454,8 @@ With more than one running it shows the newest and "+1 more".
 ### The panel
 
 A job that has run for two seconds gets more room: a panel comes up in the bottom right corner
-of the window, over the files, and lists what is running.
+of the window, over the files, and lists what is running. (`jobs_position` under `[theme]`
+puts it [somewhere else](Themes.md#where-things-come-up).)
 
 ```
 Copying 3 of 12 to Backup                    ×

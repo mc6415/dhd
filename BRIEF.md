@@ -186,8 +186,18 @@ gone through") has the detail. Committed, not pushed.
 
 **A theme editor, asked for the same day.** `dhd-theme` opens a window with the theme's
 colours, font and sizes on one side and a sample DHD window wearing them on the other; saving
-writes a theme file. First version: variables only, no rules for single parts yet. Built and
-committed, not pushed, and not yet seen in a real window.
+writes a theme file. First version: variables only, no rules for single parts yet.
+
+**See-through themes and placement, asked for over the same day** as the editor was tried
+in a real window. Each colour has an opacity. Nothing is drawn under the parts that cover
+the window, so each colour's opacity is its own: a solid file list can sit between clear
+bars. The desktop is asked to blur what shows through (KWin and niri), which a theme or the
+config can turn off. What floats over the window (menus, dialogs, palette, key hints,
+running operations) has an eleventh colour, `--popup`, solid unless a theme says otherwise.
+The key hints, the running operations and the command palette can each be put in one of
+nine places. All of it is in the editor, in theme files and under `[theme]`. Built and
+committed, not pushed; the blur and the placement have been drawn headless and not yet seen
+in a real window.
 
 ## Risks
 

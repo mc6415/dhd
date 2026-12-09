@@ -71,7 +71,8 @@ moment. A small panel in a corner of the window lists every key that can follow 
 does. The same works for `,` (sorting) and `c`.
 
 The wait is there so that keys you type from memory do not bring the panel up. `[general]
-key_hint_delay` changes it and `key_hints = false` turns the panel off.
+key_hint_delay` changes it and `key_hints = false` turns the panel off. `hints_position`
+under `[theme]` says which corner, or side, it comes up in.
 
 ## A few things to try
 

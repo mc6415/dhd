@@ -53,7 +53,10 @@ A variable's colour may be written as:
 | another variable | `var(--nord0)`, `var(--nord0, #2e3440)` |
 
 Alpha is a number from 0 to 1, or a percentage. `transparent` and `color-mix()` work in rules,
-but not in these ten variables.
+but not in these eleven variables.
+
+The last pair of a hex colour, or the alpha of `rgb()`, is how solid the colour is. Each
+colour's is its own: see [See-through windows](Themes.md#see-through-windows).
 
 ### Sizes, font and the rest
 
@@ -205,6 +208,11 @@ icon: only `color` and the font properties do anything on them, and DHD says so 
 
 ### What floats over the window
 
+Out of the box the background of `.picker`, `.dialog`, `.menu`, `.hints` and `.jobs` is
+`--popup`. Where the picker, the key
+hints and the running operations come up is not a rule's to say but a variable's:
+`--picker-position`, `--hints-position`, `--jobs-position`.
+
 | Part | Box | States | What it is |
 | --- | --- | --- | --- |
 | `.picker` | yes | | The command palette, the finders, the theme picker |
@@ -324,8 +332,11 @@ This is DHD's parts restyled, not a layout engine.
   pseudo-class that is not one of the states above.
 - **Sizes and spacing:** no `padding`, `margin`, `width` or `height`. The density of the lists
   is `--row-height`.
-- **Decoration:** no shadows, gradients, images, opacity, transitions or animations. Borders
-  are solid and the same on all four sides.
+- **Position:** no `position`, `top` or `left`. Three things can be put in one of nine places
+  with the `--…-position` variables; everything else is where DHD puts it.
+- **Decoration:** no shadows, gradients, images, transitions or animations, and no `opacity`
+  property: a part is made see-through with a colour that is not solid. Borders are solid
+  and the same on all four sides.
 - **Fonts:** one family for the whole window (`--font`). A rule can change the size, weight
   and style of a part's text, not its family.
 - **Units and sums:** `px` only. No `calc()`, `em` or `%`.
