@@ -11,6 +11,7 @@ mod format;
 mod icons;
 mod keys;
 mod notice;
+mod outside;
 mod pick;
 mod picker;
 mod previewer;

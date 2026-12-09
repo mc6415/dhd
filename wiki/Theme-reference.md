@@ -222,6 +222,12 @@ icon: only `color` and the font properties do anything on them, and DHD says so 
 | `.hints .key` | | | A key |
 | `.hints .title` | | | What the key does |
 | `.hints .heading` | | | The heading over the list |
+| `.jobs` | yes | | The panel of running operations |
+| `.jobs .title` | | | What an operation is doing: "Copying 3 of 12 to Backup" |
+| `.jobs .note` | | | The file it is on, the percentage, the figures under the bar, and the keys at the foot |
+| `.jobs .bar` | yes | | The whole of a bar: its `background` is the part not yet done |
+| `.jobs .bar .done` | yes | | The part of a bar that is done |
+| `.jobs .button` | yes | `hover` | The × that stops an operation. `color` is the ×'s |
 
 ### The bar for other programs' file dialogs
 

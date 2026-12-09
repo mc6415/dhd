@@ -118,3 +118,11 @@
 .dialog .new:problem, .dialog .note:problem { color: var(--danger); }
 .hints .key { color: var(--accent); }
 .hints .heading { color: var(--muted); }
+
+/* The panel of running operations, in the corner over the files. */
+.jobs { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.jobs .note { color: var(--muted); }
+.jobs .bar { background: var(--border); border-radius: 3px; }
+.jobs .bar .done { background: var(--accent); border-radius: 3px; }
+.jobs .button { color: var(--muted); border-radius: var(--radius); }
+.jobs .button:hover { background: var(--border); color: var(--text); }

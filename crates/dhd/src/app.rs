@@ -45,6 +45,11 @@ pub const BULK_REPLACE_ID: &str = "bulk-replace";
 const WATCH_INTERVAL: Duration = Duration::from_millis(750);
 /// How often the progress of a running operation is redrawn.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+/// How often the desktop is told how an operation it shows is going.
+const OUTSIDE_INTERVAL: Duration = Duration::from_secs(1);
+/// The stretch of time an operation's speed is worked out over: long
+/// enough to be steady, short enough to follow a change.
+const SPEED_WINDOW: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -71,6 +76,8 @@ pub enum Message {
     Watch,
     /// Time to redraw the progress of a running operation.
     Progress,
+    /// The stop button of one operation in the panel was pressed.
+    StopJob(u64),
     /// The window's close button was pressed.
     CloseRequested,
     Listed(Listing, Result<Vec<Entry>, String>),
@@ -553,7 +560,7 @@ pub(crate) fn describe(request: &Request) -> String {
 /// An operation that is running in the background.
 #[derive(Debug)]
 pub struct Job {
-    id: u64,
+    pub(crate) id: u64,
     /// What it is doing, as in "Copying".
     pub verb: &'static str,
     /// How many paths it was given.
@@ -563,6 +570,142 @@ pub struct Job {
     started: std::time::Instant,
     /// What it may change the size of.
     touches: Touched,
+    /// The folder things are going to, for those that go somewhere.
+    dest: Option<PathBuf>,
+    /// How many bytes had been written at moments lately, oldest first:
+    /// what its speed is worked out from.
+    samples: std::collections::VecDeque<(std::time::Instant, u64)>,
+    /// When the desktop was last told how it is going, once it has been:
+    /// from then on the desktop shows it too.
+    told: Option<std::time::Instant>,
+}
+
+/// Bytes a second over the moments noted, once they span long enough to
+/// say.
+fn rate(samples: &std::collections::VecDeque<(std::time::Instant, u64)>) -> Option<u64> {
+    let (first, last) = (samples.front()?, samples.back()?);
+    let time = last.0.duration_since(first.0).as_secs_f64();
+    (time >= 1.0 && last.1 > first.1).then(|| ((last.1 - first.1) as f64 / time) as u64)
+}
+
+impl Job {
+    /// Notes how far it has got by now.
+    fn sample(&mut self, now: std::time::Instant) {
+        self.samples.push_back((now, self.control.bytes_done()));
+        while self.samples.len() > 2
+            && now.duration_since(self.samples[0].0) > SPEED_WINDOW
+            && now.duration_since(self.samples[1].0) >= Duration::from_secs(1)
+        {
+            self.samples.pop_front();
+        }
+    }
+
+    /// How far along it is, from nought to one: by what has been written
+    /// where the whole is known, else by how many of its items are done.
+    /// Nothing can be said of one item of unknown size.
+    pub(crate) fn fraction(&self) -> Option<f32> {
+        if let Some(total) = self.control.bytes_total() {
+            return Some((self.control.bytes_done() as f64 / total as f64).min(1.0) as f32);
+        }
+        (self.total > 1).then(|| (self.control.items_done() as f32 / self.total as f32).min(1.0))
+    }
+
+    /// Bytes a second, lately.
+    pub(crate) fn speed(&self) -> Option<u64> {
+        rate(&self.samples)
+    }
+
+    /// How many seconds it has left at the speed it is going.
+    fn seconds_left(&self) -> Option<u64> {
+        let total = self.control.bytes_total()?;
+        let speed = self.speed().filter(|speed| *speed > 0)?;
+        Some(
+            total
+                .saturating_sub(self.control.bytes_done())
+                .div_ceil(speed),
+        )
+    }
+
+    /// Which of its items it is on and where they are going: "3 of 12 to
+    /// Backup".
+    fn count_and_dest(&self) -> String {
+        let mut words = Vec::new();
+        if self.total > 1 {
+            let current = (self.control.items_done() + 1).min(self.total);
+            words.push(format!("{current} of {}", self.total));
+        }
+        if let Some(dest) = &self.dest {
+            let name = dest.file_name().map_or_else(
+                || dest.to_string_lossy().into_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            words.push(format!("to {name}"));
+        }
+        words.join(" ")
+    }
+
+    /// What it is doing, in a line: "Copying 3 of 12 to Backup".
+    pub(crate) fn title(&self) -> String {
+        if self.control.is_cancelled() {
+            return "Stopping…".to_string();
+        }
+        let rest = self.count_and_dest();
+        if rest.is_empty() {
+            self.verb.to_string()
+        } else {
+            format!("{} {rest}", self.verb)
+        }
+    }
+
+    /// How much is done, how fast, and how long is left, as far as each
+    /// is known: "2.1 GiB of 3.9 GiB  ·  84.0 MiB/s  ·  21 s left".
+    pub(crate) fn figures(&self) -> String {
+        let mut figures = Vec::new();
+        let done = self.control.bytes_done();
+        match self.control.bytes_total() {
+            Some(total) => figures.push(format!(
+                "{} of {}",
+                format::size(done.min(total)),
+                format::size(total)
+            )),
+            None if done > 0 => figures.push(format::size(done)),
+            None => {}
+        }
+        if let Some(speed) = self.speed() {
+            figures.push(format!("{}/s", format::size(speed)));
+        }
+        if let Some(left) = self.seconds_left() {
+            figures.push(format!("{} left", format::duration(left)));
+        }
+        figures.join("  ·  ")
+    }
+
+    /// Where the moving piece of a bar is, from nought to one and back,
+    /// for an operation of which no share can be shown.
+    pub(crate) fn phase(&self) -> f32 {
+        let turn = self.started.elapsed().as_secs_f32() / 1.2 % 2.0;
+        if turn < 1.0 { turn } else { 2.0 - turn }
+    }
+
+    /// How it is going, as the desktop is told it.
+    fn line(&self) -> String {
+        let mut info = vec![self.count_and_dest(), self.figures()];
+        info.retain(|words| !words.is_empty());
+        let info = info.join("  ·  ");
+        crate::outside::job_line(&crate::outside::Figures {
+            id: self.id,
+            fraction: self.fraction(),
+            bytes_done: self.control.bytes_done(),
+            bytes_total: self.control.bytes_total(),
+            speed: self.speed(),
+            items_done: self.control.items_done(),
+            items_total: self.total,
+            elapsed: self.started.elapsed(),
+            verb: self.verb,
+            info: &info,
+            dest: self.dest.as_deref(),
+        })
+    }
 }
 
 /// What an operation may add to or take from.
@@ -706,6 +849,20 @@ impl Op {
             Op::Compress { .. } => "Compressing",
             Op::Undo { redo: false, .. } => "Undoing",
             Op::Undo { redo: true, .. } => "Redoing",
+        }
+    }
+
+    /// The folder things are going to, for what goes somewhere.
+    fn target(&self) -> Option<&Path> {
+        match self {
+            Op::Copy { dest, .. }
+            | Op::Move { dest, .. }
+            | Op::Link { dest, .. }
+            | Op::CopyOut { dest, .. }
+            | Op::AsAdmin(Request::Copy { dest, .. })
+            | Op::AsAdmin(Request::Move { dest, .. }) => Some(dest),
+            Op::ExtractTo { folder, .. } => Some(folder),
+            _ => None,
         }
     }
 
@@ -1310,6 +1467,15 @@ pub struct App {
     /// Whether the window is the one in front. Nothing is said through
     /// the desktop about what happens in a window that is being looked at.
     in_front: bool,
+    /// The panel of running operations as asked for by its key: shown
+    /// from the start, or hidden. Neither, and it shows itself once
+    /// something has run a while. Forgotten when nothing is running.
+    progress_panel: Option<bool>,
+    /// The program that shows operations to the desktop, once there has
+    /// been something to show.
+    outside: Option<crate::outside::Outside>,
+    /// It has been looked for, whether or not it was there.
+    outside_tried: bool,
 }
 
 impl App {
@@ -1564,6 +1730,9 @@ impl App {
             window_width: INITIAL_WINDOW.0,
             window_height: INITIAL_WINDOW.1,
             in_front: true,
+            progress_panel: None,
+            outside: None,
+            outside_tried: false,
             unpacked,
             sizes: std::collections::HashMap::new(),
             unsized_in: std::collections::HashSet::new(),
@@ -2011,7 +2180,16 @@ impl App {
                 ])
             }
             // Nothing changes; the update makes the window redraw.
-            Message::Progress => Task::none(),
+            Message::Progress => {
+                self.tick_jobs();
+                Task::none()
+            }
+            Message::StopJob(id) => {
+                if let Some(job) = self.jobs.iter().find(|job| job.id == id) {
+                    job.control.cancel();
+                }
+                Task::none()
+            }
             Message::CloseRequested => self.quit(),
             Message::Listed(listing, result) => self.on_listed(listing, result),
             Message::Peeked {
@@ -2027,26 +2205,46 @@ impl App {
                 Task::none()
             }
             Message::OpDone(done) => {
-                // Something long that ended while the window was not being
-                // looked at: the desktop says so.
-                let general = &self.config.general;
-                let notice = self
-                    .jobs
-                    .iter()
-                    .find(|job| job.id == done.job)
-                    .filter(|job| {
-                        general.notify
-                            && !self.in_front
-                            && job.started.elapsed() >= Duration::from_secs(general.notify_after)
-                    })
-                    .map(|job| {
-                        let summary = if done.is_error {
-                            format!("{} finished with problems", job.verb)
-                        } else {
-                            format!("{} finished", job.verb)
-                        };
-                        notify(summary, done.message.clone())
-                    });
+                let ended = self.jobs.iter().find(|job| job.id == done.job).map(|job| {
+                    let heading = if done.is_error {
+                        format!("{} finished with problems", job.verb)
+                    } else {
+                        format!("{} finished", job.verb)
+                    };
+                    let how = if job.control.is_cancelled() {
+                        crate::outside::How::Stopped
+                    } else if done.is_error {
+                        crate::outside::How::Failed
+                    } else {
+                        crate::outside::How::Done
+                    };
+                    (job.told.is_some(), job.started.elapsed(), heading, how)
+                });
+                let mut notice = None;
+                if let Some((told, ran, heading, how)) = ended {
+                    // The desktop was showing it: how it ended is said in
+                    // the same place.
+                    let said = told
+                        && self.tell_desktop(crate::outside::end_line(
+                            done.job,
+                            how,
+                            &heading,
+                            &done.message,
+                        ));
+                    if let Some(outside) = &self.outside {
+                        outside.forget(done.job);
+                    }
+                    // Else something long that ended while the window was
+                    // not being looked at gets a notification.
+                    let general = &self.config.general;
+                    if !said
+                        && general.notify
+                        && !self.in_front
+                        && ran >= Duration::from_secs(general.notify_after)
+                    {
+                        notice = Some(notify(heading, done.message.clone()));
+                    }
+                }
                 // What it added to or took from is worth adding up again.
                 if let Some(job) = self.jobs.iter().find(|job| job.id == done.job) {
                     match &job.touches {
@@ -2063,6 +2261,9 @@ impl App {
                     }
                 }
                 self.jobs.retain(|job| job.id != done.job);
+                if self.jobs.is_empty() {
+                    self.progress_panel = None;
+                }
                 if done.consumed_cut {
                     // Only a cut of these very things is used up: a move
                     // by dragging leaves what was cut elsewhere waiting.
@@ -5619,6 +5820,14 @@ impl App {
             | Action::LeftOrParent
             | Action::RightOrOpen => Task::none(),
             Action::ToggleGrid => self.toggle_grid(),
+            Action::ToggleProgress => {
+                if self.jobs.is_empty() {
+                    self.status = Status::info("Nothing is running");
+                } else {
+                    self.progress_panel = Some(self.jobs_on_show().is_empty());
+                }
+                Task::none()
+            }
             Action::GridBigger => self.resize_grid(true),
             Action::GridSmaller => self.resize_grid(false),
             Action::CursorTop => self.set_cursor(0),
@@ -6643,6 +6852,104 @@ impl App {
         Some(text)
     }
 
+    /// The operations the panel lists, oldest first: all of them when it
+    /// was asked for, none when it was put away, and otherwise those that
+    /// have run long enough to be worth the room.
+    pub(crate) fn jobs_on_show(&self) -> Vec<&Job> {
+        let general = &self.config.general;
+        match self.progress_panel {
+            Some(true) => self.jobs.iter().collect(),
+            Some(false) => Vec::new(),
+            None if !general.progress_panel => Vec::new(),
+            None => {
+                let after = Duration::from_secs(general.progress_after);
+                self.jobs
+                    .iter()
+                    .filter(|job| job.started.elapsed() >= after)
+                    .collect()
+            }
+        }
+    }
+
+    /// The keys that act on the panel, said under it.
+    pub(crate) fn jobs_keys(&self) -> String {
+        let mut keys = Vec::new();
+        if let Some(key) = self.keymap.keys_for(Action::Stop).first() {
+            keys.push(format!("{key} stops the newest"));
+        }
+        if let Some(key) = self.keymap.keys_for(Action::ToggleProgress).first() {
+            keys.push(format!("{key} hides this"));
+        }
+        keys.join("  ·  ")
+    }
+
+    /// Notes how far each operation has got, and keeps the desktop's view
+    /// of them up to date. The desktop is first told of one that has run
+    /// a while when the window is not the one in front; once it shows an
+    /// operation it is told of it to the end, wherever the window is.
+    fn tick_jobs(&mut self) {
+        let now = std::time::Instant::now();
+        for job in &mut self.jobs {
+            job.sample(now);
+        }
+        let general = &self.config.general;
+        if !general.desktop_progress {
+            return;
+        }
+        let after = Duration::from_secs(general.progress_after);
+        let in_front = self.in_front;
+        let due: Vec<usize> = self
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| match job.told {
+                Some(told) => now.duration_since(told) >= OUTSIDE_INTERVAL,
+                None => !in_front && job.started.elapsed() >= after,
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in due {
+            let line = self.jobs[index].line();
+            if !self.tell_desktop(line) {
+                break;
+            }
+            let job = &mut self.jobs[index];
+            job.told = Some(now);
+            if let Some(outside) = &self.outside {
+                outside.watch(job.id, job.control.clone());
+            }
+        }
+    }
+
+    /// Hands a line to the program that shows operations to the desktop,
+    /// starting it the first time. False if it is not there to be told:
+    /// not installed, or it has ended.
+    #[cfg(not(test))]
+    fn tell_desktop(&mut self, line: String) -> bool {
+        use crate::outside::Outside;
+
+        if !self.outside_tried {
+            self.outside_tried = true;
+            self.outside = Outside::program()
+                .and_then(|program| Outside::start(&[program.into(), "--progress".into()]));
+        }
+        self.outside
+            .as_ref()
+            .is_some_and(|outside| outside.tell(line))
+    }
+
+    /// Tests must never put anything on the real desktop, so there what
+    /// it would have been told is only written down.
+    #[cfg(test)]
+    fn tell_desktop(&mut self, line: String) -> bool {
+        self.outside_tried = true;
+        let listening = tests::DESKTOP_LISTENS.get();
+        if listening {
+            tests::TOLD_DESKTOP.with_borrow_mut(|told| told.push(line));
+        }
+        listening
+    }
+
     fn spawn(&mut self, op: Op) -> Task<Message> {
         self.last_job_id += 1;
         let id = self.last_job_id;
@@ -6654,6 +6961,9 @@ impl App {
             control: control.clone(),
             started: std::time::Instant::now(),
             touches: op.touches(),
+            dest: op.target().map(Path::to_path_buf),
+            samples: std::collections::VecDeque::new(),
+            told: None,
         });
         self.status = Status::default();
         let bin = self.bin.clone();

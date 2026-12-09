@@ -1030,3 +1030,49 @@ left to me in each, marked **(Claude)**.
 - **I opened no phone.** None was plugged in, and I do not mount things on your machine.
   The two commands are the ones servers already use; what they answer for `mtp:/` is from
   how kio-fuse and gvfs are documented to behave, not from seeing it.
+
+## A progress panel, and progress on the desktop (2026-12-09)
+
+Asked for after the seven: "a panel inside of the app and a separate window that appears
+like a notification like Dolphin does for example when the window isn't active. That way
+you always know what's going on". Both were built. What follows I decided. **(Claude)**
+
+- **"Like Dolphin does" is Plasma's own job popup**, not a window of DHD's. Dolphin draws
+  nothing itself: it hands its jobs to Plasma (`org.kde.JobViewServerV2`), which shows the
+  bar in its notifications and on the task bar. DHD now does the same, so its copies sit
+  beside Dolphin's and look like them. A window of DHD's own could not be placed in a corner
+  on Wayland without layer-shell, would take the keyboard when it opened, and on niri would
+  arrive as a new column.
+- **On niri and anywhere else without Plasma**, an ordinary notification replaced once a
+  second, with the `value` hint that mako, dunst and swaync draw as a bar, and a "Stop"
+  action.
+- **It is done by `dhd-portal --progress`**, not by `dhd` and not by a new program. Plasma
+  keeps a job only while whoever asked stays on the bus, so `busctl` a call at a time (how
+  drives and servers are asked for) cannot do it. `dhd-portal` already holds the D-Bus
+  library and is already installed beside `dhd`; `dhd` starts it and writes it lines. The
+  file manager still links no D-Bus, and a fourth program was not worth it.
+- **The interface was checked against KDE's source**, not taken from memory:
+  `kuiserverv2jobtracker.cpp` in kjobwidgets and `job_p.cpp` / `jobsmodel_p.cpp` in
+  plasma-workspace, and against what `plasmashell` on this machine introspects as. The second
+  argument of `requestView` is the job's capabilities (1 = can be stopped), and error 1 on
+  `terminate` is "stopped by the user", which Plasma says nothing about.
+- **When the desktop shows a job**: after it has run `progress_after` seconds (2) with the
+  window not in front. Then to the end, even if the window comes back in front: a popup
+  frozen at 40% would be worse than one that goes on. How it ended is said there too, and
+  the notify-send notification is not sent as well. That older notification stays for jobs
+  the desktop never showed, and for when `dhd-portal` is missing.
+- **The panel shows itself after the same two seconds and never takes the keyboard.** Most
+  operations are over sooner and the status bar is enough for them. `, o` / `ctrl+shift+j`
+  hides or shows it; hidden, it stays hidden until everything running has ended.
+- **Percentages are of bytes where they can be**: a copy adds up its sources before it
+  starts (a walk of the tree, as Dolphin does). Not for a folder on a server or a phone,
+  which would be read through twice; there the bar goes by items, or from side to side.
+  A move within one drive copies nothing and is counted by items.
+- **Three config keys**: `progress_panel`, `desktop_progress`, `progress_after`.
+- **Not done**: pausing (Plasma's pause button is not offered, since DHD cannot pause);
+  a share of the whole for extracting (bsdtar does not say how far it is); an estimate that
+  allows for many small files being slower than one big one.
+- **Tested** against stand-ins for Plasma's job tracker and a notification daemon over a
+  socket pair. The real program was started once here with nothing to show and answered
+  `dhd-progress 1 plasma`, so it finds the session bus and Plasma. **No job was shown on
+  the real desktop by me.**

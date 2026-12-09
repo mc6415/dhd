@@ -160,6 +160,15 @@ pub struct General {
     pub notify: bool,
     /// How many seconds an operation must have run to be worth one.
     pub notify_after: u64,
+    /// Whether what is running is listed in a panel in the window, each
+    /// operation with how far along it is.
+    pub progress_panel: bool,
+    /// Whether what is running is shown by the desktop too while the
+    /// window is not the one in front: Plasma's job popup, or a
+    /// notification with a bar.
+    pub desktop_progress: bool,
+    /// How many seconds an operation must have run to be shown in either.
+    pub progress_after: u64,
     /// Whether something refused for want of permission is offered to be
     /// done as the administrator.
     pub offer_admin: bool,
@@ -210,6 +219,9 @@ impl Default for General {
             clipboard: true,
             notify: true,
             notify_after: 5,
+            progress_panel: true,
+            desktop_progress: true,
+            progress_after: 2,
             offer_admin: true,
             folder_sizes: true,
             thumbnails: true,

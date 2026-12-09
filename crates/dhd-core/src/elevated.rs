@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! dhd-root 1              the helper answers with how far it has got
-//! copy keep                 p 3 1048576
+//! copy keep                 p 3 1048576 4194304
 //! to /etc/thing             done /etc/thing/a.conf
 //! path /home/ada/a.conf     failed /etc/thing/b.conf<tab>why
 //! go                        end
@@ -393,15 +393,21 @@ pub fn serve(input: impl Read + Send + 'static, mut output: impl Write + Send) -
     let report = std::thread::scope(|scope| {
         // How far it has got, said whenever that changes.
         let teller = scope.spawn(|| {
-            let mut said = (0, 0);
+            let mut said = (0, 0, 0);
             let output = &mut output;
             loop {
                 // Looked at first, so that the last word is the last count.
                 let last = finished.load(Ordering::Relaxed);
-                let now = (control.items_done(), control.bytes_done());
+                // Items done, bytes written, and bytes to write in all:
+                // nought until that has been added up, or if it cannot be.
+                let now = (
+                    control.items_done(),
+                    control.bytes_done(),
+                    control.bytes_total().unwrap_or(0),
+                );
                 if now != said {
                     said = now;
-                    if writeln!(output, "p {} {}", now.0, now.1)
+                    if writeln!(output, "p {} {} {}", now.0, now.1, now.2)
                         .and_then(|()| output.flush())
                         .is_err()
                     {
@@ -499,6 +505,10 @@ pub fn ask(mut command: Command, request: &Request, control: &Control) -> Report
                     if let (Some(Ok(items)), Some(Ok(bytes))) = (numbers.next(), numbers.next()) {
                         control.set_items(items as usize);
                         control.set_bytes(bytes);
+                        // An older helper says nothing of the whole.
+                        if let Some(Ok(total)) = numbers.next() {
+                            control.set_total(total);
+                        }
                     }
                 }
                 ("done", Some(path), _) => report.done.push(path),

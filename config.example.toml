@@ -51,6 +51,17 @@ clipboard = true
 # operation that ends out of sight.
 notify = true
 notify_after = 5
+# What is running is listed in a panel in the corner of the window: a bar,
+# the speed and the time left for each operation. false shows the panel only
+# when its key (toggle_progress) asks for it.
+progress_panel = true
+# While DHD's window is not the one in front, the desktop shows what is
+# running too: on Plasma a job in the notifications, as Dolphin's copies are,
+# and elsewhere a notification with a bar. Needs dhd-portal beside dhd.
+desktop_progress = true
+# An operation is shown in either once it has run this many seconds; 0 shows
+# every one from its start.
+progress_after = 2
 # When something is refused for want of permission (a paste into /etc, say),
 # DHD asks whether to do it as administrator; your desktop then asks for the
 # password, and that one thing is done. false only reports the refusal.
@@ -184,7 +195,7 @@ preset = "vim"
 # yank cut paste paste_link copy_path copy_name trash delete undo redo rename
 # new_dir new_file extract extract_to extract_trash compress
 # toggle_hidden toggle_preview sort_name sort_size sort_modified sort_reverse
-# toggle_grid grid_bigger grid_smaller
+# toggle_grid grid_bigger grid_smaller toggle_progress
 # refresh search search_next search_prev filter new_tab close_tab next_tab prev_tab
 # toggle_split switch_pane find_file find_in_files jump command_palette themes
 # stop cancel quit.

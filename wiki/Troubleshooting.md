@@ -336,6 +336,32 @@ config turns them all off.
   `cargo build -p dhd-root` to have been run too.
 - **"Not done: the password was not given"**: the question was dismissed.
 
+### No progress from the desktop while DHD is behind another window
+
+A job is shown by the desktop only once it has run for `progress_after` seconds (two unless
+changed) with DHD's window not the one in front, and only if `desktop_progress` is on.
+
+- **`dhd-portal` has to be beside `dhd`**, or in `/usr/bin`: it is what talks to the desktop.
+  A `dhd` run from the checkout uses the one in the same `target` folder, so build both:
+  `cargo build --release -p dhd -p dhd-portal`. An older `dhd-portal` that does not know
+  `--progress` counts as missing.
+- **On Plasma**, job popups can be switched off: System Settings, Notifications, "Application
+  progress". With "Do not disturb" on, the job is in the notifications list and not popped up.
+- **Elsewhere** it is an ordinary notification, so something has to show those: see below.
+  Whether there is a bar or a "Stop" on it is up to that program.
+
+To see what the desktop does with it, without copying anything:
+
+```sh
+(printf 'job\t1\t42\t440401920\t1048576000\t52428800\t3\t12\t8000\tCopying\t3 of 12\t/tmp\n'
+ sleep 6
+ printf 'end\t1\tdone\tCopying finished\tCopied 12 items\n'; sleep 1) | dhd-portal --progress
+```
+
+A job at 42% should show for six seconds and then finish. The first line printed says which
+way it is being shown: `plasma` or `notifications`. When it is missing, DHD falls back to the
+notification at the end, as below.
+
 ### No notification when a long copy ends
 
 DHD sends one only when its window is not the one in front and the job ran for `notify_after`

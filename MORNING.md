@@ -667,3 +667,26 @@ under "Seven additions"):
 
 The README screenshots still show folders with a dash for a size: `dist/screenshots.sh`
 redraws them when you are happy with how things look.
+
+## Progress: the panel and the desktop (2026-12-09, later)
+
+Both are in. To try, rebuild all three programs first (`dhd-portal` has a new job):
+`dist/install.sh`, or `cargo build --release -p dhd -p dhd-portal -p dhd-root`.
+
+- **The panel**: copy something that takes more than two seconds. A panel comes up bottom
+  right with a bar, percent, speed and time left; × stops that job, `, o` hides the panel.
+  Drawn headless and looked at (`target/screenshots/progress-panel-tiny-skia.png`).
+- **The desktop** (**not seen for real**): start the same copy and switch to another window.
+  After two seconds Plasma should show it as a job in the notifications, like Dolphin's,
+  with a stop button; at the end it should say "Copied …" with "Open containing folder".
+  Without copying anything, this shows a made-up job for six seconds:
+
+  ```sh
+  (printf 'job\t1\t42\t440401920\t1048576000\t52428800\t3\t12\t8000\tCopying\t3 of 12\t/tmp\n'
+   sleep 6
+   printf 'end\t1\tdone\tCopying finished\tCopied 12 items\n'; sleep 1) | ~/Projects/dhd/target/release/dhd-portal --progress
+  ```
+
+  Things I would like to hear about: whether the popup's wording reads well ("3 of 12 items
+  to tmp" is Plasma's, from the figures), whether the name and icon are DHD's, and on niri
+  whether mako or whatever you run there draws the bar.

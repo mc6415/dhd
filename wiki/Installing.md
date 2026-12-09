@@ -150,6 +150,10 @@ dist/default-file-manager.sh status
   `~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service`, which starts
   `dhd-portal --file-manager` when a program asks.
 
+`dhd-portal` is also what shows running operations in the desktop's notifications while
+DHD's window is behind another. That needs nothing enabled: `dhd` starts the `dhd-portal`
+beside it when there is something to show.
+
 `disable` removes the service file and gives folders back to the file manager noted before. If
 none was noted, it tells you how to choose one.
 

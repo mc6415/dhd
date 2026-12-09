@@ -123,6 +123,7 @@ actions! {
     EmptyTrash, "empty_trash", "Empty the trash";
     Menu, "menu", "Menu for this item";
     Properties, "properties", "Properties: size, dates, who may do what";
+    ToggleProgress, "toggle_progress", "Show or hide the panel of running operations";
     Stop, "stop", "Stop the running operation";
     Cancel, "cancel", "Cancel and clear";
     Quit, "quit", "Quit";
@@ -367,6 +368,7 @@ impl Preset {
                 (".", ToggleHidden),
                 (", p", TogglePreview),
                 (", g", ToggleGrid),
+                (", o", ToggleProgress),
                 ("+", GridBigger),
                 ("=", GridBigger),
                 ("-", GridSmaller),
@@ -454,6 +456,7 @@ impl Preset {
                 ("ctrl+h", ToggleHidden),
                 ("f11", TogglePreview),
                 ("ctrl+shift+g", ToggleGrid),
+                ("ctrl+shift+j", ToggleProgress),
                 ("ctrl++", GridBigger),
                 ("ctrl+=", GridBigger),
                 ("ctrl+-", GridSmaller),

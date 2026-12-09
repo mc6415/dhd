@@ -96,6 +96,12 @@ thread_local! {
     /// heading and the line under it.
     pub(super) static NOTIFIED: std::cell::RefCell<Vec<(String, String)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The lines the program that shows operations to the desktop would
+    /// have been written.
+    pub(super) static TOLD_DESKTOP: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether that program is there to be written to.
+    pub(super) static DESKTOP_LISTENS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// What the desktop's clipboard would hold by way of files.
     pub(super) static CLIPBOARD: std::cell::RefCell<Option<crate::clip::Files>> =
         const { std::cell::RefCell::new(None) };
@@ -359,6 +365,9 @@ impl Harness {
             control: control.clone(),
             started: std::time::Instant::now(),
             touches: super::Touched::Paths(Vec::new()),
+            dest: None,
+            samples: std::collections::VecDeque::new(),
+            told: None,
         });
         control
     }
@@ -7767,4 +7776,265 @@ fn renders_screenshots_of_an_archive() {
     h.keys("l l");
     h.cursor_to("notes.md");
     shoot(&h, "archive-inside");
+}
+
+/// Ends an operation that [`Harness::fake_job`] began, as its thread would.
+fn finish(h: &mut Harness, job: u64, message: &str, is_error: bool) {
+    h.send(Message::OpDone(super::OpDone {
+        job,
+        message: message.to_string(),
+        is_error,
+        focus: None,
+        consumed_cut: false,
+        cut_sources: Vec::new(),
+        undo: None,
+        turn: super::Turn::Fresh,
+        refused: None,
+    }));
+}
+
+#[test]
+fn the_panel_lists_what_has_run_a_while() {
+    const MIB: u64 = 1024 * 1024;
+    let mut h = Harness::new();
+    let copying = h.fake_job("Copying", 12);
+    // Just begun: most things are over before they are worth the room.
+    assert!(h.app.jobs_on_show().is_empty());
+    h.write_config("[general]\nprogress_after = 0\n");
+    assert_eq!(h.app.jobs_on_show().len(), 1);
+
+    // A copy knows how much there is to write, and so how far along it is.
+    h.app.jobs[0].dest = Some(h.root.join("beta"));
+    copying.set_items(2);
+    copying.set_total(4 * MIB);
+    copying.set_bytes(MIB);
+    copying.set_doing(Path::new("/somewhere/holiday.mp4"));
+    assert_eq!(h.app.jobs[0].title(), "Copying 3 of 12 to beta");
+    assert_eq!(h.app.jobs[0].fraction(), Some(0.25));
+    assert_eq!(h.app.jobs[0].figures(), "1.0 MiB of 4.0 MiB");
+    // Its speed comes of how far it got over the last few seconds, and
+    // how long it has left comes of its speed.
+    let now = std::time::Instant::now();
+    h.app.jobs[0].samples = [(now - Duration::from_secs(2), 0), (now, MIB)].into();
+    assert_eq!(
+        h.app.jobs[0].figures(),
+        "1.0 MiB of 4.0 MiB  ·  512.0 KiB/s  ·  6 s left"
+    );
+
+    // Deleting counts items and nothing else; of one archive being
+    // unpacked nothing can be said but that it is.
+    let deleting = h.fake_job("Deleting", 4);
+    deleting.set_items(1);
+    assert_eq!(h.app.jobs[1].title(), "Deleting 2 of 4");
+    assert_eq!(h.app.jobs[1].fraction(), Some(0.25));
+    assert_eq!(h.app.jobs[1].figures(), "");
+    let extracting = h.fake_job("Extracting", 1);
+    assert_eq!(h.app.jobs[2].title(), "Extracting");
+    assert_eq!(h.app.jobs[2].fraction(), None);
+    let _ = h.app.view();
+
+    // Each has a button of its own to stop it.
+    let id = h.app.jobs[1].id;
+    h.send(Message::StopJob(id));
+    assert!(deleting.is_cancelled());
+    assert!(!copying.is_cancelled() && !extracting.is_cancelled());
+    assert_eq!(h.app.jobs[1].title(), "Stopping…");
+
+    // Its key puts the panel away and brings it back.
+    assert_eq!(
+        h.app.jobs_keys(),
+        "ctrl+c stops the newest  ·  , o hides this"
+    );
+    h.keys(", o");
+    assert!(h.app.jobs_on_show().is_empty());
+    let _ = h.app.view();
+    h.keys(", o");
+    assert_eq!(h.app.jobs_on_show().len(), 3);
+
+    // Put away, it stays away until everything running has ended.
+    h.keys(", o");
+    for id in [1, 2] {
+        finish(&mut h, id, "Done", false);
+    }
+    h.fake_job("Moving", 1);
+    assert!(h.app.jobs_on_show().is_empty());
+    for id in [3, 4] {
+        finish(&mut h, id, "Done", false);
+    }
+    h.fake_job("Moving", 1);
+    assert_eq!(h.app.jobs_on_show().len(), 1);
+
+    // Switched off, it only comes when asked for; and with nothing
+    // running there is nothing to ask for.
+    h.write_config("[general]\nprogress_panel = false\n");
+    assert!(h.app.jobs_on_show().is_empty());
+    h.keys(", o");
+    assert_eq!(h.app.jobs_on_show().len(), 1);
+    finish(&mut h, 5, "Done", false);
+    h.keys(", o");
+    assert_eq!(h.app.status.text, "Nothing is running");
+}
+
+#[test]
+fn speed_is_worked_out_over_the_last_few_seconds() {
+    use std::collections::VecDeque;
+    let now = std::time::Instant::now();
+    let ago = |seconds: u64| now - Duration::from_secs(seconds);
+
+    // Too little to go on, or nothing written.
+    assert_eq!(super::rate(&VecDeque::new()), None);
+    assert_eq!(super::rate(&[(now, 500)].into()), None);
+    assert_eq!(super::rate(&[(ago(4), 500), (now, 500)].into()), None);
+    assert_eq!(
+        super::rate(&[(ago(4), 0), (ago(2), 300), (now, 1000)].into()),
+        Some(250)
+    );
+
+    // Old moments are let go of, so a copy that slowed down says so.
+    let mut h = Harness::new();
+    let control = h.fake_job("Copying", 1);
+    h.app.jobs[0].samples = [(ago(60), 0), (ago(30), 1_000_000)].into();
+    control.set_bytes(1_000_100);
+    h.app.jobs[0].sample(now);
+    assert_eq!(h.app.jobs[0].samples.len(), 2);
+    assert_eq!(h.app.jobs[0].speed(), Some(3));
+
+    assert_eq!(crate::format::duration(0), "0 s");
+    assert_eq!(crate::format::duration(59), "59 s");
+    assert_eq!(crate::format::duration(61), "2 min");
+    assert_eq!(crate::format::duration(3599), "60 min");
+    assert_eq!(crate::format::duration(3900), "1 h 5 min");
+}
+
+#[test]
+fn the_desktop_shows_what_runs_out_of_sight() {
+    const MIB: u64 = 1024 * 1024;
+    let mut h = Harness::new();
+    h.write_config("[general]\nprogress_after = 0\nnotify_after = 0\n");
+    let told = || TOLD_DESKTOP.with_borrow(Vec::clone);
+    let notified = || NOTIFIED.with_borrow(Vec::len);
+
+    let control = h.fake_job("Copying", 12);
+    let id = h.app.jobs[0].id;
+    h.app.jobs[0].dest = Some(h.root.join("beta"));
+    control.set_items(2);
+    control.set_total(4 * MIB);
+    control.set_bytes(MIB);
+
+    // In front: the panel is enough.
+    h.send(Message::Progress);
+    assert!(told().is_empty());
+
+    // Behind another window, the desktop is given the figures.
+    h.send(Message::InFront(false));
+    h.send(Message::Progress);
+    let lines = told();
+    assert_eq!(lines.len(), 1);
+    let fields: Vec<&str> = lines[0].split('\t').collect();
+    assert_eq!(fields.len(), 12);
+    assert_eq!(
+        fields[..8],
+        ["job", "1", "25", "1048576", "4194304", "0", "2", "12"]
+    );
+    assert_eq!(
+        fields[9..11],
+        ["Copying", "3 of 12 to beta  ·  1.0 MiB of 4.0 MiB"]
+    );
+    assert_eq!(Path::new(fields[11]), h.root.join("beta"));
+
+    // About once a second, not at every redraw; and once the desktop
+    // shows it, to the end, wherever the window is.
+    h.send(Message::Progress);
+    assert_eq!(told().len(), 1);
+    h.send(Message::InFront(true));
+    h.app.jobs[0].told = Some(std::time::Instant::now() - Duration::from_secs(2));
+    control.set_bytes(2 * MIB);
+    h.send(Message::Progress);
+    assert_eq!(told().len(), 2);
+    assert!(told()[1].starts_with("job\t1\t50\t"));
+
+    // How it ended is said in the same place, and not a second time in
+    // a notification.
+    h.send(Message::InFront(false));
+    finish(&mut h, id, "Copied 12 items", false);
+    assert_eq!(told()[2], "end\t1\tdone\tCopying finished\tCopied 12 items");
+    assert_eq!(notified(), 0);
+
+    // One that went wrong, and one that was stopped.
+    h.fake_job("Moving", 2);
+    h.send(Message::Progress);
+    finish(&mut h, 2, "Could not move a.txt: no room", true);
+    assert_eq!(
+        told().last().unwrap(),
+        "end\t2\tfailed\tMoving finished with problems\tCould not move a.txt: no room"
+    );
+    let stopped = h.fake_job("Deleting", 1);
+    h.send(Message::Progress);
+    stopped.cancel();
+    finish(&mut h, 3, "Stopped before anything was done", false);
+    assert!(told().last().unwrap().starts_with("end\t3\tstopped\t"));
+    assert_eq!(notified(), 0);
+
+    // One that was never out of sight long enough is none of the
+    // desktop's business.
+    h.send(Message::InFront(true));
+    h.fake_job("Copying", 1);
+    h.send(Message::Progress);
+    finish(&mut h, 4, "Copied 1 item", false);
+    assert_eq!(told().len(), 7);
+
+    // Where the program that shows them is missing, what ends out of
+    // sight still gets its notification.
+    DESKTOP_LISTENS.set(false);
+    h.send(Message::InFront(false));
+    h.fake_job("Copying", 1);
+    h.send(Message::Progress);
+    finish(&mut h, 5, "Copied 1 item", false);
+    assert_eq!(told().len(), 7);
+    assert_eq!(notified(), 1);
+    DESKTOP_LISTENS.set(true);
+
+    // And it can be switched off, which leaves the notification too.
+    h.write_config("[general]\nprogress_after = 0\nnotify_after = 0\ndesktop_progress = false\n");
+    h.fake_job("Copying", 1);
+    h.send(Message::Progress);
+    finish(&mut h, 6, "Copied 1 item", false);
+    assert_eq!(told().len(), 7);
+    assert_eq!(notified(), 2);
+}
+
+#[test]
+#[ignore = "writes images for a person to look at"]
+fn shot_of_the_panel_of_running_operations() {
+    const MIB: u64 = 1024 * 1024;
+    let mut h = Harness::new();
+    h.write_config("[general]\nprogress_after = 0\n");
+    let now = std::time::Instant::now();
+
+    let copying = h.fake_job("Copying", 12);
+    h.app.jobs[0].dest = Some(PathBuf::from("/run/media/ada/Backup"));
+    copying.set_items(2);
+    copying.set_total(3994 * MIB);
+    copying.set_bytes(2150 * MIB);
+    copying.set_doing(Path::new("holiday-2024-part-two.mp4"));
+    h.app.jobs[0].samples = [
+        (now - Duration::from_secs(4), 1814 * MIB),
+        (now, 2150 * MIB),
+    ]
+    .into();
+
+    let deleting = h.fake_job("Deleting", 40);
+    deleting.set_items(9);
+    deleting.set_doing(Path::new("node_modules"));
+
+    h.fake_job("Extracting", 1)
+        .set_doing(Path::new("photos-from-the-old-phone.zip"));
+    shoot(&h, "progress-panel");
+
+    // More than there is room to list, and one being stopped.
+    for _ in 0..3 {
+        h.fake_job("Moving", 3);
+    }
+    deleting.cancel();
+    shoot(&h, "progress-panel-many");
 }

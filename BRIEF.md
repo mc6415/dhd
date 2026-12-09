@@ -170,6 +170,12 @@ notification, runs anything as root or mounts a device. They need a try by hand.
 pass. Notifications, root and MTP have not been tried by hand yet; `MORNING.md` says how to
 try each, and `DECISIONS.md` ("Seven additions after v1") has what was decided on the way.
 
+**An eighth, asked for the same day: progress.** A panel in the window lists what is running,
+each operation with a bar, its speed and the time left. While the window is not the one in
+front the desktop shows the same: on Plasma a job in the notifications, as Dolphin's copies
+are, and elsewhere a notification with a bar. Built and committed, not pushed; the desktop
+half has not been seen on a real desktop yet.
+
 ## Risks
 
 - **Scope.** All four feature groups are in v1, which is a large build. The phasing keeps it usable

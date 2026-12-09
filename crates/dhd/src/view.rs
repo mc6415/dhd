@@ -48,6 +48,12 @@ pub(crate) struct Grid {
     pub icon: f32,
 }
 const SIDE_PADDING: f32 = 12.0;
+/// How wide the panel of running operations is, where there is room.
+const JOBS_WIDTH: f32 = 360.0;
+/// How many operations it lists before saying only how many more there are.
+const JOBS_SHOWN: usize = 4;
+/// How thick a bar in it is.
+const JOB_BAR: f32 = 6.0;
 /// How far the rounded highlight of a row stops short of the pane's edges.
 const PILL_INSET: f32 = 6.0;
 /// The room between two lines of the sidebar.
@@ -148,6 +154,13 @@ impl App {
             });
 
         let mut layers = Stack::new().push(base);
+        // Under everything that asks for an answer, and out of the way of
+        // the key hints, which share its corner and are soon gone.
+        if self.key_hints().is_empty()
+            && let Some(jobs) = self.jobs_panel()
+        {
+            layers = layers.push(jobs);
+        }
         match (&self.picker, &self.prompt) {
             (Some(picker), _) => layers = layers.push(self.picker_overlay(picker)),
             (None, Some(Prompt::BulkRename(bulk))) => {
@@ -272,6 +285,159 @@ impl App {
                 })
                 .into(),
         )
+    }
+
+    /// What is running, in a panel in the corner: each operation with how
+    /// far along it is, how fast it goes, how long it has left, and a
+    /// button to stop it. It never takes the keyboard.
+    fn jobs_panel(&self) -> Option<Element<'_, Message>> {
+        let jobs = self.jobs_on_show();
+        if jobs.is_empty() {
+            return None;
+        }
+        let style = &self.style;
+        let outer: [Node<'_>; 1] = [("jobs", &[])];
+        let look = self.part(&outer);
+        let title = self.part(&[outer[0], ("title", &[])]);
+        let note = self.part(&[outer[0], ("note", &[])]);
+        let track = self.part(&[outer[0], ("bar", &[])]);
+        let fill = self.part(&[outer[0], ("bar", &[]), ("done", &[])]);
+        // A name too long for the panel is cut short, not wrapped.
+        let one_line = |part: &Part, words: String| -> Element<'_, Message> {
+            container(self.words(part, words).wrapping(text::Wrapping::None))
+                .width(Length::Fill)
+                .clip(true)
+                .into()
+        };
+
+        // The newest are the ones most likely to be watched.
+        let older = jobs.len().saturating_sub(JOBS_SHOWN);
+        let mut list = Column::new().spacing(14);
+        for job in jobs.iter().skip(older) {
+            let fraction = job.fraction();
+            let stop = self.icon_button(
+                Icon::Close,
+                self.pressable(&outer, "button", &[]),
+                Message::StopJob(job.id),
+            );
+            let mut item = Column::new().spacing(4).push(
+                row![one_line(&title, job.title()), stop]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            );
+            if let Some(name) = job.control.doing().filter(|_| !job.control.is_cancelled()) {
+                item = item.push(one_line(&note, name));
+            }
+            let percent = fraction.map_or(String::new(), |fraction| {
+                format!("{}%", (fraction * 100.0).floor())
+            });
+            item = item.push(
+                row![
+                    self.job_bar(fraction, job.phase(), track, fill),
+                    self.words(&note, percent)
+                        .width(style.font_size * 2.8)
+                        .align_x(Alignment::End),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+            let figures = job.figures();
+            if !figures.is_empty() {
+                item = item.push(one_line(&note, figures));
+            }
+            list = list.push(item);
+        }
+        if older > 0 {
+            list = list.push(one_line(&note, format!("and {older} more")));
+        }
+        let keys = self.jobs_keys();
+        if !keys.is_empty() {
+            list = list.push(one_line(&note, keys));
+        }
+
+        let panel = container(list)
+            .width(Length::Fill)
+            .max_width(JOBS_WIDTH)
+            .padding(Padding::from([12.0, 14.0]))
+            .style(move |_| container::Style {
+                shadow: iced::Shadow {
+                    color: Color {
+                        a: 0.35,
+                        ..Color::BLACK
+                    },
+                    offset: iced::Vector::new(0.0, 4.0),
+                    blur_radius: 18.0,
+                },
+                ..panel(&look)
+            });
+        Some(
+            container(opaque(panel))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::End)
+                .padding(Padding {
+                    left: 14.0,
+                    right: 14.0,
+                    bottom: style.bar_height() + 14.0,
+                    ..Padding::ZERO
+                })
+                .into(),
+        )
+    }
+
+    /// A bar filled as far as the operation has got. Where that cannot be
+    /// told, a piece of it goes from side to side instead: it is at work,
+    /// and that is all there is to say.
+    fn job_bar<'a>(
+        &self,
+        fraction: Option<f32>,
+        phase: f32,
+        track: Part,
+        fill: Part,
+    ) -> Element<'a, Message> {
+        const WHOLE: u16 = 1000;
+        const PIECE: u16 = 220;
+        let (before, done, after) = match fraction {
+            Some(fraction) => {
+                let done = (fraction.clamp(0.0, 1.0) * f32::from(WHOLE)) as u16;
+                (0, done, WHOLE - done)
+            }
+            None => {
+                let before = (phase.clamp(0.0, 1.0) * f32::from(WHOLE - PIECE)) as u16;
+                (before, PIECE, WHOLE - PIECE - before)
+            }
+        };
+        let gap = |portion: u16| Space::new().width(Length::FillPortion(portion));
+        let mut bar = Row::new().height(Length::Fill);
+        if before > 0 {
+            bar = bar.push(gap(before));
+        }
+        if done > 0 {
+            bar = bar.push(
+                container(Space::new())
+                    .width(Length::FillPortion(done))
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: fill.fill(),
+                        border: fill.border,
+                        ..container::Style::default()
+                    }),
+            );
+        }
+        if after > 0 {
+            bar = bar.push(gap(after));
+        }
+        container(bar)
+            .width(Length::Fill)
+            .height(JOB_BAR)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: track.fill(),
+                border: track.border,
+                ..container::Style::default()
+            })
+            .into()
     }
 
     /// Thin strips along the window's edges that resize it, as a title bar's

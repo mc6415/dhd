@@ -13,7 +13,7 @@ A Cargo workspace, 2024 edition, all `GPL-3.0-or-later`.
 | `dhd-config` | The config file, the keymap, themes and the theme rule engine | no other DHD crate, and no UI toolkit |
 | `dhd-plugin` | The Lua plugin host | only `mlua` |
 | `dhd` | The window: the `dhd` program, built on iced | the three above |
-| `dhd-portal` | The `dhd-portal` program: Open/Save dialogs and "Show in folder" over D-Bus | no other DHD crate |
+| `dhd-portal` | The `dhd-portal` program, which is everything of DHD's that speaks D-Bus: Open/Save dialogs, "Show in folder", and the desktop's view of running operations | no other DHD crate |
 | `dhd-root` | The `dhd-root` program: one file operation done as the administrator | only `dhd-core` |
 
 The rules these keep:
@@ -138,7 +138,22 @@ the `Undo` step that would take it back.
 
 `Control` (`dhd-core/src/ops.rs`) is the link while it runs. The operation counts items and
 bytes into it, the status bar reads them, and `cancel()` asks it to stop: it finishes the step
-it is on, tidies up anything half-made, and returns.
+it is on, tidies up anything half-made, and returns. A copy first adds up what it has to
+write (`ops::weigh`) and puts that in too, and says which file it is on.
+
+Five times a second while anything runs, `Message::Progress` redraws, and `App::tick_jobs`
+notes each job's byte count; its speed is the change over the last five seconds (`rate`), and
+the time left follows from that. `Job::fraction`, `title` and `figures` turn all of it into
+what the panel shows (`view.rs`, `jobs_panel`).
+
+The desktop's view of a job is the one place the window needs a program that stays on the
+session bus: Plasma drops a job the moment whoever asked for it leaves. So `outside.rs`
+starts `dhd-portal --progress` once and writes it lines (`job …` about once a second for each
+job the desktop is showing, `end …` when one is over), and reads `stop <id>` back when the
+desktop's stop button is pressed. `dhd-portal`'s `progress.rs` turns the lines into calls on
+`org.kde.JobViewServerV2` where Plasma is running and on `org.freedesktop.Notifications`
+elsewhere. The two programs share no code, only that line format, which each one's tests
+hold to the same example. The file manager still links no D-Bus.
 
 Listing a folder, walking for the file finder, building a preview, looking up applications,
 mounting a drive and running a plugin all go the same way: `Task::perform` around

@@ -7,7 +7,7 @@ description = "Open and Save dialogs for other programs, shown by DHD (xdg-deskt
 
 [dependencies]
 dirs.workspace = true
-tokio = { version = "1", features = ["rt", "macros", "process", "sync", "io-util", "net"] }
+tokio = { version = "1", features = ["rt", "macros", "process", "sync", "io-util", "io-std", "net", "time"] }
 zbus = { version = "6", default-features = false, features = ["tokio", "service"] }
 
 [dev-dependencies]
@@ -15,4 +15,4 @@ tempfile.workspace = true
 # Tests talk to the service over a socket pair of their own, never the
 # session bus.
 zbus = { version = "6", default-features = false, features = ["tokio", "service", "p2p"] }
-tokio = { version = "1", features = ["rt", "macros", "process", "sync", "io-util", "net", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "process", "sync", "io-util", "io-std", "net", "time"] }

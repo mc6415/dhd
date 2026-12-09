@@ -4,6 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::undo::Bin;
@@ -21,6 +22,11 @@ pub struct Control {
     cancelled: AtomicBool,
     items: AtomicUsize,
     bytes: AtomicU64,
+    /// How many bytes there are to write in all, once that is known: none
+    /// means not known.
+    total: AtomicU64,
+    /// The name of what is being worked on now.
+    doing: Mutex<Option<String>>,
 }
 
 impl Control {
@@ -29,13 +35,26 @@ impl Control {
     }
 
     /// Sets how many bytes have been written so far.
-    pub(crate) fn set_bytes(&self, bytes: u64) {
+    pub fn set_bytes(&self, bytes: u64) {
         self.bytes.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Sets how many bytes there are to write in all, for a share of the
+    /// whole to be shown.
+    pub fn set_total(&self, bytes: u64) {
+        self.total.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Notes what is being worked on now, by its name.
+    pub fn set_doing(&self, path: &Path) {
+        if let (Some(name), Ok(mut doing)) = (path.file_name(), self.doing.lock()) {
+            *doing = Some(name.to_string_lossy().into_owned());
+        }
     }
 
     /// Sets how many items have been dealt with: for an operation done
     /// by another process, which says how far it has got.
-    pub(crate) fn set_items(&self, items: usize) {
+    pub fn set_items(&self, items: usize) {
         self.items.store(items, Ordering::Relaxed);
     }
 
@@ -62,6 +81,17 @@ impl Control {
     /// File contents copied so far, in bytes.
     pub fn bytes_done(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
+    }
+
+    /// How many bytes there are to write in all: known for copies, and
+    /// for moves to another drive, once what is to go has been added up.
+    pub fn bytes_total(&self) -> Option<u64> {
+        Some(self.total.load(Ordering::Relaxed)).filter(|total| *total > 0)
+    }
+
+    /// The name of the file or folder being worked on now.
+    pub fn doing(&self) -> Option<String> {
+        self.doing.lock().ok()?.clone()
     }
 
     fn check(&self) -> Result<()> {
@@ -113,6 +143,7 @@ pub(crate) fn each(
             report.cancelled = true;
             break;
         }
+        control.set_doing(path);
         match step(path, &mut report) {
             Ok(()) => {}
             Err(Error::Cancelled) => {
@@ -160,6 +191,7 @@ pub fn clashes(sources: &[PathBuf], dest_dir: &Path) -> Vec<PathBuf> {
 /// already taken gets a numbered suffix. A copy that is cancelled part-way
 /// leaves no half-made item behind.
 pub fn copy_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Report {
+    weigh(sources, dest_dir, Way::Copy, control);
     each(sources, control, |source, report| {
         place(source, dest_dir, Way::Copy, None, control, report)
     })
@@ -168,6 +200,7 @@ pub fn copy_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Rep
 /// Moves each source into `dest_dir`. Nothing is overwritten. A source that
 /// is already in `dest_dir` is skipped.
 pub fn move_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Report {
+    weigh(sources, dest_dir, Way::Move, control);
     each(sources, control, |source, report| {
         place(source, dest_dir, Way::Move, None, control, report)
     })
@@ -181,6 +214,7 @@ pub fn copy_into_with(
     bin: &dyn Bin,
     control: &Control,
 ) -> Report {
+    weigh(sources, dest_dir, Way::Copy, control);
     each(sources, control, |source, report| {
         place(
             source,
@@ -201,6 +235,7 @@ pub fn move_into_with(
     bin: &dyn Bin,
     control: &Control,
 ) -> Report {
+    weigh(sources, dest_dir, Way::Move, control);
     each(sources, control, |source, report| {
         place(
             source,
@@ -231,6 +266,58 @@ pub fn link_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Rep
 enum Way {
     Copy,
     Move,
+}
+
+/// Adds up what there is to write before any of it is written, so that
+/// how far along the operation is can be shown as a share of the whole.
+///
+/// Where that cannot be told quickly, nothing is said and only the count
+/// of items is known: a folder on a server or a phone would have to be
+/// read through twice. What a move within one drive takes is left out,
+/// since nothing is copied for it.
+fn weigh(sources: &[PathBuf], dest_dir: &Path, way: Way, control: &Control) {
+    use std::os::unix::fs::MetadataExt;
+
+    let dest_drive = fs::metadata(dest_dir).map(|meta| meta.dev()).ok();
+    let mut total = 0u64;
+    for source in sources {
+        let Ok(meta) = fs::symlink_metadata(source) else {
+            continue;
+        };
+        if way == Way::Move && Some(meta.dev()) == dest_drive {
+            continue;
+        }
+        if !meta.is_dir() {
+            total = total.saturating_add(file_weight(&meta));
+            continue;
+        }
+        if crate::sizes::is_slow(source) {
+            return;
+        }
+        let mut waiting = vec![source.clone()];
+        while let Some(folder) = waiting.pop() {
+            if control.is_cancelled() {
+                return;
+            }
+            let Ok(inside) = fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in inside.flatten() {
+                match entry.metadata() {
+                    Ok(meta) if meta.is_dir() => waiting.push(entry.path()),
+                    Ok(meta) => total = total.saturating_add(file_weight(&meta)),
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+    control.set_total(total);
+}
+
+/// What copying this takes: a file's contents, and nothing for a link,
+/// which is made again and not read.
+fn file_weight(meta: &fs::Metadata) -> u64 {
+    if meta.is_file() { meta.len() } else { 0 }
 }
 
 impl Way {
@@ -542,6 +629,7 @@ fn copy_recursive(source: &Path, dest: &Path, control: &Control) -> Result<()> {
 
 /// Copies one file's contents and permissions, a chunk at a time.
 fn copy_file(source: &Path, dest: &Path, meta: &fs::Metadata, control: &Control) -> Result<()> {
+    control.set_doing(source);
     let mut input = File::open(source).map_err(|e| Error::io(source, e))?;
     let mut output = OpenOptions::new()
         .write(true)
@@ -679,11 +767,51 @@ mod tests {
         assert!(report.is_clean() && !report.cancelled);
         assert_eq!(control.items_done(), 2);
         assert_eq!(control.bytes_done(), 8);
+        assert_eq!(control.bytes_total(), Some(8), "added up before it began");
+        assert_eq!(control.doing().as_deref(), Some("run.sh"));
         let mode = fs::metadata(dst.join("run.sh"))
             .unwrap()
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o750);
+    }
+
+    #[test]
+    fn what_is_to_be_copied_is_added_up_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir_all(src.join("deep/er")).unwrap();
+        fs::create_dir(&dst).unwrap();
+        write(&src.join("a"), "12345");
+        write(&src.join("deep/b"), "123");
+        write(&src.join("deep/er/c"), "1234567");
+        std::os::unix::fs::symlink(src.join("a"), src.join("deep/link")).unwrap();
+
+        // A folder counts for everything in it; a link for nothing.
+        let control = Control::new();
+        weigh(
+            &[src.join("deep"), src.join("a")],
+            &dst,
+            Way::Copy,
+            &control,
+        );
+        assert_eq!(control.bytes_total(), Some(15));
+
+        // Moving within one drive copies nothing, so there is no whole to
+        // be a share of.
+        let control = Control::new();
+        weigh(
+            &[src.join("deep"), src.join("a")],
+            &dst,
+            Way::Move,
+            &control,
+        );
+        assert_eq!(control.bytes_total(), None);
+
+        // Nothing is known of what is not there.
+        let control = Control::new();
+        weigh(&[src.join("gone")], &dst, Way::Copy, &control);
+        assert_eq!(control.bytes_total(), None);
     }
 
     #[test]

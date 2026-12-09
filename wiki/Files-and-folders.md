@@ -436,6 +436,66 @@ Copying 2 of 5 (1.3 GiB)…  ·  ctrl+c to stop
 
 With more than one running it shows the newest and "+1 more".
 
+### The panel
+
+A job that has run for two seconds gets more room: a panel comes up in the bottom right corner
+of the window, over the files, and lists what is running.
+
+```
+Copying 3 of 12 to Backup                    ×
+holiday-2024-part-two.mp4
+━━━━━━━━━━━━━━━━━━━━────────────────      53%
+2.1 GiB of 3.9 GiB  ·  84.0 MiB/s  ·  22 s left
+```
+
+For each job it says what is being done and where to, the file it is on, how far along it
+is, how fast it is going and how long is left. It shows the newest four, and how many more
+there are. It never takes the keyboard: go on browsing, and it goes when the last job ends.
+
+- **The bar and the percentage** are a share of the bytes for a copy, or a move to another
+  drive: what there is to copy is added up before the first file is. For anything else they
+  are a share of the items: 10 of 40 deleted is 25%.
+- **A piece of the bar going from side to side** means there is no telling: one archive being
+  unpacked, one big folder being deleted. A copy from a server or a phone has it too when it
+  is of a folder, which would have to be read through twice to be added up.
+- **The ×** beside a job stops that one. `ctrl+c` (`shift+esc`) stops the newest.
+- `, o` (`ctrl+shift+j`) puts the panel away, and brings it back, sooner than two seconds if
+  you like. Put away, it stays away until everything running has ended.
+
+```toml
+[general]
+progress_panel = true     # false: only when its key asks for it
+progress_after = 2        # seconds a job runs before it is shown; 0 for at once
+```
+
+### When DHD is out of sight
+
+When the window is not the one in front, a job that has run for those two seconds is shown
+by the desktop too, so there is always somewhere to see how it is going:
+
+- **On Plasma** it is a job in the notifications, exactly as Dolphin's copies are: a popup
+  with a bar, the speed and the time left, a stop button, and the progress on DHD's entry in
+  the task bar. When it ends, the popup says what came of it, with a button to open the
+  folder things went to.
+- **Elsewhere** (niri with mako, dunst or swaync, say) it is a notification that is brought up
+  to date once a second, with a bar where the program draws one and a "Stop" action where it
+  has actions. When the job ends it is replaced by what came of it.
+
+Once the desktop is showing a job it goes on doing so until the job ends, wherever DHD's
+window is by then. The stop button there does what `ctrl+c` does here.
+
+This is the one thing in the file manager's day that needs a program kept on the desktop's
+bus, so it is done by `dhd-portal`, started as `dhd-portal --progress` the first time there
+is something to show. It has to be installed beside `dhd`, as `dist/install.sh` and the
+package leave it. To turn it off:
+
+```toml
+[general]
+desktop_progress = false
+```
+
+### Stopping
+
 `ctrl+c` (`shift+esc` in the conventional keymap) stops the newest job. Plain `esc` does not, so
 clearing a search can never stop a copy by accident.
 
@@ -443,9 +503,13 @@ clearing a search can never stop a copy by accident.
 - A stopped move keeps the cut, so you can paste again to finish it.
 - A stopped extract or compress leaves nothing behind.
 
-When a job that ran for five seconds or more ends while DHD's window is not the one in front,
-the desktop shows a notification: "Copying finished" and under it what the status bar says,
-or "finished with problems" when something failed. Nothing is sent for a window you are
+### When it ends
+
+A job the desktop was showing ends there, as above. Any other job that ran for five seconds
+or more and ends while DHD's window is not the one in front gets a notification: "Copying
+finished" and under it what the status bar says, or "finished with problems" when something
+failed. That covers a job that ended just as you looked away, and every job when
+`desktop_progress` is off or `dhd-portal` is not there. Nothing is sent for a window you are
 looking at. This needs `notify-send` (libnotify) installed and something that shows
 notifications, as Plasma does; on niri that is a program such as mako or swaync. To change the
 five seconds or turn it off:

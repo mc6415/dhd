@@ -157,6 +157,12 @@ pub const PARTS: &[PartSpec] = &[
     part(&["hints", "key"], &[], false),
     part(&["hints", "title"], &[], false),
     part(&["hints", "heading"], &[], false),
+    part(&["jobs"], &[], true),
+    part(&["jobs", "title"], &[], false),
+    part(&["jobs", "note"], &[], false),
+    part(&["jobs", "bar"], &[], true),
+    part(&["jobs", "bar", "done"], &[], true),
+    part(&["jobs", "button"], &["hover"], true),
 ];
 
 /// The rules every theme starts from.
@@ -817,7 +823,7 @@ mod tests {
                 "{part:?} not in {warnings:#?}"
             );
         };
-        said("t.css:1: .sidbar: there is no part called .sidbar. There are: button, close");
+        said("t.css:1: .sidbar: there is no part called .sidbar. There are: bar, button, close");
         said("t.css:2: .files .row:chosen: .row has no state :chosen. It has: active, current");
         said("t.css:3: .sidebar .size: nothing in the window is laid out like that");
         said("t.css:4: #main: #main is not a part");

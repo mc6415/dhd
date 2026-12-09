@@ -20,7 +20,9 @@ Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best
 - **Room to work**: tabs, split panes, Miller columns, a grid of thumbnails, previews of text, code, pictures, PDFs,
   video and archives.
 - **Part of the desktop**: drives and servers, the trash, drag and drop, a clipboard shared with
-  other programs. It can stand in for the system's Open and Save dialogs.
+  other programs. It can stand in for the system's Open and Save dialogs. A long copy shows its
+  progress in the window, and in Plasma's notifications (or your notification program's) when
+  the window is behind another.
 
 ## A look round
 

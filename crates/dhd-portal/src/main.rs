@@ -2,10 +2,16 @@
 //!
 //! It is the file chooser part of an xdg-desktop-portal backend. The portal
 //! calls it over D-Bus; it runs `dhd --pick` and passes the answer back.
+//!
+//! It is also everything else of DHD's that speaks D-Bus, each a way of
+//! starting this one program: "Show in folder" for other programs
+//! (`--file-manager`), and the desktop's view of what DHD is doing
+//! (`--progress`).
 
 mod ask;
 mod files;
 mod mime;
+mod progress;
 mod service;
 
 use std::ffi::OsString;
@@ -20,6 +26,9 @@ each dialog with DHD. Normally started by D-Bus, not by hand.
 Options:
       --file-manager   Serve org.freedesktop.FileManager1 instead: what other
                        programs call for \"Show in folder\"
+      --progress       Serve nothing: show the operations written to standard
+                       input in the desktop's own way (Plasma's job popup, or
+                       a notification). Started by dhd itself
       --dhd <PROGRAM>  The dhd to run (default: $DHD_BIN, then the dhd
                        beside this program, then the one in PATH)
   -h, --help           Print help
@@ -41,6 +50,7 @@ fn dhd_program(named: Option<OsString>) -> OsString {
 async fn main() {
     let mut named = None;
     let mut file_manager = false;
+    let mut progress = false;
     let mut raw = std::env::args_os().skip(1);
     while let Some(argument) = raw.next() {
         match argument.to_str() {
@@ -54,6 +64,7 @@ async fn main() {
             }
             Some("--dhd") => named = raw.next(),
             Some("--file-manager") => file_manager = true,
+            Some("--progress") => progress = true,
             _ => {
                 eprintln!(
                     "dhd-portal: unknown option {}\n\n{USAGE}",
@@ -62,6 +73,22 @@ async fn main() {
                 std::process::exit(2);
             }
         }
+    }
+
+    if progress {
+        let connection = match zbus::Connection::session().await {
+            Ok(connection) => connection,
+            Err(error) => {
+                eprintln!("dhd-portal: {error}");
+                std::process::exit(1);
+            }
+        };
+        let shower = progress::Shower::find(&connection).await;
+        let input = tokio::io::BufReader::new(tokio::io::stdin());
+        let shown = progress::run(connection, shower, input, tokio::io::stdout()).await;
+        // Not by returning: a read of standard input that is still waiting
+        // would keep the program from ending.
+        std::process::exit(if shown.is_ok() { 0 } else { 1 });
     }
 
     let command = vec![dhd_program(named)];
