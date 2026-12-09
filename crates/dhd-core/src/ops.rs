@@ -2421,4 +2421,72 @@ mod tests {
         };
         with_the_disk_full(Way::Move, dir.path(), other.path());
     }
+
+    /// Run with `cargo test -p dhd-core -- --ignored --nocapture
+    /// a_hundred_thousand` to see what a very full folder costs.
+    #[test]
+    #[ignore = "timing check, not a correctness test"]
+    fn a_hundred_thousand_files_in_one_folder() {
+        use crate::listing::{ListOptions, SortKey, list_dir, list_names, sort_entries};
+
+        const MANY: usize = 100_000;
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("many"), dir.path().join("dst"));
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let timed = |what: &str, started: std::time::Instant| {
+            println!("{what:<34} {:>10.1?}", started.elapsed());
+        };
+
+        let started = std::time::Instant::now();
+        for n in 0..MANY {
+            // Names that sort neither as they were made nor as numbers.
+            let name = format!(
+                "{}-file {n}.{}",
+                (n * 7919) % 1000,
+                ["txt", "jpg", "rs"][n % 3]
+            );
+            fs::write(src.join(name), [b'x'; 16]).unwrap();
+        }
+        timed("making them", started);
+
+        let options = ListOptions::default();
+        let started = std::time::Instant::now();
+        let mut entries = list_dir(&src, &options).unwrap();
+        timed("listing, sorted by name", started);
+        assert_eq!(entries.len(), MANY);
+        for sort in [SortKey::Size, SortKey::Modified, SortKey::Name] {
+            let started = std::time::Instant::now();
+            sort_entries(&mut entries, &ListOptions { sort, ..options });
+            timed(&format!("sorting again by {sort:?}"), started);
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(list_names(&src, &options).unwrap().len(), MANY);
+        timed("names only, as for a side column", started);
+        let started = std::time::Instant::now();
+        assert_eq!(crate::walk::walk(&src, false, MANY * 2).entries.len(), MANY);
+        timed("walking, as the finder does", started);
+
+        let control = Control::new();
+        let started = std::time::Instant::now();
+        let report = copy_into(std::slice::from_ref(&src), &dst, &control);
+        timed("copying the folder", started);
+        assert!(report.is_clean());
+        assert_eq!(control.bytes_done(), 16 * MANY as u64);
+        let started = std::time::Instant::now();
+        let all: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
+        let report = copy_into(&all, &dst, &Control::new());
+        timed("copying them one by one", started);
+        assert_eq!(report.done.len(), MANY);
+        let started = std::time::Instant::now();
+        assert_eq!(clashes(&all, &dst).len(), MANY);
+        timed("seeing which names are taken", started);
+        let started = std::time::Instant::now();
+        let report = delete(&all, &Control::new());
+        timed("deleting them one by one", started);
+        assert_eq!(report.done.len(), MANY);
+        let started = std::time::Instant::now();
+        assert!(delete(std::slice::from_ref(&dst), &Control::new()).is_clean());
+        timed("deleting a folder of them", started);
+    }
 }

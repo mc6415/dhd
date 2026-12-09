@@ -397,6 +397,15 @@ Copying and moving are tested by more than examples, in `crates/dhd-core/src/ops
 Anything here that could wait for ever runs on a thread with ten seconds to answer, so that
 going wrong fails a test and does not hang the run.
 
+Two more are marked `#[ignore]` because they measure and do not judge: a folder of a hundred
+thousand files, listed, sorted, walked, copied and deleted, and the same folder gone into,
+marked, sorted and searched in the window. Each prints what every step took:
+
+```sh
+cargo test -p dhd-core -- --ignored --nocapture a_hundred_thousand
+cargo test -p dhd -- --ignored --nocapture a_hundred_thousand
+```
+
 ### Tests never touch the real desktop
 
 This is a rule, not a habit. Under `cfg(test)` the app's ways out are replaced:

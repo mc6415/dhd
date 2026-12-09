@@ -9232,3 +9232,61 @@ fn an_undo_that_is_stopped_keeps_the_rest_of_itself() {
     h.keys("U");
     assert!(h.root.join("alpha/one.txt").exists() && h.root.join("alpha/two.txt").exists());
 }
+
+/// Run with `cargo test -p dhd -- --ignored --nocapture a_hundred_thousand`
+/// to see what a very full folder costs in the window.
+#[test]
+#[ignore = "timing check, not a correctness test"]
+fn a_hundred_thousand_files_in_the_window() {
+    const MANY: usize = 100_000;
+    let mut h = Harness::new();
+    let many = h.root.join("many");
+    fs::create_dir(&many).unwrap();
+    for n in 0..MANY {
+        let name = format!(
+            "{}-file {n}.{}",
+            (n * 7919) % 1000,
+            ["txt", "jpg", "rs"][n % 3]
+        );
+        fs::write(many.join(name), "x").unwrap();
+    }
+    h.keys("ctrl+r");
+    h.cursor_to("many");
+
+    let timed = |what: &str, h: &mut Harness, keys: &str| {
+        let started = std::time::Instant::now();
+        h.keys(keys);
+        let acted = started.elapsed();
+        let started = std::time::Instant::now();
+        let _ = h.app.view();
+        println!(
+            "{what:<32} {acted:>10.1?}, and {:>9.1?} to build what is shown",
+            started.elapsed()
+        );
+    };
+    timed("going in", &mut h, "l");
+    assert_eq!(h.names().len(), MANY);
+    timed("to the last", &mut h, "G");
+    timed("to the first", &mut h, "g g");
+    timed("a page down", &mut h, "ctrl+d");
+    timed("one down", &mut h, "j");
+    timed("marking all", &mut h, "ctrl+a");
+    assert_eq!(h.app.browser().marked.len(), MANY);
+    timed("turning the marks about", &mut h, "v");
+    timed("sorting by size", &mut h, ", s");
+    timed("sorting by name", &mut h, ", n");
+    timed("showing hidden files", &mut h, ".");
+    timed("refreshing", &mut h, "ctrl+r");
+    timed("opening the search", &mut h, "/");
+    let started = std::time::Instant::now();
+    h.send(Message::PromptInput("file 99999".to_string()));
+    println!(
+        "{:<32} {:>10.1?}",
+        "searching as a letter is typed",
+        started.elapsed()
+    );
+    h.send(Message::PromptSubmit);
+    assert!(h.under_cursor().contains("file 99999."));
+    timed("the next match", &mut h, "n");
+    timed("out and in again", &mut h, "h l");
+}
