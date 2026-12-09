@@ -92,8 +92,7 @@ So to add something a user can do:
    name, description) and bind it in both presets there.
 2. Handle it in `App::run` in `app.rs`.
 3. If it changes files, write that as a function in `dhd-core` and add an `Op` for it (below).
-4. Add it to `config.example.toml`, `README.md`, the wiki's [Keys](Keys.md), and a line in
-   `DECISIONS.md`.
+4. Add it to `config.example.toml`, `README.md` and the wiki's [Keys](Keys.md).
 
 ### The view and its layers
 
@@ -410,10 +409,5 @@ cargo build --release -p dhd -p dhd-portal -p dhd-root
 
 All four clean. Then the paperwork, which is part of the change:
 
-- `DECISIONS.md`: a line for each choice made, under a dated heading, marked **(Claude)** when
-  it was made without asking. This is the record of why things are as they are; read it before
-  undoing something that looks odd.
 - `config.example.toml` for a new config key or action name; `README.md` and this wiki for
   anything a user can see.
-- `BRIEF.md` is the original plan and the five phases; `MORNING.md` holds choices that were
-  put to the user with their alternatives, and how each came out.

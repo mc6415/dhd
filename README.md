@@ -86,8 +86,6 @@ own](#themes) is a few lines of CSS, or a few minutes in the theme editor.
 The pictures, moving ones included, are drawn by the test suite from the same code that draws
 the window, of a pretend home folder. `dist/screenshots.sh` draws them again.
 
-`BRIEF.md` is the plan, `DECISIONS.md` the choices made while building it.
-
 ## Documentation
 
 This page is the short version. The manual is the wiki, in [`wiki/`](wiki/Home.md): using DHD
