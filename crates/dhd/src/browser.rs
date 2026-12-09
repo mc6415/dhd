@@ -55,6 +55,10 @@ pub struct Browser {
     pub cwd_stamp: Option<SystemTime>,
     pub entries: Vec<Entry>,
     pub cursor: usize,
+    /// The cursor is at the top because arriving put it there, and has not
+    /// been moved since. A list that is put in order again then keeps it
+    /// at the top, where otherwise it stays on what it was on.
+    pub untouched: bool,
     pub marked: HashSet<PathBuf>,
     pub back: Vec<PathBuf>,
     pub forward: Vec<PathBuf>,
@@ -80,6 +84,7 @@ impl Browser {
             cwd_stamp: None,
             entries: Vec::new(),
             cursor: 0,
+            untouched: true,
             marked: HashSet::new(),
             back: Vec::new(),
             forward: Vec::new(),
@@ -102,6 +107,7 @@ impl Browser {
             cwd_stamp: self.cwd_stamp,
             entries: self.entries.clone(),
             cursor: self.cursor,
+            untouched: self.untouched,
             marked: HashSet::new(),
             back: Vec::new(),
             forward: Vec::new(),
@@ -189,6 +195,12 @@ impl Browser {
         }
 
         let position = |path: &Path| entries.iter().position(|entry| entry.path == path);
+        match &listing.focus {
+            Focus::Top => self.untouched = true,
+            Focus::Path(path) => self.untouched = position(path).is_none(),
+            // Brought up to date where it is: as it was.
+            Focus::Keep { .. } => {}
+        }
         self.cursor = match &listing.focus {
             Focus::Top => 0,
             Focus::Path(path) => position(path).unwrap_or(0),

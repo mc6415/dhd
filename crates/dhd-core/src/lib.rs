@@ -24,6 +24,7 @@ pub mod props;
 pub mod remote;
 pub mod run;
 pub mod search;
+pub mod sizes;
 pub mod space;
 pub mod undo;
 pub mod walk;

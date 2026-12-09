@@ -51,6 +51,9 @@ clipboard = true
 # operation that ends out of sight.
 notify = true
 notify_after = 5
+# The size column says what each folder holds, added up in the background a
+# folder at a time. false leaves a dash there, as for a link to a folder.
+folder_sizes = true
 
 [theme]
 # The theme. Themes are CSS files: see "Themes" in the README, or run

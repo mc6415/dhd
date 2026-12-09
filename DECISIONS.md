@@ -891,3 +891,23 @@ left to me in each, marked **(Claude)**.
   itself to the front without a token from the compositor, so the button would often do
   nothing.
 - A plugin can still do its own with the `done` event, as the example in the plugin page does.
+
+### Folder sizes **(Claude)**
+
+- One folder is added up at a time, the list with the keyboard first and from the top, and
+  none while a file operation runs. It is a walk of the whole tree, so it is kept from
+  competing with a copy for the drive.
+- What is shown is the size of the files (what `ls -l` adds up to), with hard links counted
+  once and other drives mounted inside left out. The room taken on the drive (`du`) would
+  differ for sparse and compressed files; the file sizes are what the column shows for files.
+- "Not on servers and phones" is decided by the kind of filesystem (NFS, SMB, anything FUSE),
+  not by where DHD thinks its servers are, so a share mounted from `/etc/fstab` is left alone
+  too. A side effect: an NTFS drive mounted with the old `ntfs-3g` is FUSE and gets no sizes.
+- A size is kept until DHD closes. It is added up again when one of DHD's own operations
+  touched something in the folder, when the folder's own date changes, and on refresh. A change
+  deep inside made by another program is not seen until a refresh: watching every folder under
+  every folder listed would cost more than the sizes are worth.
+- Sorted by size, the list is first shown with unknown folders counted as nothing, and put in
+  order once when the last is known, not row by row as they arrive. A cursor that was left at
+  the top stays at the top; one that was moved stays on what it was on.
+- A folder that cannot be read shows a dash, not "0 B".

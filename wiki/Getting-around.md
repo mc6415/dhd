@@ -237,6 +237,33 @@ dirs_first = true
 sort_scope = "folder"    # "everywhere": one order for every folder, until DHD closes
 ```
 
+## Folder sizes
+
+The size column says what each folder holds: the sizes of every file in it, all the way down,
+added together. They are worked out in the background, one folder at a time from the top of
+the list, and each fills in as it is done; `…` stands there until then. Sorted by size, folders
+go by what they hold, and the list is put in order once the last one is known.
+
+- A size is remembered until DHD closes, so coming back to a folder shows them at once.
+- A folder is added up again when DHD copies, moves, deletes or unpacks something in it, and
+  when its own date changes. Something that changed deep inside it by another program's doing
+  is not noticed: `ctrl+r` (`f5`) adds up the folders in front of you again.
+- Leaving a folder stops the adding up that was going on for it, and nothing is begun while a
+  copy or another operation runs.
+- It is the size of the files, not the room they take on the drive. A file with several names
+  (hard links) is counted once, and another drive mounted inside the folder is left out.
+- A link to a folder shows `—`: links are not followed.
+- Folders on a server or a phone, and in the trash, are not added up and show `—`. Walking
+  every folder of a network share can take minutes.
+
+The preview pane gives the size of the folder under the cursor too, once it is known. To have
+dashes for folders as before:
+
+```toml
+[general]
+folder_sizes = false
+```
+
 ## Hidden files
 
 `.` (`ctrl+h`) shows or hides files whose names start with a dot. It is one switch for every tab

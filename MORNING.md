@@ -615,3 +615,7 @@ Built in the order in `BRIEF.md`, one commit each, not pushed. Choices of mine a
   window, and a notification should say "Copying finished". `notify_after = 0` in the config
   makes every operation that ends out of sight send one, which is quicker to try. If nothing
   shows, `notify-send test` in a terminal says whether the desktop shows them at all.
+- **Folder sizes** (done). On by default; `folder_sizes = false` turns them off. Worth a look
+  in your home folder and in `/`: adding up a very large tree takes a while the first time
+  (it shows `…` until done) and I could only time it on small trees. If it gets in the way
+  there, the choices are a limit on how deep or how long it looks, or off by default.

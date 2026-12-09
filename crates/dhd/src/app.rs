@@ -150,6 +150,9 @@ pub enum Message {
     Maximized(bool),
     /// How much room is left on the filesystem a folder is on.
     FreeSpace(PathBuf, Option<u64>),
+    /// A folder in a list has been added up: the folder, when it was last
+    /// changed as the list had it, and what came of it.
+    Sized(PathBuf, Option<SystemTime>, dhd_core::sizes::Outcome),
     /// The kind of file "Open with" was asked for, and the applications
     /// that can open it.
     Apps(String, Vec<dhd_core::apps::App>),
@@ -487,6 +490,30 @@ pub struct Job {
     pub control: Arc<Control>,
     /// When it began: one that ran long is worth a notification.
     started: std::time::Instant,
+    /// What it may change the size of.
+    touches: Touched,
+}
+
+/// What an operation may add to or take from.
+#[derive(Debug, Clone)]
+pub(crate) enum Touched {
+    /// These, and so every folder they are in.
+    Paths(Vec<PathBuf>),
+    /// There is no telling from here.
+    Anything,
+}
+
+/// What a folder in a list holds, as last added up.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FolderSize {
+    /// Nothing where the folder could not be looked into.
+    pub(crate) bytes: Option<u64>,
+    /// When the folder was last changed, as the list said then: a later
+    /// date means it is worth adding up again.
+    modified: Option<SystemTime>,
+    /// Something done since may have changed it. What is known is shown
+    /// until it has been added up again.
+    stale: bool,
 }
 
 /// The result of an [`Op`], reduced to what the UI needs.
@@ -570,6 +597,31 @@ impl Op {
             Op::Undo { redo: false, .. } => "Undoing",
             Op::Undo { redo: true, .. } => "Redoing",
         }
+    }
+
+    /// What it may change the size of.
+    fn touches(&self) -> Touched {
+        Touched::Paths(match self {
+            Op::Copy { sources, dest, .. }
+            | Op::Move { sources, dest, .. }
+            | Op::Link { sources, dest } => sources
+                .iter()
+                .chain(std::iter::once(dest))
+                .cloned()
+                .collect(),
+            Op::Trash(paths)
+            | Op::Delete(paths)
+            | Op::Extract(paths)
+            | Op::ExtractTrash(paths)
+            | Op::Purge(paths) => paths.clone(),
+            Op::ExtractTo { folder, .. } => vec![folder.clone()],
+            Op::Compress { archive, .. } => vec![archive.clone()],
+            Op::NewDir { parent, .. } | Op::NewFile { parent, .. } => vec![parent.clone()],
+            // Names change, sizes do not.
+            Op::Rename { .. } | Op::BulkRename(_) => Vec::new(),
+            // Where things go back to is known only to the bin.
+            Op::PutBack(_) | Op::Undo { .. } => return Touched::Anything,
+        })
     }
 
     /// How many paths it works through.
@@ -1004,6 +1056,13 @@ pub struct App {
     recent_apps_file: Option<PathBuf>,
     /// Room left on the filesystem of each folder on screen, in bytes.
     pub(crate) free_space: std::collections::HashMap<PathBuf, u64>,
+    /// What the folders in the lists hold, as far as it has been added up.
+    /// Kept for the run.
+    pub(crate) sizes: std::collections::HashMap<PathBuf, FolderSize>,
+    /// Folders whose own folders are not added up: on a server or a phone.
+    unsized_in: std::collections::HashSet<PathBuf>,
+    /// The folder being added up now, and the way to stop it.
+    sizing: Option<(PathBuf, Arc<Control>)>,
     bookmarks_file: Option<PathBuf>,
     /// Drives that can be opened, removable ones first.
     pub(crate) devices: Vec<Volume>,
@@ -1261,6 +1320,9 @@ impl App {
             window_width: INITIAL_WINDOW.0,
             window_height: INITIAL_WINDOW.1,
             in_front: true,
+            sizes: std::collections::HashMap::new(),
+            unsized_in: std::collections::HashSet::new(),
+            sizing: None,
         };
         let mut tasks = vec![app.refresh_all()];
         // A file named on the command line: its folder is listed with the
@@ -1668,7 +1730,7 @@ impl App {
             },
             Message::Watch => {
                 let watched = self.watch();
-                Task::batch([watched, self.want_dnd()])
+                Task::batch([watched, self.want_dnd(), self.measure_sizes()])
             }
             // Nothing changes; the update makes the window redraw.
             Message::Progress => Task::none(),
@@ -1707,6 +1769,21 @@ impl App {
                         };
                         notify(summary, done.message.clone())
                     });
+                // What it added to or took from is worth adding up again.
+                if let Some(job) = self.jobs.iter().find(|job| job.id == done.job) {
+                    match &job.touches {
+                        Touched::Anything => {
+                            self.sizes.values_mut().for_each(|size| size.stale = true);
+                        }
+                        Touched::Paths(paths) => {
+                            for (folder, size) in &mut self.sizes {
+                                if paths.iter().any(|path| path.starts_with(folder)) {
+                                    size.stale = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 self.jobs.retain(|job| job.id != done.job);
                 if done.consumed_cut {
                     // Only a cut of these very things is used up: a move
@@ -1773,7 +1850,40 @@ impl App {
                     .collect();
                 tasks.push(told);
                 tasks.extend(notice);
+                tasks.push(self.measure_sizes());
                 Task::batch(tasks)
+            }
+            Message::Sized(folder, modified, outcome) => {
+                use dhd_core::sizes::Outcome;
+                self.sizing = None;
+                let known = |bytes| FolderSize {
+                    bytes,
+                    modified,
+                    stale: false,
+                };
+                match outcome {
+                    Outcome::Bytes(bytes) => {
+                        self.sizes.insert(folder, known(Some(bytes)));
+                    }
+                    Outcome::Unreadable => {
+                        self.sizes.insert(folder, known(None));
+                    }
+                    // Nor are the folders beside it worth asking about.
+                    Outcome::Skipped => {
+                        if let Some(parent) = folder.parent() {
+                            self.unsized_in.insert(parent.to_path_buf());
+                        }
+                    }
+                    Outcome::Stopped => {}
+                }
+                let next = self.measure_sizes();
+                // With the last one known, a list in order of size can be
+                // put in order.
+                let sorted = match self.sizing {
+                    None => self.sort_again_by_size(),
+                    Some(_) => Task::none(),
+                };
+                Task::batch([next, sorted])
             }
             Message::InFront(in_front) => {
                 self.in_front = in_front;
@@ -3873,6 +3983,7 @@ impl App {
         }
         tab.focus = pane;
         tab.panes[pane].cursor = index;
+        tab.panes[pane].untouched = false;
         self.pending.clear();
         true
     }
@@ -5216,7 +5327,17 @@ impl App {
                 self.previews.clear();
                 self.refresh_all()
             }
-            Action::Refresh => self.refresh(),
+            Action::Refresh => {
+                // Asked to look again: what the folders here hold as well.
+                let cwd = self.browser().cwd.clone();
+                self.unsized_in.remove(&cwd);
+                for (folder, size) in &mut self.sizes {
+                    if folder.parent() == Some(cwd.as_path()) {
+                        size.stale = true;
+                    }
+                }
+                self.refresh()
+            }
             // For this run: the config's list of panes is what it starts
             // with, and what saving the config goes back to.
             Action::TogglePreview => {
@@ -5771,6 +5892,7 @@ impl App {
             total: op.total(),
             control: control.clone(),
             started: std::time::Instant::now(),
+            touches: op.touches(),
         });
         self.status = Status::default();
         let bin = self.bin.clone();
@@ -5915,6 +6037,11 @@ impl App {
     }
 
     fn on_listed(&mut self, listing: Listing, result: Result<Vec<Entry>, String>) -> Task<Message> {
+        // In order of size, folders go by what they are known to hold.
+        let result = result.map(|mut entries| {
+            self.sort_by_known_sizes(&listing.path, &mut entries);
+            entries
+        });
         let focused = self.browser().id == listing.browser;
         let pick = self.pick.clone();
         // The list may have been closed since the request was sent.
@@ -5977,7 +6104,130 @@ impl App {
             },
             |(folder, free)| Message::FreeSpace(folder, free),
         ));
+        tasks.push(self.measure_sizes());
         Task::batch(tasks)
+    }
+
+    // --- Folder sizes -----------------------------------------------------
+
+    /// Whether the folders listed in `folder` are added up at all.
+    pub(crate) fn sizes_wanted_in(&self, folder: &Path) -> bool {
+        self.config.general.folder_sizes
+            // What is in the trash is listed from the trash's own notes.
+            && !folder.starts_with(self.bin.home())
+            && !self.unsized_in.contains(folder)
+    }
+
+    /// The next folder on screen that is worth adding up: the list with the
+    /// keyboard first, from the top.
+    fn next_to_size(&self) -> Option<(PathBuf, Option<SystemTime>)> {
+        let tab = self.tab();
+        let front = tab.browser();
+        std::iter::once(front)
+            .chain(tab.panes.iter().filter(|browser| browser.id != front.id))
+            .filter(|browser| self.sizes_wanted_in(&browser.cwd))
+            .flat_map(|browser| browser.entries.iter())
+            // A link to a folder is not followed.
+            .filter(|entry| entry.is_dir && !entry.is_symlink)
+            .find(|entry| {
+                self.sizes
+                    .get(&entry.path)
+                    .is_none_or(|known| known.stale || known.modified != entry.modified)
+            })
+            .map(|entry| (entry.path.clone(), entry.modified))
+    }
+
+    /// Adds up the next folder that wants it, one at a time, and stops
+    /// adding up one that has gone from the screen. Nothing is begun while
+    /// a file operation runs: the drive is busy enough.
+    fn measure_sizes(&mut self) -> Task<Message> {
+        if let Some((folder, control)) = &self.sizing {
+            let shown = folder.parent().is_some_and(|parent| {
+                self.sizes_wanted_in(parent)
+                    && self.tab().panes.iter().any(|browser| browser.cwd == parent)
+            });
+            if !shown {
+                control.cancel();
+            }
+            return Task::none();
+        }
+        if !self.jobs.is_empty() {
+            return Task::none();
+        }
+        let Some((folder, modified)) = self.next_to_size() else {
+            return Task::none();
+        };
+        let control = Arc::new(Control::new());
+        self.sizing = Some((folder.clone(), control.clone()));
+        Task::perform(
+            async move {
+                let asked = folder.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    dhd_core::sizes::of_folder(&asked, &control)
+                })
+                .await
+                .unwrap_or(dhd_core::sizes::Outcome::Stopped);
+                (folder, modified, outcome)
+            },
+            |(folder, modified, outcome)| Message::Sized(folder, modified, outcome),
+        )
+    }
+
+    /// How big something is for sorting: a folder by what it is known to
+    /// hold, and nothing until that is known.
+    fn size_for_sorting(&self, entry: &Entry) -> u64 {
+        if entry.is_dir {
+            self.sizes
+                .get(&entry.path)
+                .and_then(|known| known.bytes)
+                .unwrap_or(0)
+        } else {
+            entry.size
+        }
+    }
+
+    /// Puts a listing of `folder` in order of size by what its folders are
+    /// known to hold, where it is in order of size and folders are added up.
+    fn sort_by_known_sizes(&self, folder: &Path, entries: &mut [Entry]) {
+        if self.sizes_wanted_in(folder) && self.sort_for(folder).0 == dhd_config::Sort::Size {
+            dhd_core::listing::sort_entries_by(entries, &self.list_options(folder), |entry| {
+                self.size_for_sorting(entry)
+            });
+        }
+    }
+
+    /// Sorts the lists on screen that are in order of size again, with the
+    /// cursor staying on what it was on.
+    fn sort_again_by_size(&mut self) -> Task<Message> {
+        let mut moved = Vec::new();
+        for index in 0..self.tab().panes.len() {
+            let browser = &self.tab().panes[index];
+            let mut entries = browser.entries.clone();
+            self.sort_by_known_sizes(&browser.cwd, &mut entries);
+            if entries
+                .iter()
+                .zip(&browser.entries)
+                .all(|(now, before)| now.path == before.path)
+            {
+                continue;
+            }
+            // Left at the top where arriving put it, the cursor stays at
+            // the top; moved to something, it stays on that.
+            let under = browser
+                .entries
+                .get(browser.cursor)
+                .filter(|_| !browser.untouched)
+                .map(|entry| entry.path.clone());
+            let browser = &mut self.tabs[self.active].panes[index];
+            browser.entries = entries;
+            if let Some(at) =
+                under.and_then(|under| browser.entries.iter().position(|e| e.path == under))
+            {
+                browser.cursor = at;
+            }
+            moved.push(browser.id);
+        }
+        Task::batch(moved.into_iter().map(|id| self.reveal_cursor(id)))
     }
 
     /// In the Miller layout, fetches the names in a file list's parent folder
@@ -6239,6 +6489,7 @@ impl App {
     fn set_cursor(&mut self, index: usize) -> Task<Message> {
         let browser = self.browser_mut();
         browser.cursor = index.min(browser.entries.len().saturating_sub(1));
+        browser.untouched = false;
         let id = browser.id;
         self.reveal_cursor(id)
     }

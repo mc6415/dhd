@@ -88,13 +88,23 @@ pub fn list_names(path: &Path, options: &ListOptions) -> Result<Vec<Name>> {
 }
 
 pub fn sort_entries(entries: &mut [Entry], options: &ListOptions) {
+    sort_entries_by(entries, options, |entry| entry.size);
+}
+
+/// Sorts as [`sort_entries`] does, with `size_of` saying how big each thing
+/// is: so that a folder can be sorted by what it holds, once that is known.
+pub fn sort_entries_by(
+    entries: &mut [Entry],
+    options: &ListOptions,
+    size_of: impl Fn(&Entry) -> u64,
+) {
     entries.sort_by(|a, b| {
         if options.dirs_first && a.is_dir != b.is_dir {
             return b.is_dir.cmp(&a.is_dir);
         }
         let by_key = match options.sort {
             SortKey::Name => Ordering::Equal,
-            SortKey::Size => a.size.cmp(&b.size),
+            SortKey::Size => size_of(a).cmp(&size_of(b)),
             SortKey::Modified => a.modified.cmp(&b.modified),
         };
         let ordering = by_key.then_with(|| natural_cmp(&a.name, &b.name));

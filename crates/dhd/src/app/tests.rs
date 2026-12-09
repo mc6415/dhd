@@ -300,6 +300,7 @@ impl Harness {
             total,
             control: control.clone(),
             started: std::time::Instant::now(),
+            touches: super::Touched::Paths(Vec::new()),
         });
         control
     }
@@ -7021,4 +7022,69 @@ fn the_desktop_is_told_of_what_ends_out_of_sight() {
     h.write_config("[general]\nnotify = false\nnotify_after = 0\n");
     h.keys("p");
     assert!(sent().is_empty());
+}
+
+#[test]
+fn folders_say_what_they_hold() {
+    let mut h = Harness::new();
+    fs::create_dir_all(h.root.join("beta/deep/er")).unwrap();
+    fs::write(h.root.join("beta/deep/er/big.bin"), vec![0u8; 3000]).unwrap();
+    std::os::unix::fs::symlink(h.root.join("beta"), h.root.join("link")).unwrap();
+    h.keys("ctrl+r");
+    let held = |h: &Harness, name: &str| {
+        h.app
+            .sizes
+            .get(&h.root.join(name))
+            .and_then(|known| known.bytes)
+    };
+
+    // Added up all the way down, in the background.
+    assert_eq!(held(&h, "alpha"), Some(5));
+    assert_eq!(held(&h, "beta"), Some(3000));
+    // Not files, and not a link to a folder: that is not followed.
+    assert!(!h.app.sizes.contains_key(&h.root.join("one.txt")));
+    assert!(!h.app.sizes.contains_key(&h.root.join("link")));
+    let _ = h.app.view();
+
+    // In order of size, folders go by what they hold.
+    h.keys(", s");
+    assert_eq!(
+        h.app.status.text,
+        "Sorted by size, largest first, in this folder"
+    );
+    assert_eq!(h.names()[..2], ["beta", "alpha"]);
+    h.keys(", n");
+
+    // What an operation adds to is added up again.
+    h.cursor_to("two.txt");
+    h.keys("y");
+    h.cursor_to("alpha");
+    h.keys("l p");
+    assert!(h.root.join("alpha/two.txt").is_file());
+    h.keys("h");
+    assert_eq!(held(&h, "alpha"), Some(6));
+    assert_eq!(held(&h, "beta"), Some(3000));
+
+    // What was done elsewhere, deep down, is seen on asking to look again.
+    fs::write(h.root.join("beta/deep/more.bin"), vec![0u8; 500]).unwrap();
+    h.send(Message::Watch);
+    assert_eq!(held(&h, "beta"), Some(3000));
+    h.keys("ctrl+r");
+    assert_eq!(held(&h, "beta"), Some(3500));
+
+    // Nothing in the trash is added up.
+    h.cursor_to("beta");
+    h.keys("d g b");
+    let _ = h.app.view();
+    assert!(h.app.sizes.keys().all(|folder| folder.starts_with(&h.root)));
+    h.keys("H u");
+
+    // Turned off, nothing new is added up.
+    h.write_config("[general]\nfolder_sizes = false\n");
+    fs::create_dir(h.root.join("gamma")).unwrap();
+    fs::write(h.root.join("gamma/in.txt"), "four").unwrap();
+    h.keys("ctrl+r");
+    assert!(h.names().contains(&"gamma"));
+    assert!(!h.app.sizes.contains_key(&h.root.join("gamma")));
+    let _ = h.app.view();
 }

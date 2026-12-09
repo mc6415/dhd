@@ -2398,7 +2398,19 @@ impl App {
                 .into(),
         };
         let size = if entry.is_dir {
-            "—".to_string()
+            match self.sizes.get(&entry.path) {
+                Some(known) => known.bytes.map_or("—".to_string(), format::size),
+                // Still to be added up.
+                None if !entry.is_symlink
+                    && entry
+                        .path
+                        .parent()
+                        .is_some_and(|folder| self.sizes_wanted_in(folder)) =>
+                {
+                    "…".to_string()
+                }
+                None => "—".to_string(),
+            }
         } else {
             format::size(entry.size)
         };
@@ -2491,6 +2503,9 @@ impl App {
         match content {
             Some(Content::Directory { total, .. }) => {
                 facts.push(("Contains", format::count(*total, "item")));
+                if let Some(bytes) = self.sizes.get(&entry.path).and_then(|known| known.bytes) {
+                    facts.push(("Size", format::size(bytes)));
+                }
             }
             _ if !entry.is_dir => facts.push(("Size", format::size(entry.size))),
             _ => {}
