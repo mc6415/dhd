@@ -370,6 +370,29 @@ assert_eq!(h.app.status.text, "Copied 1 item");
 `h.write_config(text)` rewrites the config as a user would, and `h.names()` is what the list
 shows.
 
+### File operations, stopped everywhere
+
+Copying and moving are tested by more than examples, in `crates/dhd-core/src/ops.rs`:
+
+- **Stopped at every place they can be.** Under `cfg(test)` a `Control` counts how often it is
+  asked whether to stop, and `Control::stopping_at(n)` says yes at the `n`th asking. A test
+  runs the same operation over and over, stopped at the first place, then the second, until
+  one run gets to the end, and after each looks at what is on disk. A copy must leave whole
+  copies or none; a move must leave each thing whole in one place and absent from the other;
+  replacing must lose no file's contents, counting the bin; and an undo, itself stopped
+  anywhere, must be able to finish.
+- **On an awkward tree** (`awkward`): a file longer than is copied in one piece, a pipe, links
+  that lead nowhere, a name that is not UTF-8, a file that may not be written.
+- **On trees made by dice** (`grow`), sixty of them, the same each run: each is copied, held
+  against what `cp -a` makes of it, moved away and back, binned and restored, and deleted. A
+  failure names its seed.
+- **Across file systems**, where the build folder and the temporary folder are on different
+  ones (`elsewhere`), which is how a move that has to copy is reached. Where they are not,
+  those tests pass without looking.
+
+Anything here that could wait for ever runs on a thread with ten seconds to answer, so that
+going wrong fails a test and does not hang the run.
+
 ### Tests never touch the real desktop
 
 This is a rule, not a habit. Under `cfg(test)` the app's ways out are replaced:

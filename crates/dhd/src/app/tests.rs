@@ -8252,6 +8252,7 @@ fn finish(h: &mut Harness, job: u64, message: &str, is_error: bool) {
         undo: None,
         turn: super::Turn::Fresh,
         refused: None,
+        rest: None,
     }));
 }
 
@@ -9178,4 +9179,56 @@ fn renders_the_output_of_a_plugins_program() {
     shoot_sized(&h, "output-listed", README_WINDOW);
     h.keys("ctrl+c");
     h.until_ended(2);
+}
+
+#[test]
+fn an_undo_that_is_stopped_keeps_the_rest_of_itself() {
+    let mut h = Harness::new();
+    // Two files moved into a folder.
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("two.txt");
+    h.keys("space x");
+    h.cursor_to("alpha");
+    h.keys("l p h");
+    assert!(h.root.join("alpha/one.txt").exists() && h.root.join("alpha/two.txt").exists());
+
+    // The undo is stopped before it has put anything back: it is as an
+    // operation would hand it over, had ctrl+c come at once.
+    let stopped = |h: &mut Harness, redo: bool| {
+        let list = if redo {
+            &mut h.app.redo_stack
+        } else {
+            &mut h.app.undo_stack
+        };
+        let (what, step) = list.pop().unwrap();
+        let control = Control::new();
+        control.cancel();
+        let done = Op::Undo { what, step, redo }.run(&control, h.app.bin.clone().as_ref());
+        h.send(Message::OpDone(OpDone {
+            turn: if redo { Turn::Redone } else { Turn::Undone },
+            ..done
+        }));
+    };
+    stopped(&mut h, false);
+    assert_eq!(
+        h.app.status.text,
+        "Stopped before any of the move was undone: it still can be"
+    );
+    assert!(!h.app.status.is_error);
+    assert!(h.root.join("alpha/one.txt").exists());
+
+    // So it can: nothing of it was forgotten.
+    h.keys("u");
+    assert_eq!(h.app.status.text, "Undid the move: 2 items put back");
+    assert!(h.root.join("one.txt").exists() && h.root.join("two.txt").exists());
+
+    // The same goes for doing it again.
+    stopped(&mut h, true);
+    assert_eq!(
+        h.app.status.text,
+        "Stopped before any of the move was redone: it still can be"
+    );
+    h.keys("U");
+    assert!(h.root.join("alpha/one.txt").exists() && h.root.join("alpha/two.txt").exists());
 }

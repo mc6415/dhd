@@ -245,8 +245,8 @@ impl Bin for FolderBin {
         fs::symlink_metadata(path).map_err(|error| Error::io(path, error))?;
         fs::create_dir_all(&self.folder).map_err(|error| Error::io(&self.folder, error))?;
         let mut kept = self.kept.lock().expect("no one panics holding this");
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let slot = ops::unique_destination(&self.folder, &name);
+        let name = path.file_name().unwrap_or_default();
+        let slot = ops::unique_destination(&self.folder, name);
         fs::rename(path, &slot).map_err(|error| Error::io(path, error))?;
         kept.push((path.to_path_buf(), slot));
         Ok(())
@@ -396,6 +396,38 @@ impl Undo {
         (!step.is_empty()).then_some(step)
     }
 
+    /// What of this step is still to do, when it was stopped with `report`
+    /// as the outcome: what it neither managed nor failed at. Stopping an
+    /// undo is not a reason to forget the rest of it.
+    pub fn rest(&self, report: &Report) -> Option<Self> {
+        let tried = |path: &PathBuf| {
+            report.done.contains(path) || report.failed.iter().any(|(failed, _)| failed == path)
+        };
+        let untried = |paths: &[PathBuf]| -> Vec<PathBuf> {
+            paths.iter().filter(|path| !tried(path)).cloned().collect()
+        };
+        let step = match self {
+            Self::Discard(paths) => Self::Discard(untried(paths)),
+            Self::Restore(paths) => Self::Restore(untried(paths)),
+            // What went back is told by where it was, and what failed by
+            // where it is.
+            Self::MoveBack(pairs) => Self::MoveBack(
+                pairs
+                    .iter()
+                    .filter(|(now, before)| !tried(now) && !tried(before))
+                    .cloned()
+                    .collect(),
+            ),
+            Self::Swap { discard, restore } => Self::Swap {
+                discard: untried(discard),
+                restore: untried(restore),
+            },
+            // The administrator's work is done whole or not at all.
+            Self::AsAdmin(_) => return None,
+        };
+        (!step.is_empty()).then_some(step)
+    }
+
     /// How many things it deals with.
     pub fn len(&self) -> usize {
         match self {
@@ -496,6 +528,12 @@ fn move_back(pairs: &[(PathBuf, PathBuf)], control: &Control) -> Report {
             Err(error) => {
                 if at != *now {
                     let _ = fs::rename(&at, now);
+                }
+                // Stopped part-way through this one, which is where it
+                // was still: that is not a thing that went wrong.
+                if matches!(error, Error::Cancelled) {
+                    report.cancelled = true;
+                    continue;
                 }
                 report.failed.push((now.clone(), error));
             }
@@ -720,5 +758,58 @@ mod tests {
         assert!(gone[0].is_ok() && !listed[2].kept.exists());
         assert!(bin.purge(&[listed[2].kept.clone()])[0].is_err());
         assert_eq!(bin.holds(), std::slice::from_ref(&a));
+    }
+
+    #[test]
+    fn what_a_stopped_step_did_not_get_to_is_the_rest_of_it() {
+        let path = |name: &str| PathBuf::from("/somewhere").join(name);
+        let refused = || Error::Trash("no".into());
+
+        // Of three to put back: one went, one failed, one was not reached.
+        let step = Undo::MoveBack(vec![
+            (path("now/a"), path("was/a")),
+            (path("now/b"), path("was/b")),
+            (path("now/c"), path("was/c")),
+        ]);
+        let report = Report {
+            cancelled: true,
+            done: vec![path("was/a")],
+            failed: vec![(path("now/b"), refused())],
+            ..Report::default()
+        };
+        assert_eq!(
+            step.rest(&report),
+            Some(Undo::MoveBack(vec![(path("now/c"), path("was/c"))]))
+        );
+
+        let step = Undo::Discard(vec![path("a"), path("b")]);
+        let report = Report {
+            done: vec![path("a")],
+            ..Report::default()
+        };
+        assert_eq!(step.rest(&report), Some(Undo::Discard(vec![path("b")])));
+        let all = Report {
+            done: vec![path("a"), path("b")],
+            ..Report::default()
+        };
+        assert_eq!(step.rest(&all), None);
+
+        // The bin gave nothing back yet: all of that is still to do.
+        let step = Undo::Swap {
+            discard: vec![path("made")],
+            restore: vec![path("archive.zip")],
+        };
+        let report = Report {
+            cancelled: true,
+            done: vec![path("made")],
+            ..Report::default()
+        };
+        assert_eq!(
+            step.rest(&report),
+            Some(Undo::Swap {
+                discard: vec![],
+                restore: vec![path("archive.zip")],
+            })
+        );
     }
 }

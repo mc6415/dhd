@@ -867,6 +867,10 @@ pub struct OpDone {
     /// What of it was refused for want of permission, as something the
     /// administrator could do: it is offered.
     refused: Option<Request>,
+    /// For an undo or a redo that was stopped: the part it did not get to,
+    /// which goes back on the list the step came off. Boxed, being rare
+    /// and as large as all the rest of this.
+    rest: Option<Box<(&'static str, Undo)>>,
 }
 
 /// What an operation was, which decides where its way back is kept.
@@ -1039,6 +1043,7 @@ impl Op {
                 undo: None,
                 turn: Turn::Fresh,
                 refused: None,
+                rest: None,
             }
         };
         let single = |result: dhd_core::Result<PathBuf>, verb: &str| match result {
@@ -1055,6 +1060,7 @@ impl Op {
                 undo: None,
                 turn: Turn::Fresh,
                 refused: None,
+                rest: None,
             },
             Err(error) => OpDone {
                 job: 0,
@@ -1066,6 +1072,7 @@ impl Op {
                 undo: None,
                 turn: Turn::Fresh,
                 refused: None,
+                rest: None,
             },
         };
         // What a single thing made is taken back by binning it.
@@ -1104,6 +1111,7 @@ impl Op {
                         undo: None,
                         turn: Turn::Fresh,
                         refused: None,
+                        rest: None,
                     }
                     .undoable(
                         if folder { "new folder" } else { "new file" },
@@ -1376,9 +1384,21 @@ impl Op {
                     Undo::AsAdmin(_) if elevated::was_not_begun(&report) => Some(step.clone()),
                     _ => None,
                 };
+                // Stopped, it is not used up: the rest of it waits.
+                let rest = match report.cancelled {
+                    true => step.rest(&report),
+                    false => None,
+                };
                 let message = match (report.done.len(), report.failed.first()) {
                     (0, Some((_, error))) => format!("Could not {to} the {what}: {error}"),
+                    (0, None) if rest.is_some() => {
+                        format!("Stopped before any of the {what} was {to}ne: it still can be")
+                    }
                     (0, None) => format!("Nothing was left of the {what} to {to}"),
+                    (done, None) if rest.is_some() => format!(
+                        "{did} the {what}: {} {how}, then stopped: the rest still can be",
+                        count(done, "item")
+                    ),
                     (done, Some((_, error))) => format!(
                         "{did} the {what}: {} {how}, {} failed: {error}",
                         count(done, "item"),
@@ -1415,6 +1435,7 @@ impl Op {
                         (false, false) => Turn::Undone,
                     },
                     refused: None,
+                    rest: rest.map(|rest| Box::new((what, rest))),
                 }
             }
         }
@@ -2541,6 +2562,15 @@ impl App {
                     list.push(undo);
                     if list.len() > UNDO_DEPTH {
                         list.remove(0);
+                    }
+                }
+                // What a stopped undo did not get to is still to undo, and
+                // a stopped redo's still to redo.
+                if let Some(rest) = done.rest {
+                    match done.turn {
+                        Turn::Undone => self.undo_stack.push(*rest),
+                        Turn::Redone => self.redo_stack.push(*rest),
+                        Turn::Fresh => {}
                     }
                 }
                 let told = self.tell(
@@ -7688,6 +7718,7 @@ impl App {
                     undo: None,
                     turn: Turn::Fresh,
                     refused: None,
+                    rest: None,
                 })
             },
             Message::OpDone,

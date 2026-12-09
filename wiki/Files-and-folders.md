@@ -243,6 +243,11 @@ DHD remembers the last twenty operations of this run. Doing something new emptie
 **Undo never deletes.** Whatever an operation made goes to the trash, in case you have changed
 it since.
 
+**An undo that is stopped is not used up.** Putting a big folder back from another drive
+takes as long as moving it there did, and `ctrl+c` stops it as it stops anything. What it had
+put back by then stays put back, and can be redone; what it had not got to is still there to
+undo, with `u` again. The same goes for a redo.
+
 What cannot be undone:
 
 - Deleting for good, and deleting from or emptying the trash.

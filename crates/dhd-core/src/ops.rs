@@ -1,6 +1,7 @@
 //! File operations. Every function here blocks; callers run them off the UI
 //! thread.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,13 @@ pub struct Control {
     total: AtomicU64,
     /// The name of what is being worked on now.
     doing: Mutex<Option<String>>,
+    /// For tests that stop an operation at every place it can be stopped:
+    /// how often it has been asked whether to stop, and at which asking
+    /// the answer becomes yes of itself. At nought, never.
+    #[cfg(test)]
+    looks: AtomicUsize,
+    #[cfg(test)]
+    stop_at: AtomicUsize,
 }
 
 impl Control {
@@ -70,7 +78,19 @@ impl Control {
     }
 
     pub fn is_cancelled(&self) -> bool {
+        #[cfg(test)]
+        if self.looks.fetch_add(1, Ordering::Relaxed) + 1 == self.stop_at.load(Ordering::Relaxed) {
+            self.cancel();
+        }
         self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// One that stops of itself the `look`th time it is asked whether to.
+    #[cfg(test)]
+    pub(crate) fn stopping_at(look: usize) -> Self {
+        let control = Self::new();
+        control.stop_at.store(look, Ordering::Relaxed);
+        control
     }
 
     /// How many of the paths given to the operation have been dealt with.
@@ -270,7 +290,7 @@ pub fn move_into_with(
 pub fn link_into(sources: &[PathBuf], dest_dir: &Path, control: &Control) -> Report {
     each(sources, control, |source, report| {
         let name = file_name(source)?;
-        let link = unique_destination(dest_dir, &name);
+        let link = unique_destination(dest_dir, name);
         std::os::unix::fs::symlink(source, &link).map_err(|error| Error::io(&link, error))?;
         report.done.push(link.clone());
         report.made.push(link);
@@ -373,7 +393,7 @@ fn place(
         return Ok(());
     }
     ensure_not_into_itself(source, dest_dir)?;
-    let wanted = dest_dir.join(&name);
+    let wanted = dest_dir.join(name);
     let taken = fs::symlink_metadata(&wanted).is_ok();
     match clash {
         Some((Clash::Skip, _)) if taken && !already_there => {
@@ -384,7 +404,7 @@ fn place(
             report.done.push(wanted);
         }
         _ => {
-            let dest = unique_destination(dest_dir, &name);
+            let dest = unique_destination(dest_dir, name);
             if let Err(error) = way.put(source, &dest, control, report) {
                 // Part of it is there and was left: noted, so that going on
                 // with it does not start a second copy beside the first.
@@ -659,7 +679,14 @@ pub fn create_file(parent: &Path, name: &str) -> Result<PathBuf> {
 
 /// A path in `dest_dir` that does not exist yet: `name` itself, or
 /// `stem (1).ext`, `stem (2).ext` and so on.
-pub fn unique_destination(dest_dir: &Path, name: &str) -> PathBuf {
+///
+/// A name is bytes, and need not be text: one from an old drive, or made
+/// by a program, may be in no encoding at all. It is kept byte for byte,
+/// never turned to text and back, which would give the copy another name.
+pub fn unique_destination(dest_dir: &Path, name: impl AsRef<OsStr>) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let name = name.as_ref();
     let first = dest_dir.join(name);
     if fs::symlink_metadata(&first).is_err() {
         return first;
@@ -667,13 +694,19 @@ pub fn unique_destination(dest_dir: &Path, name: &str) -> PathBuf {
 
     // Split on the last dot, but treat a leading dot (".bashrc") as part of
     // the stem.
-    let (stem, extension) = match name.rfind('.') {
-        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
-        _ => (name, ""),
+    let bytes = name.as_bytes();
+    let (stem, extension) = match bytes.iter().rposition(|byte| *byte == b'.') {
+        Some(dot) if dot > 0 => bytes.split_at(dot),
+        _ => (bytes, &[][..]),
     };
 
     (1u32..)
-        .map(|n| dest_dir.join(format!("{stem} ({n}){extension}")))
+        .map(|n| {
+            let mut numbered = stem.to_vec();
+            numbered.extend_from_slice(format!(" ({n})").as_bytes());
+            numbered.extend_from_slice(extension);
+            dest_dir.join(OsString::from_vec(numbered))
+        })
         .find(|candidate| fs::symlink_metadata(candidate).is_err())
         .expect("an unused name exists")
 }
@@ -685,10 +718,10 @@ fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn file_name(source: &Path) -> Result<String> {
+/// The name of a thing, as it is: see [`unique_destination`].
+fn file_name(source: &Path) -> Result<&OsStr> {
     source
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| Error::InvalidName(source.to_string_lossy().into_owned()))
 }
 
@@ -840,6 +873,8 @@ pub(crate) fn remove_any(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::undo::FolderBin;
+    use std::collections::BTreeMap;
     use std::fs::{self, File};
     use std::io::Write;
 
@@ -1546,5 +1581,608 @@ mod tests {
             "/dev/zero: a device cannot be copied"
         );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_name_that_is_not_text_is_kept_byte_for_byte() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["src", "copies", "links", "moved", "bin"] {
+            fs::create_dir(at(name)).unwrap();
+        }
+        // Latin-1, as an old drive might have it: not UTF-8.
+        let odd = OsStr::from_bytes(b"caf\xe9.txt");
+        let numbered = OsStr::from_bytes(b"caf\xe9 (1).txt");
+        write(&at("src").join(odd), "x");
+        let source = vec![at("src").join(odd)];
+        let names = |folder: &str| -> Vec<OsString> {
+            let mut names: Vec<OsString> = fs::read_dir(at(folder))
+                .unwrap()
+                .map(|item| item.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+
+        // A copy, and a second beside it with a number put in.
+        let report = copy_into(&source, &at("copies"), &Control::new());
+        assert_eq!(report.done, [at("copies").join(odd)]);
+        let report = copy_into(&source, &at("copies"), &Control::new());
+        assert_eq!(report.done, [at("copies").join(numbered)]);
+        assert_eq!(names("copies"), [numbered, odd]);
+
+        // What is replaced goes to the bin under its own name.
+        let bin = FolderBin::new(at("bin"));
+        let control = Control::new();
+        let report = copy_into_with(&source, &at("copies"), Clash::Replace, &bin, &control);
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(names("bin"), [odd]);
+
+        // A link, and a move.
+        let report = link_into(&source, &at("links"), &Control::new());
+        assert_eq!(report.done, [at("links").join(odd)]);
+        let report = move_into(&source, &at("moved"), &Control::new());
+        assert_eq!(report.done, [at("moved").join(odd)]);
+        assert_eq!(names("moved"), [odd]);
+        assert!(names("src").is_empty());
+    }
+
+    /// Everything at and under `root`: each path from it, with what is
+    /// there and all of it that a copy is to keep.
+    fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+        fn walk(root: &Path, at: &Path, all: &mut BTreeMap<PathBuf, String>) {
+            let meta = fs::symlink_metadata(at).unwrap();
+            let kind = meta.file_type();
+            let mode = meta.permissions().mode() & 0o777;
+            let what = if kind.is_symlink() {
+                format!("link to {:?}", fs::read_link(at).unwrap())
+            } else if kind.is_dir() {
+                for item in fs::read_dir(at).unwrap() {
+                    walk(root, &item.unwrap().path(), all);
+                }
+                format!("folder {mode:o} {:?}", meta.modified().unwrap())
+            } else if kind.is_fifo() {
+                format!("pipe {mode:o}")
+            } else {
+                let bytes = fs::read(at).unwrap();
+                // FNV-1a: enough to tell one file's contents from another's.
+                let sum = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| {
+                    (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+                let changed = meta.modified().unwrap();
+                format!("file {mode:o} {changed:?} {} {sum:x}", bytes.len())
+            };
+            all.insert(at.strip_prefix(root).unwrap().to_path_buf(), what);
+        }
+        let mut all = BTreeMap::new();
+        walk(root, root, &mut all);
+        all
+    }
+
+    /// Three things to copy or move, with one of everything awkward in
+    /// them: a file longer than is copied in one piece, folders in folders
+    /// and an empty one, links that lead somewhere and nowhere, a pipe, a
+    /// file that may not be written, and names that are hard to carry.
+    fn awkward(root: &Path) -> Vec<PathBuf> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+
+        let thing = root.join("thing");
+        fs::create_dir_all(thing.join("deep/er/est")).unwrap();
+        fs::create_dir(thing.join("empty")).unwrap();
+        write(&thing.join("a.txt"), "aaa");
+        write(&thing.join("deep/er/est/leaf"), "leaf");
+        write(&thing.join(OsStr::from_bytes(b"caf\xe9.txt")), "odd");
+        write(&thing.join(" spaces and\na new line"), "spaced");
+        let long: Vec<u8> = (0..COPY_CHUNK + 4096).map(|n| (n % 251) as u8).collect();
+        fs::write(thing.join("long.bin"), long).unwrap();
+        write(&thing.join("sealed.txt"), "sealed");
+        let sealed = fs::Permissions::from_mode(0o444);
+        fs::set_permissions(thing.join("sealed.txt"), sealed).unwrap();
+        std::os::unix::fs::symlink("a.txt", thing.join("link")).unwrap();
+        std::os::unix::fs::symlink("nowhere", thing.join("deep/broken")).unwrap();
+        pipe(&thing.join("deep/pipe"), 0o600);
+        write(&root.join("lone.txt"), "lone");
+        fs::create_dir(root.join("other")).unwrap();
+        write(&root.join("other/x"), "x");
+        vec![thing, root.join("lone.txt"), root.join("other")]
+    }
+
+    /// A folder on another file system than the one tests' folders are
+    /// made on, where there is one to be had: the build's own folder is on
+    /// a disk, and the others are as a rule kept in memory.
+    fn elsewhere(than: &Path) -> Option<tempfile::TempDir> {
+        use std::os::unix::fs::MetadataExt;
+
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let dir = tempfile::tempdir_in(target).ok()?;
+        let other = fs::metadata(dir.path()).ok()?.dev() != fs::metadata(than).ok()?.dev();
+        other.then_some(dir)
+    }
+
+    #[test]
+    fn a_copy_stopped_anywhere_leaves_whole_copies_or_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir(&src).unwrap();
+        let sources = awkward(&src);
+        let before = snapshot(&src);
+
+        let mut stops = 0;
+        for look in 1.. {
+            let dst = dir.path().join(format!("dst-{look}"));
+            fs::create_dir(&dst).unwrap();
+            let report = copy_into(&sources, &dst, &Control::stopping_at(look));
+            let why = format!("stopped at look {look}");
+
+            assert_eq!(snapshot(&src), before, "the sources changed, {why}");
+            assert!(report.failed.is_empty(), "{:?}, {why}", report.failed);
+            // What is there is what was finished, each as its source is:
+            // of the one it stopped in, nothing is left.
+            let mut there: Vec<PathBuf> = fs::read_dir(&dst)
+                .unwrap()
+                .map(|item| item.unwrap().path())
+                .collect();
+            there.sort();
+            let mut made = report.made.clone();
+            made.sort();
+            assert_eq!(there, made, "{why}");
+            for copy in &made {
+                let source = src.join(copy.file_name().unwrap());
+                assert_eq!(snapshot(copy), snapshot(&source), "{why}");
+            }
+            fs::remove_dir_all(&dst).unwrap();
+            if !report.cancelled {
+                assert_eq!(made.len(), sources.len());
+                break;
+            }
+            stops += 1;
+        }
+        // It was stopped in the adding up, between things, in folders and
+        // part-way through the long file.
+        assert!(stops > 15, "{stops}");
+    }
+
+    #[test]
+    fn a_move_to_another_drive_stopped_anywhere_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(other) = elsewhere(dir.path()) else {
+            return;
+        };
+
+        let mut stops = 0;
+        for look in 1.. {
+            let src = dir.path().join(format!("src-{look}"));
+            let dst = other.path().join(format!("dst-{look}"));
+            fs::create_dir(&src).unwrap();
+            fs::create_dir(&dst).unwrap();
+            let sources = awkward(&src);
+            let before: Vec<_> = sources.iter().map(|source| snapshot(source)).collect();
+            let report = move_into(&sources, &dst, &Control::stopping_at(look));
+            let why = format!("stopped at look {look}");
+
+            assert!(report.failed.is_empty(), "{:?}, {why}", report.failed);
+            // Each thing is whole in one place and not at all in the
+            // other: never part in each, and never in neither.
+            for (source, before) in sources.iter().zip(&before) {
+                let moved = dst.join(source.file_name().unwrap());
+                let went = report.done.contains(&moved);
+                let (whole, gone) = if went {
+                    (&moved, source)
+                } else {
+                    (source, &moved)
+                };
+                assert_eq!(&snapshot(whole), before, "{why}");
+                assert!(fs::symlink_metadata(gone).is_err(), "{gone:?}, {why}");
+            }
+            fs::remove_dir_all(&src).unwrap();
+            fs::remove_dir_all(&dst).unwrap();
+            if !report.cancelled {
+                assert_eq!(report.done.len(), sources.len());
+                break;
+            }
+            stops += 1;
+        }
+        assert!(stops > 15, "{stops}");
+    }
+
+    /// What is in every file at and under these folders, in order: the
+    /// same before and after, if nothing was lost and nothing doubled.
+    fn contents(roots: &[&Path]) -> Vec<Vec<u8>> {
+        fn walk(at: &Path, all: &mut Vec<Vec<u8>>) {
+            let meta = fs::symlink_metadata(at).unwrap();
+            if meta.is_dir() {
+                for item in fs::read_dir(at).unwrap() {
+                    walk(&item.unwrap().path(), all);
+                }
+            } else if meta.is_file() {
+                all.push(fs::read(at).unwrap());
+            }
+        }
+        let mut all = Vec::new();
+        for root in roots {
+            walk(root, &mut all);
+        }
+        all.sort();
+        all
+    }
+
+    /// Moves, or copies, the awkward things onto others of their names,
+    /// stopping at each place in turn. Where they go has files where files
+    /// are coming, a folder where a folder is, and files where a folder
+    /// and a link are.
+    fn onto_what_is_there(way: Way, dir: &Path, other: &Path) {
+        let mut stops = 0;
+        for look in 1.. {
+            let (src, dst) = (
+                dir.join(format!("src-{look}")),
+                other.join(format!("dst-{look}")),
+            );
+            let kept = other.join(format!("bin-{look}"));
+            fs::create_dir(&src).unwrap();
+            fs::create_dir_all(dst.join("thing/deep/er/est")).unwrap();
+            let sources = awkward(&src);
+            write(&dst.join("thing/a.txt"), "the a that was there");
+            write(
+                &dst.join("thing/deep/er/est/leaf"),
+                "the leaf that was there",
+            );
+            write(&dst.join("thing/deep/beside"), "not in the way");
+            write(&dst.join("thing/link"), "a file where a link is coming");
+            write(&dst.join("thing/empty"), "a file where a folder is coming");
+            write(&dst.join("lone.txt"), "the lone that was there");
+            write(&dst.join("other"), "a file where a folder is coming, again");
+            let bin = FolderBin::new(kept.clone());
+            let everywhere = [src.as_path(), dst.as_path(), kept.as_path()];
+            fs::create_dir(&kept).unwrap();
+            let before = contents(&everywhere);
+            let sources_before = snapshot(&src);
+
+            let control = Control::stopping_at(look);
+            let report = match way {
+                Way::Move => move_into_with(&sources, &dst, Clash::Replace, &bin, &control),
+                Way::Copy => copy_into_with(&sources, &dst, Clash::Replace, &bin, &control),
+            };
+            let why = format!("stopped at look {look}");
+            assert!(report.failed.is_empty(), "{:?}, {why}", report.failed);
+            let after = contents(&everywhere);
+            match way {
+                // Each file is in one place still: where it was, where it
+                // was going, or the bin.
+                Way::Move => assert!(after == before, "{why}"),
+                Way::Copy => {
+                    assert_eq!(snapshot(&src), sources_before, "{why}");
+                    let mut left = after.clone();
+                    for file in &before {
+                        let found = left.iter().position(|other| other == file);
+                        left.remove(found.unwrap_or_else(|| panic!("a file is gone, {why}")));
+                    }
+                }
+            }
+            if !report.cancelled {
+                assert_eq!(report.done.len(), sources.len());
+                assert_eq!(
+                    fs::read_to_string(dst.join("thing/deep/beside")).unwrap(),
+                    "not in the way"
+                );
+                assert_eq!(fs::read_to_string(dst.join("thing/a.txt")).unwrap(), "aaa");
+                assert_eq!(fs::read_to_string(dst.join("other/x")).unwrap(), "x");
+                if way == Way::Move {
+                    assert_eq!(fs::read_dir(&src).unwrap().count(), 0);
+                }
+            }
+            for folder in [&src, &dst, &kept] {
+                fs::remove_dir_all(folder).unwrap();
+            }
+            if !report.cancelled {
+                break;
+            }
+            stops += 1;
+        }
+        assert!(stops > 15, "{stops}");
+    }
+
+    #[test]
+    fn replacing_stopped_anywhere_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        onto_what_is_there(Way::Move, dir.path(), dir.path());
+        onto_what_is_there(Way::Copy, dir.path(), dir.path());
+    }
+
+    #[test]
+    fn replacing_on_another_drive_stopped_anywhere_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(other) = elsewhere(dir.path()) else {
+            return;
+        };
+        onto_what_is_there(Way::Move, dir.path(), other.path());
+        onto_what_is_there(Way::Copy, dir.path(), other.path());
+    }
+
+    /// Moves the awkward things, stopping at each place in turn, and takes
+    /// back what had gone: all is then as it was. Then moves them all, and
+    /// stops the taking back at each place in turn.
+    fn there_and_back(dir: &Path, other: &Path) {
+        use crate::undo::Undo;
+
+        let bin = FolderBin::new(dir.join("bin"));
+        let whole = |sources: &[PathBuf]| -> Vec<_> {
+            sources.iter().map(|source| snapshot(source)).collect()
+        };
+        let mut stops = 0;
+        for look in 1.. {
+            let (src, dst) = (
+                dir.join(format!("src-{look}")),
+                other.join(format!("dst-{look}")),
+            );
+            fs::create_dir(&src).unwrap();
+            fs::create_dir(&dst).unwrap();
+            let sources = awkward(&src);
+            let before = whole(&sources);
+            let report = move_into(&sources, &dst, &Control::stopping_at(look));
+            if let Some(undo) = Undo::of_moves(&report) {
+                let back = undo.apply(&bin, &Control::new());
+                assert!(back.is_clean(), "{:?}, stopped at look {look}", back.failed);
+            }
+            assert_eq!(whole(&sources), before, "stopped at look {look}");
+            assert_eq!(fs::read_dir(&dst).unwrap().count(), 0);
+            fs::remove_dir_all(&src).unwrap();
+            fs::remove_dir_all(&dst).unwrap();
+            if !report.cancelled {
+                break;
+            }
+            stops += 1;
+        }
+        assert!(stops > 0, "{stops}");
+
+        for look in 1.. {
+            let (src, dst) = (
+                dir.join(format!("src-b{look}")),
+                other.join(format!("dst-b{look}")),
+            );
+            fs::create_dir(&src).unwrap();
+            fs::create_dir(&dst).unwrap();
+            let sources = awkward(&src);
+            let before = whole(&sources);
+            let report = move_into(&sources, &dst, &Control::new());
+            let undo = Undo::of_moves(&report).unwrap();
+            let back = undo.apply(&bin, &Control::stopping_at(look));
+            let why = format!("taking back stopped at look {look}");
+            assert!(back.failed.is_empty(), "{:?}, {why}", back.failed);
+            // Each is whole where it was or where it went, and not in both.
+            for (source, before) in sources.iter().zip(&before) {
+                let moved = dst.join(source.file_name().unwrap());
+                let (whole, gone) = if back.done.contains(source) {
+                    (source, &moved)
+                } else {
+                    (&moved, source)
+                };
+                assert_eq!(&snapshot(whole), before, "{why}");
+                assert!(fs::symlink_metadata(gone).is_err(), "{gone:?}, {why}");
+            }
+            // What it did not get to is still to take back, and no more
+            // than that.
+            let rest = undo.rest(&back);
+            assert_eq!(rest.is_some(), back.cancelled, "{why}");
+            assert_eq!(
+                rest.as_ref().map_or(0, Undo::len) + back.done.len(),
+                sources.len(),
+                "{why}"
+            );
+            if let Some(rest) = rest {
+                assert!(rest.apply(&bin, &Control::new()).is_clean(), "{why}");
+            }
+            assert_eq!(whole(&sources), before, "{why}");
+            assert_eq!(fs::read_dir(&dst).unwrap().count(), 0, "{why}");
+            fs::remove_dir_all(&src).unwrap();
+            fs::remove_dir_all(&dst).unwrap();
+            if !back.cancelled {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn a_move_stopped_anywhere_can_be_taken_back_and_the_taking_back_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        there_and_back(dir.path(), dir.path());
+    }
+
+    #[test]
+    fn a_move_to_another_drive_can_be_taken_back_and_the_taking_back_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(other) = elsewhere(dir.path()) else {
+            return;
+        };
+        there_and_back(dir.path(), other.path());
+    }
+
+    /// Numbers that look thrown but come the same for the same seed, so
+    /// that a tree that shows something up can be made again.
+    struct Dice(u64);
+
+    impl Dice {
+        /// A number under `sides`.
+        fn roll(&mut self, sides: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % sides
+        }
+    }
+
+    /// A name not yet in `taken`: now and then one of the usual trouble,
+    /// else any bytes a name may have.
+    fn any_name(dice: &mut Dice, taken: &mut Vec<Vec<u8>>) -> OsString {
+        use std::os::unix::ffi::OsStringExt;
+
+        loop {
+            let name: Vec<u8> = match dice.roll(12) {
+                0 => b"-rf".to_vec(),
+                1 => b" ".to_vec(),
+                2 => b".hidden".to_vec(),
+                3 => b"a (1).txt".to_vec(),
+                4 => vec![b'n'; 255],
+                5 => b"caf\xe9.tar.gz".to_vec(),
+                6 => b"...".to_vec(),
+                _ => (0..=dice.roll(24))
+                    .map(|_| {
+                        loop {
+                            let byte = dice.roll(256) as u8;
+                            if byte != 0 && byte != b'/' {
+                                break byte;
+                            }
+                        }
+                    })
+                    .collect(),
+            };
+            if name != b"." && name != b".." && !taken.contains(&name) {
+                taken.push(name.clone());
+                return OsString::from_vec(name);
+            }
+        }
+    }
+
+    /// Fills `folder` with files, folders, links and pipes as the dice say.
+    fn grow(dice: &mut Dice, folder: &Path, depth: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, SystemTime};
+
+        let mut taken = Vec::new();
+        let most = if depth == 0 { 4 } else { 0 };
+        for _ in 0..most + dice.roll(5) {
+            let at = folder.join(any_name(dice, &mut taken));
+            match dice.roll(10) {
+                0..=4 => {
+                    let long = match dice.roll(6) {
+                        0 => 0,
+                        5 => 60_000 + dice.roll(20_000),
+                        _ => dice.roll(5000),
+                    };
+                    let bytes: Vec<u8> = (0..long).map(|_| dice.roll(256) as u8).collect();
+                    fs::write(&at, bytes).unwrap();
+                    let changed = SystemTime::UNIX_EPOCH + Duration::from_secs(dice.roll(1 << 31));
+                    File::options()
+                        .write(true)
+                        .open(&at)
+                        .unwrap()
+                        .set_modified(changed)
+                        .unwrap();
+                    let mode = [0o644, 0o600, 0o444, 0o755, 0o640][dice.roll(5) as usize];
+                    fs::set_permissions(&at, fs::Permissions::from_mode(mode)).unwrap();
+                }
+                5 | 6 if depth < 4 => {
+                    fs::create_dir(&at).unwrap();
+                    grow(dice, &at, depth + 1);
+                    let mode = [0o755, 0o700][dice.roll(2) as usize];
+                    fs::set_permissions(&at, fs::Permissions::from_mode(mode)).unwrap();
+                }
+                7 => {
+                    // To a neighbour, round in a ring, or nowhere at all.
+                    let to: OsString = match dice.roll(5) {
+                        0 => "..".into(),
+                        1 => ".".into(),
+                        2 => "/no/such/place".into(),
+                        3 => "nothing of this name".into(),
+                        _ => {
+                            use std::os::unix::ffi::OsStringExt;
+                            OsString::from_vec(taken[0].clone())
+                        }
+                    };
+                    std::os::unix::fs::symlink(to, &at).unwrap();
+                }
+                8 => pipe(&at, 0o600),
+                _ => fs::create_dir(&at).unwrap(),
+            }
+        }
+    }
+
+    #[test]
+    fn trees_of_any_shape_come_through_whatever_is_done_to_them() {
+        use crate::undo::Undo;
+
+        let dir = tempfile::tempdir().unwrap();
+        let other = elsewhere(dir.path());
+        let has_cp = std::process::Command::new("cp")
+            .arg("--version")
+            .output()
+            .is_ok_and(|ran| ran.status.success());
+
+        for seed in 1..=60u64 {
+            let at = |name: &str| dir.path().join(format!("{name}-{seed}"));
+            let why = format!("seed {seed}");
+            let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let tree = at("src").join("tree");
+            fs::create_dir_all(&tree).unwrap();
+            grow(&mut dice, &tree, 0);
+            let before = snapshot(&tree);
+            let source = vec![tree.clone()];
+            for name in ["copies", "theirs", "bin"] {
+                fs::create_dir(at(name)).unwrap();
+            }
+
+            // A copy is as its source is, and the source as it was. A
+            // second beside it is too, under a numbered name.
+            let report = copy_into(&source, &at("copies"), &Control::new());
+            assert!(report.is_clean(), "{:?}, {why}", report.failed);
+            assert_eq!(snapshot(&at("copies").join("tree")), before, "{why}");
+            let report = copy_into(&source, &at("copies"), &Control::new());
+            assert_eq!(report.done, [at("copies").join("tree (1)")], "{why}");
+            assert_eq!(snapshot(&report.done[0]), before, "{why}");
+            assert_eq!(snapshot(&tree), before, "{why}");
+
+            // It is what `cp -a` makes of the same, where that is here.
+            if has_cp {
+                let theirs = std::process::Command::new("cp")
+                    .arg("-a")
+                    .arg("--")
+                    .args([&tree, &at("theirs")])
+                    .status()
+                    .unwrap();
+                assert!(theirs.success(), "{why}");
+                assert_eq!(snapshot(&at("theirs").join("tree")), before, "{why}");
+            }
+
+            // Stopped somewhere, a copy leaves nothing of itself.
+            let look = 1 + dice.roll(40) as usize;
+            let report = copy_into(&source, &at("bin"), &Control::stopping_at(look));
+            if report.cancelled {
+                assert_eq!(fs::read_dir(at("bin")).unwrap().count(), 0, "{why}");
+            } else {
+                fs::remove_dir_all(at("bin").join("tree")).unwrap();
+            }
+
+            // To another drive and back, stopped somewhere on the way out.
+            if let Some(other) = &other {
+                let look = 1 + dice.roll(40) as usize;
+                let report = move_into(&source, other.path(), &Control::stopping_at(look));
+                assert!(report.failed.is_empty(), "{:?}, {why}", report.failed);
+                if let Some(back) = Undo::of_moves(&report) {
+                    assert!(!tree.exists(), "{why}");
+                    let back = back.apply(&FolderBin::new(at("bin")), &Control::new());
+                    assert!(back.is_clean(), "{:?}, {why}", back.failed);
+                }
+                assert_eq!(snapshot(&tree), before, "{why}");
+                assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0, "{why}");
+            }
+
+            // To the bin and out of it again.
+            let bin = FolderBin::new(at("bin"));
+            let report = trash(&source, &bin, &Control::new());
+            assert!(report.is_clean() && !tree.exists(), "{why}");
+            let back = Undo::Restore(report.done).apply(&bin, &Control::new());
+            assert!(back.is_clean(), "{:?}, {why}", back.failed);
+            assert_eq!(snapshot(&tree), before, "{why}");
+
+            // And gone for good, with the copies.
+            let all = vec![tree.clone(), at("copies"), at("theirs")];
+            let report = delete(&all, &Control::new());
+            assert!(report.is_clean(), "{:?}, {why}", report.failed);
+            assert!(all.iter().all(|path| !path.exists()), "{why}");
+        }
     }
 }

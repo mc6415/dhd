@@ -92,10 +92,10 @@ pub fn extract(archive: &Path, control: &Control) -> Result<PathBuf> {
         .map_err(|error| Error::io(&folder, error))?
         .flatten();
     if let (Some(only), None) = (inside.next(), inside.next()) {
-        let aside = unique_destination(parent, &format!(".{stem}.dhd-extract"));
+        let aside = unique_destination(parent, format!(".{stem}.dhd-extract"));
         let lifted = fs::rename(&folder, &aside).and_then(|()| {
             let only_name = only.file_name();
-            let target = unique_destination(parent, &only_name.to_string_lossy());
+            let target = unique_destination(parent, &only_name);
             fs::rename(aside.join(&only_name), &target)?;
             fs::remove_dir(&aside)?;
             Ok(target)
