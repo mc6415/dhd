@@ -457,7 +457,10 @@ fn each_scene_shows_what_it_says() {
 
     // The sample is told how much room it has.
     b.send(Msg::Resized(Size::new(1200.0, 700.0)));
-    assert_eq!(b.editor.sample.window_width, 1200.0 - PANEL - 2.0 * GAP);
+    assert_eq!(
+        b.editor.sample.window_width,
+        1200.0 - PANEL - 2.0 * (GAP + DESK_EDGE)
+    );
 }
 
 #[test]
@@ -520,6 +523,66 @@ fn colours_too_alike_to_read_are_pointed_out() {
         "{said:?}"
     );
     let _ = b.editor.view();
+}
+
+#[test]
+fn a_colour_can_be_made_see_through() {
+    let mut b = Bench::with("", &[], Some("nord"));
+    assert!(!b.editor.sample.is_see_through());
+
+    // The background, thinned: the hex says so, and the sample is drawn
+    // over something to see through to.
+    b.send(Msg::Colour(0));
+    b.send(Msg::Opacity(0.8));
+    assert_eq!(b.editor.colour(0), rgb("#2e3440cc"));
+    assert_eq!(b.editor.hex, "#2e3440cc");
+    assert_eq!(b.editor.sample.style.background, painted(rgb("#2e3440cc")));
+    assert!(b.editor.sample.is_see_through());
+    assert_eq!(b.editor.sample.clear_colour(), iced::Color::TRANSPARENT);
+    let said = b.editor.hard_to_read();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("The background is see-through"));
+    let _ = b.editor.view();
+
+    // The other sliders leave it as thin as it was, and typing sets it.
+    b.send(Msg::Lightness(0.3));
+    assert_eq!(b.editor.colour(0).a, 0xcc);
+    b.send(Msg::Hex("#10141880".to_string()));
+    assert_eq!(b.editor.colour(0).a, 0x80);
+    b.send(Msg::Opacity(2.0));
+    assert_eq!(b.editor.colour(0), rgb("#101418"));
+    assert!(!b.editor.sample.is_see_through());
+    assert_eq!(b.editor.hex, "#101418");
+
+    // Anything else thinned is seen over the background, which is where
+    // it is judged: text at a third is hard to read.
+    b.send(Msg::Opacity(0.8));
+    b.send(Msg::Colour(1));
+    b.send(Msg::Opacity(0.5));
+    assert!(b.editor.sample.is_see_through());
+    b.send(Msg::Colour(2));
+    assert_eq!(b.editor.hard_to_read().len(), 1);
+    b.send(Msg::Opacity(0.3));
+    let said = b.editor.hard_to_read();
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("Text on background is hard to read")),
+        "{said:?}"
+    );
+    b.send(Msg::Opacity(1.0));
+
+    // Saved, DHD reads the same.
+    b.send(Msg::Save);
+    let css = fs::read_to_string(b.theme_file("my-nord")).unwrap();
+    assert!(css.contains("--background: #101418cc;"), "{css}");
+    assert_eq!(Draft::read(&css), Some(b.editor.draft.clone()));
+    let seen = b.as_dhd_sees("my-nord");
+    assert_eq!(seen.complaint, None);
+    assert_eq!(seen.theme.background, rgb("#101418cc"));
+    assert_eq!(seen.theme.surface.a, 0x80);
+
+    assert_eq!(laid_over(rgb("#ffffff80"), rgb("#000000")), rgb("#808080"));
+    assert_eq!(laid_over(rgb("#123456"), rgb("#ffffff")), rgb("#123456"));
 }
 
 #[test]
@@ -591,4 +654,13 @@ fn draws_the_theme_editor() {
     let mut light = Bench::with("", &[], Some("catppuccin-latte"));
     light.send(Msg::Show(Scene::Palette));
     shoot(&light, "theme-editor-light");
+
+    let mut thin = Bench::with("", &[], Some("tokyo-night"));
+    thin.send(Msg::Colour(1));
+    thin.send(Msg::Opacity(0.6));
+    thin.send(Msg::Colour(0));
+    thin.send(Msg::Opacity(0.7));
+    shoot(&thin, "theme-editor-see-through");
+    thin.send(Msg::Show(Scene::Menu));
+    shoot(&thin, "theme-editor-see-through-menu");
 }

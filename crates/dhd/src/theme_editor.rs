@@ -39,6 +39,9 @@ const WINDOW: (f32, f32) = (1560.0, 900.0);
 const PANEL: f32 = 352.0;
 /// The room around the sample window.
 const GAP: f32 = 18.0;
+/// How much of the desk shows around the sample window: where a made-up
+/// wallpaper is, when the theme is see-through.
+const DESK_EDGE: f32 = 16.0;
 /// How tall the two rows of scene buttons are, with the room over them.
 const SCENES: f32 = 84.0;
 
@@ -121,6 +124,8 @@ pub enum Msg {
     Hue(f32),
     Saturation(f32),
     Lightness(f32),
+    /// How solid the open colour is, from nought (clear) to one.
+    Opacity(f32),
     Hex(String),
     /// Leave a colour out of the theme.
     Unset(usize),
@@ -360,6 +365,37 @@ pub(crate) fn contrast(one: Color, other: Color) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// A made-up wallpaper for behind a sample that is see-through: a sky at
+/// dusk over two lines of hills, so there is dark, bright and colour to
+/// see things against.
+fn wallpaper() -> gradient::Linear {
+    let at = iced::Color::from_rgb8;
+    // From the top down. Two stops a hair apart make an edge.
+    gradient::Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.0, at(0x16, 0x22, 0x4a))
+        .add_stop(0.34, at(0x6f, 0x4a, 0x8e))
+        .add_stop(0.58, at(0xe8, 0x87, 0x5d))
+        .add_stop(0.72, at(0xf6, 0xd2, 0x8a))
+        .add_stop(0.723, at(0x3a, 0x2f, 0x5f))
+        .add_stop(0.86, at(0x33, 0x2a, 0x56))
+        .add_stop(0.863, at(0x1c, 0x1b, 0x36))
+        .add_stop(1.0, at(0x14, 0x14, 0x2a))
+}
+
+/// One colour as it looks over another that is solid.
+pub(crate) fn laid_over(over: Color, under: Color) -> Color {
+    let share = f32::from(over.a) / 255.0;
+    let mix = |over: u8, under: u8| {
+        (f32::from(over) * share + f32::from(under) * (1.0 - share)).round() as u8
+    };
+    Color {
+        r: mix(over.r, under.r),
+        g: mix(over.g, under.g),
+        b: mix(over.b, under.b),
+        a: 255,
+    }
+}
+
 /// Writes a file whole: under another name first, then moved into place,
 /// so that a DHD reading it never finds half of one.
 fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
@@ -576,8 +612,8 @@ impl Editor {
     /// How big the sample window is drawn, from the size of the editor's.
     fn sample_size(&self) -> Size {
         Size::new(
-            (self.window.width - PANEL - 2.0 * GAP).max(480.0),
-            (self.window.height - SCENES - 2.0 * GAP).max(240.0),
+            (self.window.width - PANEL - 2.0 * (GAP + DESK_EDGE)).max(480.0),
+            (self.window.height - SCENES - 2.0 * (GAP + DESK_EDGE)).max(240.0),
         )
     }
 
@@ -743,6 +779,18 @@ impl Editor {
                 self.slide(|hsl| hsl.2 = lightness);
                 Task::none()
             }
+            Msg::Opacity(part) => {
+                if let Some(index) = self.open {
+                    let colour = Color {
+                        a: (part.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        ..self.colour(index)
+                    };
+                    self.draft.colors[index] = Some(colour);
+                    self.hex = colour.to_string();
+                    self.changed();
+                }
+                Task::none()
+            }
             Msg::Hex(typed) => {
                 let trimmed = typed.trim();
                 let written = if trimmed.starts_with('#') {
@@ -868,20 +916,33 @@ impl Editor {
             Some(self.sample.theme()),
             self.sample.view().map(|_| Msg::Ignored),
         );
-        let desk = container(
-            column![
-                self.scenes(),
-                container(sample).width(Length::Fill).height(Length::Fill),
-            ]
-            .spacing(GAP),
-        )
-        .padding(GAP)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(chrome::DESK.into()),
-            ..container::Style::default()
-        });
+        // A theme that is see-through is shown over something to see: a
+        // made-up wallpaper, as the desktop would be behind the window.
+        let behind: Element<'_, Msg> = if self.sample.is_see_through() {
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .style(|_| container::Style {
+                    background: Some(Background::Gradient(wallpaper().into())),
+                    ..container::Style::default()
+                })
+                .into()
+        } else {
+            Space::new().width(Length::Fill).height(Length::Fill).into()
+        };
+        let on_desk = stack![
+            behind,
+            container(sample)
+                .padding(DESK_EDGE)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ];
+        let desk = container(column![self.scenes(), on_desk].spacing(GAP))
+            .padding(GAP)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(chrome::DESK.into()),
+                ..container::Style::default()
+            });
 
         row![panel, line, desk].into()
     }
@@ -1115,6 +1176,16 @@ impl Editor {
     /// The open colour's hex field and its three sliders.
     fn tuner(&self, index: usize) -> Element<'_, Msg> {
         let (hue, saturation, lightness) = self.hsl;
+        let colour = self.colour(index);
+        let opacity = f32::from(colour.a) / 255.0;
+        let solid = paint(Color { a: 255, ..colour });
+        // The clear end of the opacity strip is a grey the colour stands
+        // out from, as it would from whatever is behind it.
+        let clear = if lightness < 0.5 {
+            iced::Color::from_rgb8(0xb8, 0xb8, 0xb8)
+        } else {
+            iced::Color::from_rgb8(0x3c, 0x3c, 0x3c)
+        };
         let at = |hsl: (f32, f32, f32)| paint(from_hsl(hsl, 255));
         let across = |stops: &[(f32, iced::Color)]| {
             let mut strip = gradient::Linear::new(Radians(FRAC_PI_2));
@@ -1172,6 +1243,18 @@ impl Editor {
                         (1.0, iced::Color::WHITE),
                     ]),
                     slider(0.0..=1.0, lightness, Msg::Lightness).step(0.005_f32),
+                ),
+                row![
+                    text("Opacity").size(12).color(chrome::MUTED),
+                    Space::new().width(Length::Fill),
+                    text(format!("{:.0}%", opacity * 100.0))
+                        .size(12)
+                        .font(Font::MONOSPACE)
+                        .color(chrome::MUTED),
+                ],
+                strip(
+                    across(&[(0.0, clear), (1.0, solid)]),
+                    slider(0.0..=1.0, opacity, Msg::Opacity).step(0.01_f32),
                 ),
             ]
             .spacing(8),
@@ -1250,10 +1333,17 @@ impl Editor {
             (3, 0, 3.0),
             (4, 0, 3.0),
         ];
-        pairs
+        // A colour that is not solid is seen mixed with what is under it:
+        // the background under everything, as if nothing showed through.
+        let background = Color {
+            a: 255,
+            ..self.colour(0)
+        };
+        let mut said: Vec<String> = pairs
             .into_iter()
             .filter_map(|(over, under, least)| {
-                let ratio = contrast(self.colour(over), self.colour(under));
+                let beneath = laid_over(self.colour(under), background);
+                let ratio = contrast(laid_over(self.colour(over), beneath), beneath);
                 (ratio < least).then(|| {
                     format!(
                         "{} on {} is hard to read: {ratio:.1} to 1, where {least} is comfortable",
@@ -1262,7 +1352,15 @@ impl Editor {
                     )
                 })
             })
-            .collect()
+            .collect();
+        if self.sample.is_see_through() {
+            said.push(
+                "The background is see-through: how well things read depends on what is \
+                 behind the window too"
+                    .to_string(),
+            );
+        }
+        said
     }
 }
 

@@ -754,6 +754,18 @@ Things I could not judge from a picture and would like to hear about:
 - Whether the window's size and the split between panel and sample feel right on your
   screen (it opens at 1560 by 900; the panel is 352 wide).
 - Whether three sliders are enough, or a colour square is wanted.
+
+**Opacity, added the same day.** Each colour has a fourth slider. To try:
+
+1. In the editor open **Background**, pull Opacity to about 75%: a wallpaper appears behind
+   the sample and shows through it. Do the same to **Surface**. Look at "A menu" and
+   "Commands" with it.
+2. **Save and use**, then open a new DHD window: your desktop should show through. This is
+   the part I most want checked, on Plasma and on niri, as I have not seen it.
+3. On niri, if the focus ring's colour fills the window, that is niri drawing it behind the
+   window: `prefer-no-csd`, or a window rule with `draw-border-with-background false`.
+4. In a DHD window that opened with a solid theme on niri, pick the see-through one with
+   `T`: it should stay solid and say that it shows in the next window.
 - On niri, whether the window tiles sensibly.
 
 What is deliberately not there yet: restyling single parts of the window (rules). That is

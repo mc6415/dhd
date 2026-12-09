@@ -178,6 +178,7 @@ impl Work {
             icons,
             desktop: crate::app::Desktop::Other,
             rounded: true,
+            see_through: true,
             restore: false,
             pick: None,
             print0: false,

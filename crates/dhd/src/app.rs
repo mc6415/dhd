@@ -1596,8 +1596,12 @@ pub struct App {
     /// Set when choosing files for another program instead of managing them.
     pub(crate) pick: Option<Pick>,
     pub(crate) desktop: Desktop,
-    /// The window is see-through where nothing is drawn, so it can be round.
+    /// The window's corners are rounded where the desktop leaves its shape
+    /// to it.
     rounded: bool,
+    /// The window was opened see-through where nothing is drawn: for round
+    /// corners, or for a theme whose background lets the desktop show.
+    see_through: bool,
     pub(crate) maximized: bool,
 
     pub(crate) window_width: f32,
@@ -1644,12 +1648,7 @@ impl App {
         // A theme picked in an earlier run is worn again, unless the config
         // file has since named one.
         let theme_file = args.state_dir.as_ref().map(|dir| dir.join("theme"));
-        let chosen_theme = theme_file
-            .as_deref()
-            .filter(|_| !config.theme.written.iter().any(|key| key == "name"))
-            .and_then(|file| std::fs::read_to_string(file).ok())
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty());
+        let chosen_theme = remembered_theme(args.state_dir.as_deref(), &config);
         let Styled {
             style,
             stamp: palette_stamp,
@@ -1868,6 +1867,7 @@ impl App {
             pick: args.pick.clone(),
             desktop: args.desktop,
             rounded: args.rounded,
+            see_through: args.see_through,
             maximized: false,
 
             window_width: INITIAL_WINDOW.0,
@@ -6991,6 +6991,26 @@ impl App {
         self.own_frame() && !self.maximized && self.desktop != Desktop::Tiling
     }
 
+    /// What the window is wiped with before anything is drawn. Opened
+    /// see-through, nothing: the window's own background is drawn over it,
+    /// as thin as the theme has it. Otherwise that background made solid,
+    /// since nothing can show through.
+    pub(crate) fn clear_colour(&self) -> iced::Color {
+        if self.see_through {
+            iced::Color::TRANSPARENT
+        } else {
+            iced::Color {
+                a: 1.0,
+                ..self.style.background
+            }
+        }
+    }
+
+    /// The theme leaves the window's own background see-through.
+    pub(crate) fn is_see_through(&self) -> bool {
+        see_through(&self.style)
+    }
+
     /// How round the window's corners are right now.
     pub(crate) fn window_radius(&self) -> f32 {
         if self.rounded && self.framed() {
@@ -7713,6 +7733,16 @@ impl App {
             self.icons_setting = icons;
             complaint = complaint.or(wrong);
         }
+        // Whether a window can be seen through is settled when it opens.
+        if !self.see_through && see_through(&self.style) {
+            complaint = complaint.or_else(|| {
+                Some(format!(
+                    "{} is see-through, which this window was not opened to be: \
+                     it shows in the next one",
+                    self.theme_name
+                ))
+            });
+        }
         complaint
     }
 
@@ -8248,6 +8278,44 @@ fn read_bookmarks(file: &Path) -> Vec<Place> {
 type Stamp = Vec<(PathBuf, Option<SystemTime>)>;
 
 /// A theme worked out.
+/// The theme a window would wear that was picked while running, unless the
+/// config file names one.
+fn remembered_theme(state_dir: Option<&Path>, config: &Config) -> Option<String> {
+    state_dir
+        .map(|dir| dir.join("theme"))
+        .filter(|_| !config.theme.written.iter().any(|key| key == "name"))
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// Whether this look leaves the window's own background see-through, so
+/// that what is behind the window shows.
+fn see_through(style: &Style) -> bool {
+    style
+        .part(&[("window", &[])])
+        .background
+        .is_none_or(|colour| colour.a < 1.0)
+}
+
+/// Whether the theme a window started like this would wear is see-through.
+/// Asked before the window is opened, which is when it has to be known.
+pub(crate) fn opens_see_through(args: &Args) -> bool {
+    let config = args
+        .config_path
+        .as_deref()
+        .and_then(|path| Config::load(path).ok())
+        .unwrap_or_default();
+    let chosen = remembered_theme(args.state_dir.as_deref(), &config);
+    let look = styled(
+        &config.theme,
+        chosen.as_deref(),
+        args.config_path.as_deref().and_then(Path::parent),
+        args.gtk_css.as_deref(),
+    );
+    see_through(&look.style)
+}
+
 struct Styled {
     style: Style,
     /// The files the look came from, stamped, so a change to them is
@@ -8360,14 +8428,7 @@ pub fn check(args: &Args) -> (String, bool) {
 
     // The theme the window would wear: one picked while running, unless
     // the config names one.
-    let chosen = args
-        .state_dir
-        .as_ref()
-        .map(|dir| dir.join("theme"))
-        .filter(|_| !config.theme.written.iter().any(|key| key == "name"))
-        .and_then(|file| std::fs::read_to_string(file).ok())
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty());
+    let chosen = remembered_theme(args.state_dir.as_deref(), &config);
     let found = themes::resolve(
         &config.theme,
         chosen.as_deref(),

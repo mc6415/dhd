@@ -107,7 +107,11 @@ at, and clicks and keys do nothing in it.
 theme is copied, under a name such as `my-nord`; change the name in **Save as**.
 
 **Colours.** The ten colours a theme has. Click one to open it: type a colour as hex, or move
-the three sliders for hue, saturation and lightness. Only background, text and accent have to
+the sliders for hue, saturation and lightness. A fourth, **Opacity**, makes the colour thin:
+at 100% it is solid, and below that what is under it shows through. For the background, what
+is under it is your desktop; see [See-through windows](#see-through-windows). While the
+background is see-through the sample is drawn over a made-up wallpaper, so there is something
+to see through to. Only background, text and accent have to
 be given. The other seven can be left for DHD to work out from those: "Work it out" does that,
 and the row then says "worked out" and shows what it came to. Under the list the editor says
 when two colours that sit on one another are too alike to read, text on the background for
@@ -145,6 +149,35 @@ What it will and will not touch:
   begins from the built-in look.
 
 Closing with changes unsaved says so once; closing again drops them.
+
+## See-through windows
+
+Give the background a colour that is not solid and the desktop shows through the window:
+
+```css
+:root {
+  --background: #1a1b26cc;   /* the last pair is opacity: cc is 80% */
+  --surface: #16161e99;
+}
+```
+
+In the [theme editor](#the-theme-editor) that is the Opacity slider under each colour.
+
+- **The background is what lets the desktop through.** Everything else is drawn over it. A
+  thin surface over a solid background only tints the header, the sidebar and the rest with
+  the background's colour.
+- The surface is drawn over the background, so the sidebar and header are a little more
+  solid than the file list when both are thin. Menus and dialogs are surface too: check them
+  in the editor, where a thin surface can make a menu hard to read over the files.
+- **A window is see-through or solid from the moment it opens.** Choose a see-through theme
+  in a window that opened solid and DHD says so in the status bar and stays solid; the next
+  window shows it. A window that rounds its own corners is already see-through, so there it
+  shows at once.
+- DHD does not blur what is behind it. If your compositor can blur behind a window, that is
+  set up there.
+- On niri the focus ring or border may be drawn as a block behind the whole window, and
+  then shows through it. niri's `prefer-no-csd`, or a window rule with
+  `draw-border-with-background false`, draws it around the window only.
 
 ## What the config pins
 

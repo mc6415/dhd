@@ -1201,7 +1201,7 @@ after it has been used. What follows I decided. **(Claude)**
   sample afresh, so none leaks into the next.
 - **Hue, saturation and lightness sliders and a hex field**, no colour square. iced has no
   colour picker and its canvas is not compiled in; three sliders over strips of colour
-  needed neither. Alpha can be typed in the hex but has no slider.
+  needed neither. An opacity slider was added the same day; see below.
 - **Seven colours can be left out**, as in a theme file, and the editor shows what DHD
   works out for them. That keeps a theme made here as short as one written by hand.
 - **A contrast warning** (WCAG's ratio) for text on background, surface and selection, and
@@ -1220,8 +1220,35 @@ after it has been used. What follows I decided. **(Claude)**
   the theme; DHD may differ where the config insists.
 - **The editor's own look is fixed** (DHD's dark colours), so its controls stay readable
   while the theme being edited is made unreadable.
-- **Not in it yet:** rules for single parts, a font list (the font is typed), an alpha
-  slider, starting from the desktop's colours (`auto`), and undo within the editor.
+- **Not in it yet:** rules for single parts, a font list (the font is typed), starting from the desktop's colours (`auto`), and undo within the editor.
 - **Not seen in a real window.** It was drawn headless and looked at in both a dark and a
   light theme, and its tests drive every control and scene. The real program was run only
   as far as `--help`.
+
+## Opacity in the theme editor, and see-through windows (2026-12-09)
+
+Asked for: "could we add some opacity sliders at all?" **(Claude)** for what follows.
+
+- **An Opacity slider on every colour**, under the other three, with its percentage. It
+  sets the colour's alpha, which themes could already carry (`#rrggbbaa`); nothing new in
+  the theme format.
+- **A see-through background now shows the desktop in the real window.** Before, it did so
+  only by accident, in a window opened see-through for its round corners; in a tiled or
+  decorated window the alpha was thrown away. A slider that did nothing on niri would have
+  been a poor answer, so the window is now opened see-through when the theme it starts in
+  has a background that is not solid.
+- **Decided when the window opens, not after.** A window cannot be made see-through once
+  open. I did not make every window see-through just in case: that changes how every
+  window is composited on desktops where it is solid today, which I cannot try. So a
+  see-through theme picked in a solid window stays solid and says so; the next window
+  shows it. In a solid window the background is drawn solid, not as a darkened guess.
+- **The sample sits on a made-up wallpaper while the background is see-through**, and on the
+  plain desk otherwise, so solid themes are still judged against a neutral surround. The
+  wallpaper is a gradient (dusk sky, two bands of hills). I tried a drawn SVG first; the
+  software renderer neither clipped nor stretched it to its area, so I did not trust it.
+- **Contrast is judged with thin colours laid over what is under them**, the background
+  taken as solid. With a see-through background the editor adds that how things read also
+  depends on what is behind the window.
+- **No blur.** Blur behind a window is the compositor's, through protocols the toolkit
+  does not speak.
+- Not seen in a real window, on either desktop.

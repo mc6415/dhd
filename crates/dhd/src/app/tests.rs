@@ -255,6 +255,7 @@ impl Harness {
             },
             desktop: super::Desktop::Other,
             rounded: true,
+            see_through: true,
             restore: false,
             pick,
             print0: false,
@@ -320,6 +321,7 @@ impl Harness {
             },
             desktop: super::Desktop::Other,
             rounded: true,
+            see_through: true,
             restore: true,
             pick: None,
             print0: false,
@@ -6109,6 +6111,85 @@ fn panes_come_back_when_a_drive_will_not_let_go() {
 }
 
 #[test]
+fn a_see_through_theme_opens_a_see_through_window() {
+    let mut h = Harness::new();
+    let dir = h.config.parent().unwrap().to_path_buf();
+    let args = Args {
+        start_dirs: vec![h.root.clone()],
+        reveal: vec![None],
+        config_path: Some(h.config.clone()),
+        state_dir: Some(h.state.clone()),
+        cache_dir: Some(dir.join("cache")),
+        thumbs_dir: Some(dir.join("thumbnails")),
+        gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
+        apps: dhd_core::apps::Sources::default(),
+        icons: dhd_core::icontheme::Sources::default(),
+        desktop: Desktop::default(),
+        rounded: false,
+        see_through: false,
+        restore: false,
+        pick: None,
+        print0: false,
+        properties: false,
+        check: false,
+    };
+    // Asked before the window opens, which is when it is settled.
+    assert!(!crate::app::opens_see_through(&args));
+
+    fs::create_dir_all(dir.join("themes")).unwrap();
+    fs::write(
+        dir.join("themes/thin.css"),
+        ":root { --background: #10141880; --text: #e6e6e6; --accent: #ff8800; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("themes/clear.css"),
+        ":root { --background: #101418; --text: #e6e6e6; --accent: #ff8800; }\n\
+         .window { background: transparent; }\n",
+    )
+    .unwrap();
+    // The theme picked in an earlier run.
+    fs::create_dir_all(&h.state).unwrap();
+    fs::write(h.state.join("theme"), "thin\n").unwrap();
+    assert!(crate::app::opens_see_through(&args));
+    // The config's word wins over that, as it does in the window.
+    h.write_config("[theme]\nname = \"nord\"\n");
+    assert!(!crate::app::opens_see_through(&args));
+    h.write_config("[theme]\nname = \"thin\"\n");
+    assert!(crate::app::opens_see_through(&args));
+    // A rule can do it as well as a colour.
+    h.write_config("[theme]\nname = \"clear\"\n");
+    assert!(crate::app::opens_see_through(&args));
+    // A solid background with something thin over it is not see-through.
+    h.write_config("[theme]\nname = \"nord\"\nsurface = \"#20242880\"\n");
+    assert!(!crate::app::opens_see_through(&args));
+
+    // A window opened see-through is wiped with nothing: its background is
+    // drawn over that, as thin as the theme has it.
+    assert!(!h.app.is_see_through());
+    assert_eq!(h.app.clear_colour(), iced::Color::TRANSPARENT);
+    h.app.chosen_theme = Some("thin".to_string());
+    assert_eq!(h.app.theme_edited(), None);
+    assert!(h.app.is_see_through());
+    assert_eq!(h.app.style.background.a, 128.0 / 255.0);
+    assert_eq!(h.app.clear_colour(), iced::Color::TRANSPARENT);
+
+    // One that was not stays solid, and says why the theme looks as it does.
+    h.app.see_through = false;
+    let said = h.app.theme_edited().unwrap();
+    assert_eq!(
+        said,
+        "thin is see-through, which this window was not opened to be: it shows in the next one"
+    );
+    assert_eq!(
+        h.app.clear_colour(),
+        iced::Color::from_rgb8(0x10, 0x14, 0x18)
+    );
+    h.app.chosen_theme = Some("nord".to_string());
+    assert_eq!(h.app.theme_edited(), None);
+}
+
+#[test]
 fn everything_wrong_with_the_config_is_said_at_once() {
     let mut h = Harness::new();
     let dir = h.config.parent().unwrap().to_path_buf();
@@ -6124,6 +6205,7 @@ fn everything_wrong_with_the_config_is_said_at_once() {
         icons: dhd_core::icontheme::Sources::default(),
         desktop: Desktop::default(),
         rounded: false,
+        see_through: false,
         restore: false,
         pick: None,
         print0: false,

@@ -96,8 +96,11 @@ pub struct Args {
     pub icons: dhd_core::icontheme::Sources,
     /// The kind of desktop the window is on.
     pub desktop: app::Desktop,
-    /// The window was opened see-through, so its corners can be rounded.
+    /// The window rounds its own corners.
     pub rounded: bool,
+    /// The window was opened see-through where nothing is drawn: for round
+    /// corners, or for a theme that lets the desktop show.
+    pub see_through: bool,
     /// No folder was named, so the last run's tabs may be brought back.
     pub restore: bool,
     /// Set when choosing files for another program.
@@ -267,6 +270,7 @@ impl Args {
             icons: dhd_core::icontheme::Sources::system(),
             desktop: app::Desktop::default(),
             rounded: false,
+            see_through: false,
             restore,
             pick,
             print0,
@@ -318,7 +322,10 @@ fn main() -> iced::Result {
     // Where windows are tiled the compositor shapes them.
     args.rounded =
         !frame.decorations && frame.corner_radius > 0.0 && args.desktop != app::Desktop::Tiling;
-    let (decorations, transparent) = (frame.decorations, args.rounded);
+    // A window is see-through or not from the moment it opens, so the
+    // theme is asked now whether it wants to be.
+    args.see_through = args.rounded || app::opens_see_through(&args);
+    let (decorations, transparent) = (frame.decorations, args.see_through);
 
     let picking = args
         .pick
@@ -329,12 +336,9 @@ fn main() -> iced::Result {
         .title(App::title)
         .theme(App::theme)
         .style(|app, _theme| iced::theme::Style {
-            // Rounded corners show what is behind the window.
-            background_color: if app.window_radius() > 0.0 {
-                iced::Color::TRANSPARENT
-            } else {
-                app.style.background
-            },
+            // Round corners, and a theme that is see-through, show what
+            // is behind the window.
+            background_color: app.clear_colour(),
             text_color: app.style.text,
         })
         .subscription(App::subscription)
