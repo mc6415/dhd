@@ -31,6 +31,7 @@ There are 26, each with a name:
 | `pictures` | Pictures |
 | `videos` | Videos |
 | `drive` | a drive, and the place called Root |
+| `phone` | a phone or a camera among the drives |
 | `network` | a server |
 | `trash` | Trash |
 | `eject` | the eject button beside a drive |

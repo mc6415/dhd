@@ -319,7 +319,8 @@ pub fn eject(volume: &Volume) -> Result<bool, String> {
 
 /// A number that changes when a drive is plugged in or taken out, or when
 /// anything is mounted or unmounted. Cheap enough to ask for every second:
-/// it reads two small kernel files and no devices.
+/// it reads two small kernel files and the names in a few folders, and no
+/// devices.
 pub fn fingerprint() -> u64 {
     let mut hasher = DefaultHasher::new();
     fs::read("/proc/self/mountinfo")
@@ -329,6 +330,18 @@ pub fn fingerprint() -> u64 {
     fs::read("/proc/partitions")
         .unwrap_or_default()
         .hash(&mut hasher);
+    // And every USB device by its number on its bus, which is a new one
+    // each time a phone is plugged in or changes what it shares.
+    for bus in fs::read_dir("/dev/bus/usb").into_iter().flatten().flatten() {
+        let mut numbers: Vec<_> = fs::read_dir(bus.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|device| device.path())
+            .collect();
+        numbers.sort();
+        numbers.hash(&mut hasher);
+    }
     hasher.finish()
 }
 

@@ -116,6 +116,7 @@ impl Desktop {
                 "places",
             ),
             Icon::Drive => (&["drive-harddisk", "drive-removable-media"], "devices"),
+            Icon::Phone => (&["smartphone", "phone", "multimedia-player"], "devices"),
             Icon::Trash => (&["user-trash"], "places"),
             _ => return None,
         };
@@ -142,6 +143,7 @@ pub enum Icon {
     Pictures,
     Videos,
     Drive,
+    Phone,
     Network,
     Trash,
     Eject,
@@ -153,7 +155,7 @@ pub enum Icon {
     Close,
 }
 
-const ALL: [Icon; 26] = [
+const ALL: [Icon; 27] = [
     Icon::Folder,
     Icon::File,
     Icon::Image,
@@ -171,6 +173,7 @@ const ALL: [Icon; 26] = [
     Icon::Pictures,
     Icon::Videos,
     Icon::Drive,
+    Icon::Phone,
     Icon::Network,
     Icon::Trash,
     Icon::Eject,
@@ -221,6 +224,7 @@ impl Icon {
             Icon::Pictures => "pictures",
             Icon::Videos => "videos",
             Icon::Drive => "drive",
+            Icon::Phone => "phone",
             Icon::Network => "network",
             Icon::Trash => "trash",
             Icon::Eject => "eject",
@@ -323,6 +327,9 @@ impl Icon {
             }
             Icon::Drive => {
                 r#"<rect x="1.700" y="4.700" width="12.600" height="6.600" rx="1.600"/><path stroke-width="1.800" d="M11.300 8h.1"/>"#
+            }
+            Icon::Phone => {
+                r#"<rect x="4.200" y="1.700" width="7.600" height="12.600" rx="1.600"/><path stroke-width="1.800" d="M8 11.700h.1"/>"#
             }
             Icon::Network => {
                 r#"<circle cx="8" cy="8" r="6.200"/><path d="M1.800 8h12.400M8 1.800C5.800 4 5.800 12 8 14.200M8 1.800c2.200 2.200 2.200 10.200 0 12.400"/>"#

@@ -2231,6 +2231,74 @@ fn pretend_drives(h: &mut Harness) -> [dhd_core::devices::Volume; 3] {
 }
 
 #[test]
+fn a_phone_is_listed_with_the_drives_and_opened_as_a_folder() {
+    use dhd_core::devices::Volume;
+    let mut h = Harness::new();
+    let portable = |name: &str, number: &str, kind: &str| Volume {
+        device: h.root.join("dev/bus/usb/001").join(number),
+        drive: h.root.join("dev/bus/usb/001").join(number),
+        name: name.to_string(),
+        mount_point: None,
+        removable: true,
+        size: 0,
+        filesystem: kind.to_string(),
+    };
+    let phone = portable("Google Pixel 7", "012", "mtp");
+    let locked = portable("Old Phone", "013", "mtp");
+    let camera = portable("EOS 90D", "014", "ptp");
+    // What the desktop shows the phone as, once it is unlocked.
+    let shown = h.root.join("alpha");
+    MOUNTABLE
+        .lock()
+        .unwrap()
+        .insert(phone.device.clone(), shown.clone());
+    h.send(Message::Devices(Ok(vec![
+        phone.clone(),
+        locked.clone(),
+        camera.clone(),
+    ])));
+    let _ = h.app.view();
+
+    // Among the drives, saying what each is and what it wants.
+    h.keys("g d");
+    assert_eq!(
+        h.palette_titles(),
+        ["Google Pixel 7", "Old Phone", "EOS 90D"]
+    );
+    assert_eq!(
+        h.palette().items[0].detail,
+        "phone  ·  unlock it, and allow file transfer on its screen"
+    );
+    assert!(h.palette().items[2].detail.starts_with("camera"));
+    h.send(Message::PickerInput("pixel".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.browser().cwd, shown);
+    assert_eq!(h.app.status.text, "Opened Google Pixel 7");
+    assert_eq!(h.names(), ["inner.txt"]);
+
+    // Again, from the sidebar: it is only gone to.
+    h.keys("h");
+    h.send(Message::VolumePressed(phone.device.clone()));
+    assert_eq!(h.app.browser().cwd, shown);
+
+    // One that is locked says what to do about it, and nothing moves.
+    h.send(Message::VolumePressed(locked.device.clone()));
+    assert!(h.app.status.is_error);
+    assert_eq!(
+        h.app.status.text,
+        "Could not open Old Phone: unlock it and choose file transfer on its screen, \
+         then try again"
+    );
+    assert_eq!(h.app.browser().cwd, shown);
+
+    // Its menu opens it; there is nothing to eject.
+    h.send(Message::MenuOpen(MenuOn::Volume(camera.device.clone())));
+    assert_eq!(menu_titles(&h), ["Open"]);
+    h.send(Message::MenuClose);
+    let _ = h.app.view();
+}
+
+#[test]
 fn drives_are_opened_mounted_and_ejected() {
     let mut h = Harness::new();
     assert!(h.app.devices.is_empty(), "tests never list the real drives");

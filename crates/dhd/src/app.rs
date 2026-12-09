@@ -15,6 +15,7 @@ use dhd_core::elevated::{self, Request};
 use dhd_core::frecency::{self, Frecency};
 use dhd_core::fuzzy::Fuzzy;
 use dhd_core::goto;
+use dhd_core::portable;
 use dhd_core::preview;
 use dhd_core::remote::{self, Remote};
 use dhd_core::undo::{Bin, Undo};
@@ -2543,7 +2544,16 @@ impl App {
             }
             Message::Mounted { name, result } => match result {
                 Ok(path) => {
-                    let said = Message::Said(Status::info(format!("Mounted {name}")));
+                    // A phone is not mounted, to anyone's way of speaking.
+                    let phone = self
+                        .devices
+                        .iter()
+                        .any(|volume| volume.name == name && portable::is_portable(volume));
+                    let said = Message::Said(Status::info(if phone {
+                        format!("Opened {name}")
+                    } else {
+                        format!("Mounted {name}")
+                    }));
                     Task::batch([
                         self.list(path, Focus::Top, History::Push)
                             .chain(Task::done(said)),
@@ -2626,11 +2636,16 @@ impl App {
         if let Some(mount_point) = volume.mount_point.clone() {
             return self.list(mount_point, Focus::Top, History::Push);
         }
-        let (name, device) = (volume.name.clone(), volume.device.clone());
-        self.status = Status::info(format!("Mounting {name}…"));
+        let name = volume.name.clone();
+        let volume = volume.clone();
+        self.status = Status::info(if portable::is_portable(&volume) {
+            format!("Opening {name}: unlock it, and allow file transfer on its screen…")
+        } else {
+            format!("Mounting {name}…")
+        });
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || system::mount(&device))
+                tokio::task::spawn_blocking(move || system::mount(&volume))
                     .await
                     .unwrap_or_else(|error| Err(error.to_string()))
             },
@@ -2876,15 +2891,21 @@ impl App {
         };
         let volumes = self.devices.iter().map(|volume| picker::Item {
             label: volume.name.clone(),
-            detail: format!(
-                "{}  ·  {}  ·  {}",
-                format::size(volume.size),
-                volume.filesystem,
-                match &volume.mount_point {
-                    Some(mount_point) => mount_point.display().to_string(),
-                    None => "not mounted".to_string(),
-                }
-            ),
+            detail: if volume.filesystem == portable::CAMERA {
+                "camera  ·  switch it on, and to sharing its pictures".to_string()
+            } else if portable::is_portable(volume) {
+                "phone  ·  unlock it, and allow file transfer on its screen".to_string()
+            } else {
+                format!(
+                    "{}  ·  {}  ·  {}",
+                    format::size(volume.size),
+                    volume.filesystem,
+                    match &volume.mount_point {
+                        Some(mount_point) => mount_point.display().to_string(),
+                        None => "not mounted".to_string(),
+                    }
+                )
+            },
             target: Target::Volume(volume.device.clone()),
         });
         items.extend(volumes);
@@ -3855,7 +3876,12 @@ impl App {
             return Vec::new();
         };
         let Some(mount_point) = &volume.mount_point else {
-            return vec![plain("Mount and open", MenuDo::Mount(device.to_path_buf()))];
+            let title = if portable::is_portable(volume) {
+                "Open"
+            } else {
+                "Mount and open"
+            };
+            return vec![plain(title, MenuDo::Mount(device.to_path_buf()))];
         };
         let mut items = vec![
             plain("Open", MenuDo::Open(mount_point.clone())),
@@ -7309,12 +7335,21 @@ mod system {
         remote::disconnect(remote)
     }
 
+    /// The drives, and after them the phones and cameras plugged in.
     pub fn volumes() -> Result<Vec<Volume>, String> {
-        devices::list()
+        let mut volumes = devices::list()?;
+        volumes.extend(dhd_core::portable::list());
+        Ok(volumes)
     }
 
-    pub fn mount(device: &Path) -> Result<PathBuf, String> {
-        devices::mount(device)
+    /// Mounts a drive; a phone or a camera is shown as a folder by the
+    /// desktop.
+    pub fn mount(volume: &Volume) -> Result<PathBuf, String> {
+        if dhd_core::portable::is_portable(volume) {
+            dhd_core::portable::open(volume)
+        } else {
+            devices::mount(&volume.device)
+        }
     }
 
     /// Unmounts; a removable drive is powered off as well, which is what
@@ -7362,13 +7397,17 @@ mod system {
         remote::disconnect(remote)
     }
 
-    pub fn mount(device: &Path) -> Result<PathBuf, String> {
-        MOUNTABLE
-            .lock()
-            .unwrap()
-            .get(device)
-            .cloned()
-            .ok_or_else(|| format!("mounting {}: Not authorized", device.display()))
+    pub fn mount(volume: &Volume) -> Result<PathBuf, String> {
+        let found = MOUNTABLE.lock().unwrap().get(&volume.device).cloned();
+        found.ok_or_else(|| match dhd_core::portable::is_portable(volume) {
+            // As a phone that is locked is answered for.
+            true => format!(
+                "Could not open {}: unlock it and choose file transfer on its screen, \
+                 then try again",
+                volume.name
+            ),
+            false => format!("mounting {}: Not authorized", volume.device.display()),
+        })
     }
 
     pub fn eject(volume: &Volume) -> Result<bool, String> {

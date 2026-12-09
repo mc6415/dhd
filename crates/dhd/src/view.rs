@@ -2132,7 +2132,11 @@ impl App {
                 .as_ref()
                 .is_some_and(|mount_point| cwd.starts_with(mount_point));
             let entry = self.sidebar_entry(
-                Icon::Drive,
+                if dhd_core::portable::is_portable(volume) {
+                    Icon::Phone
+                } else {
+                    Icon::Drive
+                },
                 &volume.name,
                 active,
                 !mounted,

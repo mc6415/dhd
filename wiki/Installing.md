@@ -47,6 +47,7 @@ Optional, each for one thing. Without it, that thing is missing and the rest wor
 | a Vulkan loader and driver | drawing on the graphics card; without it DHD draws on the processor |
 | `udisksctl` (UDisks2) | mounting and ejecting drives |
 | kio-fuse (asked through `busctl`), or `gio` with gvfs | connecting to servers (SFTP, SMB, …) |
+| kio-extras with kio-fuse, or gvfs-mtp | opening phones and cameras |
 | `pdftoppm` (poppler) | previews of PDFs, and their pictures in the grid |
 | `ffmpegthumbnailer` | previews of videos, and their pictures in the grid |
 | `notify-send` (libnotify) | a notification when a long operation ends out of sight |

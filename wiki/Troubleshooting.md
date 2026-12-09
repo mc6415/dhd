@@ -289,6 +289,22 @@ that stepped out of it to let it go are put back where they were. Some card
 readers and enclosures cannot be powered off; they are unmounted and safe to unplug all the
 same.
 
+### A phone shows but will not open
+
+The status bar gives both desktops' reasons, KDE's and GVfs's. The usual ones:
+
+- **The phone is locked, or still set to "charging only".** Unlock it, pull down its
+  notification about USB and choose file transfer, then click it in DHD again. Changing that
+  setting makes the phone unplug and plug itself in again, so it may blink out of the list.
+- **Neither helper is installed.** KDE needs `kio-extras` and `kio-fuse`; elsewhere,
+  `gvfs-mtp`. See [Drives and servers](Drives-and-servers.md#phones-and-cameras).
+- **Another program has it.** MTP lets one program talk to a phone at a time. If Dolphin, a
+  photo importer or the other desktop's helper got there first, close it and try again.
+
+To see what the desktop itself makes of the phone: `kioclient ls mtp:/` on KDE, or
+`gio mount -li` elsewhere. If the phone is not in DHD's list at all, `lsusb` says whether the
+computer sees it; a cable that only charges is the commonest cause.
+
 ### Connecting to a server fails
 
 DHD speaks no network protocol itself. It asks KDE's kio-fuse first, then GVfs (`gio mount`),

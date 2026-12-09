@@ -637,3 +637,33 @@ Built in the order in `BRIEF.md`, one commit each, not pushed. Choices of mine a
   that stopping a long copy as administrator works. On niri you need a polkit agent running.
   The helper was tested end to end as an ordinary user, and the question and its answers
   with a stand-in for polkit.
+- **Phones and cameras** (done, **untested for real**: no phone was plugged in). To try: plug
+  in a phone, unlock it, choose file transfer. It should appear under "Drives" with a phone
+  icon within a second or two. Click it. On Plasma this asks kio-fuse for `mtp:/`; I expect
+  the window to land in the phone's storage. If it says "Could not open …", the status bar
+  has KDE's reason and GVfs's: that text is what I need to see. Also worth a look: whether
+  the phone's name reads well, and whether it vanishes when unplugged.
+
+### Where things stand
+
+All seven are in, each its own commit on `main`, **nothing pushed** (`git log origin/main..`
+shows them). `cargo test --workspace`, clippy and fmt are clean. There is a third program
+now, `dhd-root`, so `dist/install.sh` (without `--no-build`, or after
+`cargo build --release -p dhd -p dhd-portal -p dhd-root`) installs three.
+
+Not tested by hand, because they cannot be from here: notifications, as administrator, and
+phones. The grid, the inside of an archive and the administrator's question were drawn
+headless and looked at; the rest is covered by tests only.
+
+Decisions I took that you may want to overrule, most arguable first (all in `DECISIONS.md`
+under "Seven additions"):
+
+1. `h`/`l` move along the row in a grid, so there `enter`/`backspace` open and go up.
+2. As administrator: the password every time; not undoable; never the trash; never replace.
+3. `enter` goes into archives but opens `.jar`, `.iso`, `.deb`, `.rpm` as the desktop does.
+4. Grid view and icon size: the view is remembered per folder, the size only for the run.
+5. A phone that is open is listed twice: with the drives, and under "Network".
+6. Folder sizes are skipped on servers, phones and inside archives; so are thumbnails.
+
+The README screenshots still show folders with a dash for a size: `dist/screenshots.sh`
+redraws them when you are happy with how things look.

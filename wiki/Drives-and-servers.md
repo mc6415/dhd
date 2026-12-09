@@ -1,6 +1,6 @@
 # Drives and servers
 
-USB sticks, other disks and network shares: what DHD lists, how to open and eject them, and
+USB sticks, other disks, phones, cameras and network shares: what DHD lists, how to open and eject them, and
 what it needs from your system to do so. Keys are given as vim / conventional.
 
 DHD does not mount anything itself. It asks the same services your desktop uses, so drives
@@ -84,9 +84,66 @@ Both are on nearly every desktop already. No root access is needed.
 
 - Locked encrypted drives (LUKS) cannot be unlocked from DHD. Unlock one elsewhere and it
   appears.
-- Phones and cameras that speak MTP are not listed as drives. One your desktop has mounted
-  through GVfs shows under "Network" instead.
 - There is no "unmount without powering off" for removable drives: Eject does both.
+
+## Phones and cameras
+
+A phone or a camera plugged in by USB does not show its files as a drive does: it hands them
+over one at a time, over MTP (or PTP, for cameras and for phones set to share photos only).
+DHD does not speak either. As with servers, it asks your desktop to show the device as a
+folder, and browses the folder.
+
+### What is listed
+
+The phones and cameras plugged in are listed with the drives, in the sidebar under "Drives"
+and in the drives picker (`g d` / `ctrl+shift+d`), with a phone for an icon. One appears a
+moment after it is plugged in, and goes when it is unplugged.
+
+A phone has to agree first. Until it is **unlocked** and set to **file transfer** (Android
+asks what the USB connection is for; pull down its notification), there is nothing for anyone
+to show. A camera has to be switched on, and some want to be put in a mode for the computer.
+
+### Opening one
+
+Click it, or pick it in the picker. The status bar says "Opening …" while the desktop is
+asked, and then the window is in the device's folder: its storage, as folders. If the phone
+is still locked, DHD says to unlock it and try again.
+
+From there everything works as on a server: look, preview, copy off, copy on, delete, rename.
+A few things are different, because of what MTP is:
+
+- **It is slow**, and one thing at a time. A large folder of photos takes a while to list.
+- **No folder sizes and no thumbnails in the grid**: both would mean reading every file off
+  the phone. The preview pane still shows the picture under the cursor.
+- **No trash.** `d` says so; `D` deletes for good.
+- **Opening a file** opens it through the desktop's folder for the phone, which copies it off
+  first. Large videos take a moment to start.
+
+Once opened, the device's folder is also listed under "Network", as any folder the desktop
+shows is. One that GVfs shows can be disconnected there; one that KDE shows closes by itself.
+There is nothing to eject before unplugging, but let a copy finish first.
+
+### What your system needs
+
+One of the two, as for servers. KDE's is tried first:
+
+| Desktop | Packages | How DHD asks |
+| --- | --- | --- |
+| KDE Plasma | `kio-extras` (for `mtp:/`; `kamera` for cameras) and `kio-fuse` | `busctl`, to have kio-fuse show `mtp:/` as a folder |
+| Others | `gvfs-mtp` (and `gvfs-gphoto2` for cameras), with `gio` | `gio mount`, on the address `gio mount -li` gives for the device |
+
+Finding the devices needs nothing: DHD reads what the kernel and udev say about what is
+plugged in (`/sys/bus/usb/devices`, `/run/udev/data`).
+
+### Not there yet
+
+- **Opening a real phone was not tried when this was written.** Finding the devices, and
+  reading what the two desktop tools answer, are tested against made-up devices; the asking
+  itself is not. See [Troubleshooting](Troubleshooting.md#a-phone-shows-but-will-not-open).
+- With two phones on KDE, opening either goes to a folder that holds both.
+- Phones over Wi-Fi (KDE Connect and the like) are not listed.
+- iPhones do not speak MTP. One set to share photos shows as a camera; its other files need
+  `ifuse`, outside DHD, after which it is an ordinary folder.
 
 ## Servers
 

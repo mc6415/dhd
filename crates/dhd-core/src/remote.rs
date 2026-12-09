@@ -80,14 +80,14 @@ pub fn without_password(address: &str) -> String {
     format!("{scheme}://{user}@{host}{path}")
 }
 
-struct Finished {
-    success: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Finished {
+    pub(crate) success: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 /// Runs a program to its end with no input, or kills it at the time limit.
-fn run(program: &str, arguments: &[&str], limit: Duration) -> Result<Finished, String> {
+pub(crate) fn run(program: &str, arguments: &[&str], limit: Duration) -> Result<Finished, String> {
     let mut child = Command::new(program)
         .args(arguments)
         .stdin(Stdio::null())
@@ -155,7 +155,7 @@ fn busctl_string(output: &str) -> Option<String> {
 
 /// Asks KDE's kio-fuse for the folder that shows `address`. KDE puts up its
 /// own password dialog when one is needed.
-fn kio_mount(address: &str) -> Result<PathBuf, String> {
+pub(crate) fn kio_mount(address: &str) -> Result<PathBuf, String> {
     let finished = run(
         "busctl",
         &[
@@ -190,7 +190,7 @@ fn gio_local_path(output: &str) -> Option<PathBuf> {
 
 /// Asks GVfs to mount `address` and finds the folder. Works when no password
 /// has to be typed: keys, an agent, a saved password or a guest share.
-fn gio_mount(address: &str) -> Result<PathBuf, String> {
+pub(crate) fn gio_mount(address: &str) -> Result<PathBuf, String> {
     let mounted = run("gio", &["mount", address], CONNECT_LIMIT)?;
     let info = run("gio", &["info", address], Duration::from_secs(20))?;
     match gio_local_path(&info.stdout) {

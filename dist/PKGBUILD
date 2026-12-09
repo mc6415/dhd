@@ -27,6 +27,8 @@ optdepends=(
     'udisks2: mounting and ejecting drives'
     'kio-fuse: connecting to servers on KDE'
     'gvfs: connecting to servers elsewhere (with gvfs-smb, gvfs-nfs, … for each kind)'
+    'kio-extras: opening phones and cameras on KDE (with kio-fuse)'
+    'gvfs-mtp: opening phones elsewhere (gvfs-gphoto2 for cameras)'
     'poppler: previews of PDFs'
     'ffmpegthumbnailer: previews of videos'
     'libnotify: a notification when a long operation ends out of sight'

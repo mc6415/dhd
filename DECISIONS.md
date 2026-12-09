@@ -1004,3 +1004,29 @@ left to me in each, marked **(Claude)**.
   `sudo` running a program of yours: the password is still asked for each time.
 - Editing a root-owned file in an editor is not part of this. `sudoedit` in a terminal, or
   an editor with its own support, is the way.
+
+### Phones and cameras **(Claude)**
+
+- **Found by reading the kernel and udev**, not by asking a desktop service: the USB devices
+  in `/sys/bus/usb/devices`, and udev's notes on each in `/run/udev/data` (`ID_MTP_DEVICE`,
+  `ID_GPHOTO2`, which libmtp's and gphoto2's rules set). Before udev has got to a device
+  just plugged in, an interface called "MTP" or of the still-image class says the same. So
+  a phone is listed whichever desktop is running, and nothing is asked of the phone to list
+  it.
+- **Listed as a drive that is never mounted** (a `Volume` whose filesystem is `mtp` or
+  `ptp`), so the sidebar, the picker, the menu and the "press to open" path are the drives'
+  own. Clicking one always asks the desktop again, which answers at once if it is open.
+- **Opened as servers are**: KDE first (`mountUrl("mtp:/")` on kio-fuse, then into the one
+  device folder there), then GVfs (`gio mount` on the address that `gio mount -li` gives
+  for that USB device). On KDE the address is the top of `mtp:/` and not the device's own,
+  because KDE names devices by a name DHD cannot work out from USB alone.
+- **The mount also shows under "Network"**, since it is a kio-fuse or GVfs folder like any
+  other. Listing it twice is a rough edge; hiding it there would have lost the only place
+  to disconnect a GVfs one.
+- **Noticing a phone plugged in**: the once-a-second check for drives now also looks at the
+  names in `/dev/bus/usb/*`, which change whenever a device is plugged in or changes mode.
+- A new icon, `phone`, drawn like the others; desktop icon themes are asked for
+  `smartphone`, `phone`, `multimedia-player`.
+- **I opened no phone.** None was plugged in, and I do not mount things on your machine.
+  The two commands are the ones servers already use; what they answer for `mtp:/` is from
+  how kio-fuse and gvfs are documented to behave, not from seeing it.

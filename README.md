@@ -95,7 +95,8 @@ cargo build --release
 
 Doing what was refused as administrator needs polkit (`pkexec`) and a polkit agent.
 Preview extras, all optional: `ffmpegthumbnailer` (video), `pdftoppm` (PDF), `bsdtar`
-(archives). Drives need UDisks2; network places need gvfs or kio-fuse.
+(archives). Drives need UDisks2; network places need gvfs or kio-fuse, and so do phones and cameras
+(kio-extras with kio-fuse, or gvfs-mtp).
 
 ## Install
 
