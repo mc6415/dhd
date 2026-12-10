@@ -390,7 +390,8 @@ impl<'de> Deserialize<'de> for Color {
 #[serde(default, deny_unknown_fields)]
 pub struct Sidebar {
     /// The places at the top, in order. Left out, they are Home, the usual
-    /// folders of the desktop that exist, and the root.
+    /// folders of the desktop that exist, the root, the files opened lately
+    /// and the trash; written out, the list is taken as written.
     pub places: Option<Vec<PlaceConfig>>,
 }
 

@@ -122,7 +122,7 @@ first match at or after where it was. The matching part of every name is highlig
 - The text is matched as it stands, anywhere in the name. There are no wildcards.
 - `enter` keeps the search. `esc` while typing drops it and puts the cursor back.
 - `n` and `N` (`f3`, `shift+f3`) step to the next and previous match, wrapping round at the
-  ends. The status bar says "Match 2 of 5".
+  ends. The status bar says `Match 2 of 5 for "text"`.
 - `esc` later clears the highlight.
 
 The search is shown at the right of the status bar as `/text`. It is one search for every tab
@@ -144,7 +144,7 @@ others out of the list, so what you then mark, copy or delete is only what you c
 `*.tmp`, `enter`, `ctrl+a`, `d` trashes the temporary files and nothing else.
 
 - The status bar says a filter is on: `only “report”`.
-- `esc` takes it off, before it does anything else. `, f` again brings back what you typed, to
+- `esc` takes it off, once any search has been cleared and before the marks. `, f` again brings back what you typed, to
   change it.
 - It belongs to the folder it was typed in and goes when you leave. Each pane of a split has
   its own.
@@ -212,7 +212,8 @@ as a path: a document a program opened straight from a server.
 ### "Recent" in the sidebar
 
 The same files are a place: **Recent** in the sidebar, above the trash, or `g L`
-(`ctrl+shift+h`). There they are a list like a folder's, the newest first, to move about in,
+(`ctrl+shift+h`). (With the sidebar's places written out in the config it is not in the
+sidebar unless you list it, and the key goes there all the same.) There they are a list like a folder's, the newest first, to move about in,
 filter, preview, mark and look at as a grid. The date beside each is when it was opened, and
 the status bar says which folder the one under the cursor is in, which tells two files of
 one name apart.
@@ -225,7 +226,8 @@ It is a list and not a folder, and the files are where they are:
 - **`d` leaves it out of the list, and does nothing to the file.** Nothing is asked, since
   nothing is lost. It is back in the list the next time it is opened. Only DHD leaves it
   out: your other programs' own lists of recent files are not changed.
-- Nothing is renamed, cut, pasted or made here. Go to where the file is for that.
+- Nothing is renamed, cut, pasted, made, extracted or compressed here. Go to where the file
+  is for that, and for what needs a folder: a terminal, finding files, a bookmark, a letter.
 - `, n` and the other sort keys put it in another order, which it keeps; `, m` is back to
   newest first.
 
@@ -362,7 +364,8 @@ go by what they hold, and the list is put in order once the last one is known.
 - It is the size of the files, not the room they take on the drive. A file with several names
   (hard links) is counted once, and another drive mounted inside the folder is left out.
 - A link to a folder shows `—`: links are not followed.
-- Folders on a server or a phone, and in the trash, are not added up and show `—`. Walking
+- Folders on a server or a phone, in the trash, in Recent and inside an archive are not
+  added up and show `—`. Walking
   every folder of a network share can take minutes.
 
 The preview pane gives the size of the folder under the cursor too, once it is known. To have
@@ -393,4 +396,4 @@ closed with, with the same tab in front. `dhd some/folder` always opens just tha
 
 The folders on screen are watched: a file that appears or goes while you look is shown within
 about a second. A tab in the background catches up when you turn to it. `ctrl+r` (`f5`) reads
-the folder again by hand. While a file operation is running the lists wait until it ends.
+the folder again by hand, in both panes of a split. While a file operation is running the lists wait until it ends.

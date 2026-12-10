@@ -63,10 +63,11 @@ DHD is Wayland only. Under X11 it will not open a window. Start it from a termin
 Something is waiting for an answer and has the keyboard:
 
 - a question in the status bar (a name to type, or y/n);
-- a dialog over the dimmed window (running a program, a paste where names are taken);
+- a dialog over the dimmed window (running a program, a paste where names are taken, doing
+  something as administrator);
 - a menu, or the list of a picker.
 
-`esc` puts any of them away. In the two dialogs a key that is being held down is ignored on
+`esc` puts any of them away. In these dialogs a key that is being held down is ignored on
 purpose, so a held `enter` cannot answer a question it has just raised: let go and press again.
 
 If it is one key that does nothing, look it up in the command palette (`:` in the vim keys),
@@ -207,7 +208,7 @@ template that writes the first; the steps are at the top of that file.
 - Replacements for DHD's own icons go in `~/.config/dhd/icons/<name>.svg`, where the name is
   one of: `folder`, `file`, `image`, `audio`, `video`, `archive`, `code`, `text`, `check`,
   `home`, `desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`, `drive`,
-  `network`, `trash`, `recent`, `eject`, `back`, `forward`, `up`, `minimize`, `maximize`, `close`. They
+  `phone`, `network`, `trash`, `recent`, `eject`, `back`, `forward`, `up`, `minimize`, `maximize`, `close`. They
   are read once, so restart DHD after adding or changing one. See [Icons](Icons.md).
 
 ### A plugin has an error
@@ -402,7 +403,7 @@ second window asks for itself. Some polkit agents also have a setting of their o
 A job is shown by the desktop only once it has run for `progress_after` seconds (two unless
 changed) with DHD's window not the one in front, and only if `desktop_progress` is on.
 
-- **`dhd-portal` has to be beside `dhd`**, or in `/usr/bin`: it is what talks to the desktop.
+- **`dhd-portal` has to be beside `dhd`**, or in `/usr/lib/dhd` or `/usr/bin`: it is what talks to the desktop.
   A `dhd` run from the checkout uses the one in the same `target` folder, so build both:
   `cargo build --release -p dhd -p dhd-portal`. An older `dhd-portal` that does not know
   `--progress` counts as missing.

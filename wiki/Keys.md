@@ -126,13 +126,13 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `toggle_hidden` | Show or hide hidden files | `.` | `ctrl+h` |
 | `toggle_preview` | Show or hide the preview pane, for this run | `, p` | `f11` |
 | `toggle_grid` | Show this folder as a grid of icons, or as a list again | `, g` | `ctrl+shift+g` |
-| `grid_bigger` | Bigger icons in the grid, for this run | `+`, `=` | `ctrl++`, `ctrl+=` |
-| `grid_smaller` | Smaller icons in the grid, for this run | `-` | `ctrl+-` |
+| `grid_bigger` | Bigger icons in the grid; the size is remembered | `+`, `=` | `ctrl++`, `ctrl+=` |
+| `grid_smaller` | Smaller icons in the grid; the size is remembered | `-` | `ctrl+-` |
 | `sort_name` | Sort by name; again to turn it round | `, n` | `ctrl+1` |
 | `sort_size` | Sort by size; again to turn it round | `, s` | `ctrl+2` |
 | `sort_modified` | Sort by date modified; again to turn it round | `, m` | `ctrl+3` |
 | `sort_reverse` | Turn the sort order round | `, r` | `ctrl+0` |
-| `refresh` | Read the folder again | `ctrl+r` | `f5` |
+| `refresh` | Read the folder again, in both panes of a split | `ctrl+r` | `f5` |
 | `themes` | Choose a theme | `T` | `ctrl+alt+t` |
 
 ## Everything else
@@ -144,8 +144,8 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `results` | Show all that the last operation failed on or left out | `g r` | `ctrl+shift+l` |
 | `go_on` | Go on with what the last copy or move did not finish | `g f` | `ctrl+alt+g` |
 | `pause` | Pause the file operation that is running, or let it go on | `ctrl+z` | `ctrl+alt+p` |
-| `stop` | Stop the file operation that is running | `ctrl+c` | `shift+esc` |
-| `cancel` | Clear one thing: the search, then the marks, then what was copied or cut | `esc` | `esc` |
+| `stop` | Stop the file operation that is running; with none, the newest program a plugin left running | `ctrl+c` | `shift+esc` |
+| `cancel` | Clear one thing: the search, then the filter, then the marks, then what was copied or cut | `esc` | `esc` |
 | `quit` | Quit | `q` | `ctrl+q` |
 | `choose` | When picking for another program: choose this | `ctrl+enter` | `ctrl+enter` |
 | `next_filter` | When picking for another program: show the next file type | `alt+f` | `alt+f` |
@@ -167,6 +167,8 @@ Some keys belong to what is on screen and cannot be rebound.
 | A menu | `j` `k` or the arrows move (`tab` moves down), `enter`, `l`, `right` or `space` chooses, any other key puts it away |
 | Properties | `h` `j` `k` `l` or the arrows move over the nine switches, `tab` goes to the next, `space` or `x` changes the one the keyboard is on, `esc`, `enter`, `q` or `n` closes |
 | Bulk rename | `tab` moves between "Find" and "Replace", `enter` renames, `esc` leaves |
+| The list of what an operation failed on (`g r`), and what a plugin's program printed | `j` `k` or the arrows scroll; `space` or `pagedown`, and `pageup`, by the page; `g` or `home`, `G` or `end`, to either end; `y` copies the text; `q` or `esc` closes; `ctrl+c` stops a program that is still running |
+| The "Connect to:" prompt | `up` and `down` go through the servers connected to before |
 | After `m` or `'` | the letter or digit itself; `esc` leaves |
 
 ## Changing keys

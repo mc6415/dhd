@@ -12,7 +12,8 @@ come up when one is needed.
 ### What is listed
 
 The sidebar has a "Drives" section when there is anything to show in it. Removable drives come
-first, then other filesystems. Each is named by its label; failing that, by the drive's model.
+first, then other filesystems. Each is named by its label; failing that, by the partition's label, then the drive's model,
+then the device's name (`sdb1`).
 
 | Listed | Not listed |
 | --- | --- |
@@ -43,7 +44,7 @@ Right-click a drive in the sidebar:
 | Drive | Menu |
 | --- | --- |
 | mounted | Open, Open in a new tab, Eject (or Unmount, for one that does not unplug), Properties |
-| not mounted | Mount and open |
+| not mounted | Mount and open (a phone or a camera: Open) |
 
 Eject is offered for the same drives that have the button beside them. A server's menu has
 Open, Open in a new tab, Properties, and Disconnect where DHD can take the connection down.

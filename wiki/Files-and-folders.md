@@ -39,8 +39,8 @@ A marked row shows a tick in place of its icon. The status bar counts the marks 
 sizes of the marked files ("3 marked (1.2 MiB)"); folders are not added up. Marks belong to the
 pane they were made in, and going to another folder drops them.
 
-`esc` clears one thing at a time: first a search highlight, then the marks, then whatever is
-waiting to be pasted.
+`esc` clears one thing at a time: first a search highlight, then a filter, then the marks,
+then whatever is waiting to be pasted.
 
 ## Copy, cut, paste
 
@@ -199,18 +199,22 @@ is refused until it is put right. Names can be swapped or shifted along (`a` to 
 The trash is your desktop's: what DHD trashes shows up in other file managers' trash, and theirs
 in DHD's. `u` straight after brings a trashed thing back.
 
+In [Recent](Getting-around.md#recent-in-the-sidebar), the list of files opened lately, the
+same two keys only leave a file out of the list: the file stays where it is. Nothing is
+pasted, made, renamed or cut there either.
+
 ### Looking in the trash
 
-`g b` (`ctrl+shift+b`) goes to the trash, and so does "Trash" at the foot of the sidebar. It is
-one list of everything in the trash of every drive, shown under the names the things had. It is
+`g b` (`ctrl+shift+b`) goes to the trash, and so does "Trash" at the foot of the places in the
+sidebar. It is one list of everything in the trash of every drive, shown under the names the things had. It is
 an ordinary file list: you can sort it, search it, mark things and see them in the preview. For
 the item under the cursor the status bar says where it was and when it went.
 
 | Keys | Does, in the trash |
 | --- | --- |
 | `R` / `ctrl+shift+r` | put back where it was |
-| `d` or `D` | delete for good, after asking |
-| `y` | copy, to paste somewhere else |
+| `d` or `D` / `delete` or `shift+delete` | delete for good, after asking |
+| `y` / `ctrl+c` | copy, to paste somewhere else |
 | `g X` / `ctrl+shift+delete` | empty the trash, after asking. This one works from any folder |
 
 Something cannot be put back while its old place is taken by something of the same name; DHD
@@ -249,7 +253,7 @@ DHD remembers the last twenty operations of this run. Doing something new emptie
 it since.
 
 **An undo that is stopped is not used up.** Putting a big folder back from another drive
-takes as long as moving it there did, and `ctrl+c` stops it as it stops anything. What it had
+takes as long as moving it there did, and `ctrl+c` (`shift+esc`) stops it as it stops anything. What it had
 put back by then stays put back, and can be redone; what it had not got to is still there to
 undo, with `u` again. The same goes for a redo.
 
@@ -345,7 +349,7 @@ the archive.
   an unpacked copy.
 - `.jar`, `.iso`, `.deb` and `.rpm` files are archives that are something else first: a
   program, a disc, a package. `enter` on one opens it as your desktop would. "Look inside" in
-  its menu (right click, or `g m`) goes into it.
+  its menu (right click, or `g m` / `shift+f10`) goes into it.
 - An archive is read through once to list it, which for a large `.tar.gz` takes a moment the
   first time. One that takes more than a minute is given up on: extract it.
 - When another program asks DHD for a file ([File dialogs](File-dialogs.md)), `enter` on an
@@ -366,7 +370,7 @@ empty folder it is the folder itself.
 
 | Line | Says |
 | --- | --- |
-| Kind | file, folder, a link to a file or a folder, or a link to something that is not there |
+| Kind | file, folder, a link to a file or a folder, a link to something that is not there, or "Not a file" for a device, a socket or a pipe |
 | Leads to | for a link, where it points |
 | In | the folder it is in |
 | Size | a file's size. For a folder the line is "Holds": the sizes of everything inside added up, and how many files and folders that is |
@@ -419,7 +423,7 @@ against, for what is marked or under the cursor.
 
 A big file takes as long as reading it does: it is a job like any other, with a bar, and it
 can be [paused](#pausing) and [stopped](#stopping). A folder has no checksum; mark the files
-in it.
+in it. Nor has a device, a socket or a pipe: "only a file has a checksum".
 
 ## As administrator
 
@@ -449,7 +453,8 @@ What to know:
   deletes the copy for good.
 - **Replacing deletes what was there.** A paste told to replace what is in the way is done as
   administrator too, and the question says so: what is replaced is not put in the trash, it
-  is gone, and undo does not bring it back.
+  is gone, and undo does not bring it back. What is there already with the same size and
+  date as what would replace it is left as it is.
 - **What it makes belongs to the administrator**, as anything made in such a folder does.
 - **The password is remembered for about five minutes**, by your desktop, for the DHD window
   that asked. DHD does not see it and keeps nothing. This needs DHD's rule for polkit, which
@@ -500,8 +505,8 @@ For each job it says what is being done and where to, the file it is on, how far
 is, how fast it is going and how long is left. It shows the newest four, and how many more
 there are. It never takes the keyboard: go on browsing, and it goes when the last job ends.
 
-- **The bar and the percentage** are a share of the bytes for a copy, or a move to another
-  drive: what there is to copy is added up before the first file is. For anything else they
+- **The bar and the percentage** are a share of the bytes for a copy, a move to another
+  drive, or a checksum: what there is to read is added up before the first file is. For anything else they
   are a share of the items: 10 of 40 deleted is 25%.
 - **A piece of the bar going from side to side** means there is no telling: one archive being
   unpacked, one big folder being deleted. A copy from a server or a phone has it too when it
@@ -531,7 +536,7 @@ by the desktop too, so there is always somewhere to see how it is going:
   has actions. When the job ends it is replaced by what came of it.
 
 Once the desktop is showing a job it goes on doing so until the job ends, wherever DHD's
-window is by then. The stop button there does what `ctrl+c` does here.
+window is by then. The stop button there does what `ctrl+c` (`shift+esc`) does here.
 
 This is the one thing in the file manager's day that needs a program kept on the desktop's
 bus, so it is done by `dhd-portal`, started as `dhd-portal --progress` the first time there
@@ -561,10 +566,11 @@ copy is slowing down something else that wants the drive or the network for a mi
 - It waits where it is, in the middle of a file if that is where it was. Nothing is undone
   and nothing is left to tidy: let go on, it carries on from the same byte.
 - The panel and the status bar say "paused" and give no speed.
-- Extracting and compressing pause too, and so does what is done as administrator.
-- A paused job can be stopped (`ctrl+c`); it stops as any other does.
+- Extracting and compressing pause too, and so do undo and redo, renaming several at once,
+  checksums, and what is done as administrator.
+- A paused job can be stopped (`ctrl+c` / `shift+esc`); it stops as any other does.
 - While anything is paused the lists do not bring themselves up to date, as while anything
-  runs. `ctrl+r` does it by hand.
+  runs. `ctrl+r` (`f5`) does it by hand.
 - DHD does not quit with a job paused, as it does not with one running: let it go on, or
   stop it.
 
@@ -579,7 +585,8 @@ thing it failed on and why, in the status bar, and carries on with the others.
 The status bar has room for the first thing that went wrong. `g r` (`ctrl+shift+l`) lists
 all of them, each with why: what failed, what was left out of a folder, and what was left
 part-made. It is read as the output of a program is (`j` `k` to move, `y` to copy it, `esc`
-to put it away) and is kept until another operation leaves something undone.
+to put it away) and is kept until another operation leaves something undone, or a checksum
+is worked out.
 
 - **A file is all there or not there.** One that was part-written when it went wrong is taken
   away again, so nothing under a file's name is ever less than the file.

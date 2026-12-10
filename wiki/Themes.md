@@ -284,7 +284,7 @@ DHD tells you in the status bar and carries on. There are two kinds of mistake:
 For example:
 
 ```
-mine.css:12: .sidbar: there is no part called .sidbar. There are: button, close, …
+mine.css:12: .sidbar: there is no part called .sidbar. There are: bar, button, close, …
 ```
 
 Custom properties of your own are never complained of.

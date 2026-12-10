@@ -169,7 +169,8 @@ dist/portal.sh disable
 dist/portal.sh status
 ```
 
-This gives the Open and Save dialogs of other programs to DHD, for the desktop you are in.
+This gives the Open and Save dialogs of other programs to DHD, for the desktop you are in
+(and for niri, if it is installed), or for the desktops you name after `enable`.
 Programs that ask the desktop for a dialog (Firefox, Chromium and others) then get a DHD
 window to choose in. [File dialogs](File-dialogs.md) has the details and the limits.
 
@@ -236,7 +237,7 @@ given with `--state-dir`). Each is a small text file and can be deleted at any t
 | `servers` | the addresses of servers you connected to, without passwords |
 | `letters` | the folders given a letter |
 | `sorts` | the sort order chosen for a folder |
-| `views` | the folders switched to a grid, or to a list |
+| `views` | the folders switched to a grid, or to a list, and the size the grid's icons were last set to |
 | `open-with` | the applications last chosen in "open with" |
 | `recent-files` | the files opened from DHD, for the list of files opened lately |
 | `recent-forgotten` | the files you asked to have left out of that list, and when |
@@ -250,7 +251,9 @@ not to a folder of DHD's own.
 
 Files you look at or open from inside an archive are unpacked into `~/.cache/dhd/unpacked/`,
 in a folder for each run of DHD that is emptied when that run ends (what a crash leaves is
-cleared at the next start). Nothing else is cached there.
+cleared at the next start). The theme editor keeps its sample window's pretend folders in
+`~/.cache/dhd/theme-editor/` the same way, for as long as it runs. Nothing else is cached
+there.
 
 The pictures the grid shows are kept in `~/.cache/thumbnails`, the desktop's shared store.
 It belongs to every program that uses it, so uninstalling DHD leaves it alone.

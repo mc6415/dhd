@@ -14,9 +14,13 @@ Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best
 - **Themes are small CSS files**: a few colours to begin with, rules for any part of the window
   when you want more. Thirteen come built in, and by default DHD follows your desktop's colours
   (Matugen and the like) with no setup.
-- **Lua plugins** add commands, previewers, places in the sidebar and items in the menus.
-- **Finding things**: fuzzy file finding, search inside files, frecency jumping, a filter on
-  names, a command palette.
+- **Lua plugins** add commands, previewers, places in the sidebar, items in the menus and
+  letters beside entries (git's `M` and `?`, say).
+- **Finding things**: fuzzy file finding, search inside files, frecency jumping, the files
+  opened lately, a filter on names, a command palette.
+- **Careful with files**: undo and redo, a long copy that can be paused, stopped and gone on
+  with after a full disk, a list of all that an operation left out, SHA-256 checksums, and a
+  comparison of two folders side by side.
 - **Room to work**: tabs, split panes, Miller columns, a grid of thumbnails, previews of text, code, pictures, PDFs,
   video and archives.
 - **Part of the desktop**: drives and servers, the trash, drag and drop, a clipboard shared with
@@ -101,8 +105,8 @@ cargo build --release
 
 Doing what was refused as administrator needs polkit (`pkexec`) and a polkit agent;
 `dist/admin-policy.sh enable` has the password remembered for a few minutes.
-Preview extras, all optional: `ffmpegthumbnailer` (video), `pdftoppm` (PDF), `bsdtar`
-(archives). Drives need UDisks2; network places need gvfs or kio-fuse, and so do phones and cameras
+Extras, all optional: `ffmpegthumbnailer` (video previews), `pdftoppm` (PDF previews), `bsdtar`
+(extracting, compressing and looking inside archives, and their previews). Drives need UDisks2; network places need gvfs or kio-fuse, and so do phones and cameras
 (kio-extras with kio-fuse, or gvfs-mtp).
 
 ## Install
@@ -166,8 +170,10 @@ Press `:` for the command palette: it lists every action with its keys. The vim 
 | `t`, `ctrl+w`, `]` or `g t`, `[` or `g T` | new tab, close tab, next, previous |
 | `w`, `tab`, `g =` | split the view, switch pane; mark what the two panes do not have alike |
 | `.`, `, p` | show hidden files; show or hide the preview pane |
-| `ctrl+r`, `ctrl+c`, `ctrl+z` | refresh; stop the file operation that is running; pause it, or let it go on |
-| `g r`, `g f` | read all that the last operation failed on or left out; go on with a copy that could not finish |
+| `, g`, `+`, `-` | show this folder as a grid of icons, or as a list again; bigger and smaller icons |
+| `ctrl+r`, `ctrl+c`, `ctrl+z` | refresh (both panes of a split); stop the file operation that is running; pause it, or let it go on |
+| `, o` | show or hide the list of running operations |
+| `g r`, `g f` | read all that the last operation failed on or left out; go on with a copy or a move that could not finish |
 | `, n` `, s` `, m` `, r` | sort this folder by name, size, date; reverse. It is remembered |
 | `T` | choose a theme |
 | `q` | quit |
@@ -193,7 +199,7 @@ The trash is a place in the sidebar. It lists what is in every drive's trash und
 the things had, and says where the one under the cursor was. There `R` puts things back and `d`
 deletes them for good, after asking.
 
-A right click on a file, on the empty part of a list, or on a folder in the sidebar brings up a
+A right click on a file, on the empty part of a list, or on a folder, drive or server in the sidebar brings up a
 menu of what can be done there, each item with its key. A click with `ctrl` held marks or
 unmarks the row, and one with `shift` marks everything from the cursor to it.
 
@@ -352,15 +358,16 @@ local name = dhd.prompt("Name:", "untitled")   -- nil if escape was pressed
 local kind = dhd.pick("Kind:", { "note", "script" })
 ```
 
-A plugin can also be told when the folder in front changes, when the cursor moves, a file is
-opened or an operation ends; put text in the status bar; mark files; and add folders to the
+A plugin can also be told when the folder in front changes or is read again, when the cursor
+moves, a file is opened or an operation ends; put text in the status bar and letters beside
+entries (`dhd.tag`); mark files; and add folders to the
 sidebar, among your places or under a heading of its own (`dhd.place { group = "Work", … }`).
 A plugin can leave a program running, too: a build, a sync, anything that takes a while. It
 is listed with the file operations that are running, it can be stopped, and what it prints
 can be read as it comes (`dhd.job`).
 
-`examples/plugins/` has six to copy: `example.lua` (copy a name, a database previewer, and the
-whole API in a comment), `terminal.lua` (a terminal here, as a plugin: DHD has its own on
+`examples/plugins/` has six to copy: `example.lua` (copy a name, a database previewer, and every
+function named in a comment), `terminal.lua` (a terminal here, as a plugin: DHD has its own on
 `g s`), `templates.lua` (a new file from `~/Templates`, on `g n`), `git-branch.lua` (the git
 branch in the status bar), `git-status.lua` (git's `M`, `A` and `?` beside the entries) and
 `claude.lua`: press `g a`, ask

@@ -29,7 +29,7 @@ mode = "dual"
 
 The file is checked for changes about once a second. Save it and the open window takes the
 new settings, and says "Config reloaded" in the status bar. Two things wait for the next
-start: everything under `[window]`, and turning `drag_and_drop` off.
+start: `decorations` under `[window]`, and turning `drag_and_drop` off.
 
 ### When there is a mistake
 
@@ -119,7 +119,8 @@ over those too.
 
 ## `[window]`
 
-Read when the window opens: changes here wait for the next start.
+`buttons` and `corner_radius` take effect when the file is saved. `decorations` is asked of
+the desktop when the window opens, so the desktop's title bar comes or goes at the next start.
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
@@ -191,7 +192,7 @@ Your own bindings on top of the preset. Each line is a key sequence and the acti
 
 - A key is a character (`j`, `G`, `.`) or a name: `enter`, `esc`, `backspace`, `delete`,
   `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `f1` to
-  `f12`. Put `ctrl+`, `alt+` or `shift+` in front. The keys of a sequence are separated by
+  `f24`. Put `ctrl+`, `alt+` or `shift+` in front. The keys of a sequence are separated by
   spaces.
 - The action is one of the action names, a plugin command's name, or `"none"` to remove what
   the preset binds there.

@@ -14,6 +14,9 @@ file manager would start. DHD does this through the desktop's opener (`xdg-open`
 The status bar says "Opened …" when the file has been handed over. DHD does not wait for the
 application and does not change which application is the default.
 
+What is opened, here or with "open with", and a program that is run, is noted for the list of
+files opened lately; see [Getting around](Getting-around.md#files-opened-lately).
+
 On a folder, the same keys go into it. On an archive they go into it too, as if it were a
 folder: see [Looking inside an archive](Files-and-folders.md#looking-inside-an-archive).
 "Open with" still starts the application for archives.
@@ -138,9 +141,9 @@ The pane on the right shows the item under the cursor. At the top are its name a
 | --- | --- |
 | Kind | file, folder, link, or link to folder |
 | Contains | folders: how many items |
-| Size | files |
+| Size | files; folders, once [their sizes are added up](Getting-around.md#folder-sizes) |
 | Picture | pictures: width × height |
-| Modified | everything |
+| Modified | everything. In Recent it reads "Opened": when the file was last opened |
 | Mode | everything: the permissions, as `ls -l` writes them |
 | Target | links: where they point |
 

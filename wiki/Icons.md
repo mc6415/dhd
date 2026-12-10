@@ -10,7 +10,7 @@ is used. A folder's icon takes the accent, a marked row's the marked colour, the
 muted colour. A theme can change those tints with rules for `.files .row .icon` and
 `.sidebar .row .icon`; see the [Theme reference](Theme-reference.md).
 
-There are 26, each with a name:
+There are 28, each with a name:
 
 | Name | Used for |
 | --- | --- |
@@ -91,7 +91,7 @@ What changes and what does not:
 | --- | --- |
 | files, by the kind of file the name says it is | the arrows in the header |
 | folders | the window's buttons |
-| Home, Desktop, Documents, Downloads, Music, Pictures, Videos, Trash | the tick on marked rows |
+| Home, Desktop, Documents, Downloads, Music, Pictures, Videos, Recent, Trash | the tick on marked rows |
 | drives and servers | the eject button |
 
 Where the theme has no icon for something, DHD's own is used for it.
@@ -104,8 +104,9 @@ DHD reads the name from your desktop's settings:
 - GTK: `gtk-icon-theme-name` under `[Settings]` in `~/.config/gtk-4.0/settings.ini`, then
   `~/.config/gtk-3.0/settings.ini`.
 
-On KDE the KDE file is asked first; elsewhere the GTK ones are. If none names a theme that is
-installed, `breeze` is tried, then `Adwaita`.
+On KDE the KDE file is asked first; elsewhere the GTK ones are. The first of them that names
+a theme decides. If that theme is not installed, or none names one, `breeze` is tried, then
+`Adwaita`.
 
 Themes are looked for in `~/.local/share/icons`, `~/.icons`, and the `icons` folder of each
 entry in `$XDG_DATA_DIRS` (`/usr/local/share` and `/usr/share` when that is not set). A theme

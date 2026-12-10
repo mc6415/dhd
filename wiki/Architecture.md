@@ -3,13 +3,13 @@
 For someone who wants to change DHD: how the code is laid out, how the window works, where each
 kind of thing lives, and how to test a change. For using DHD, start at [Home](Home.md).
 
-## The five crates
+## The six crates
 
 A Cargo workspace, 2024 edition, all `GPL-3.0-or-later`.
 
 | Crate | What it is | Depends on |
 | --- | --- | --- |
-| `dhd-core` | The file model and everything done to files: listing, sorting, copy/move/trash, undo, archives, drives, servers, previews, properties, searching inside files, fuzzy matching, frecency, the applications that open a file, icon themes | no other DHD crate, and no UI toolkit |
+| `dhd-core` | The file model and everything done to files: listing, sorting, copy/move/trash, undo, archives and looking inside them, drives, servers, phones and cameras, previews, thumbnails, properties, folder sizes, comparing two folders, checksums, requests for the administrator's helper, searching inside files, fuzzy matching, frecency, the applications that open a file and running programs, icon themes | no other DHD crate, and no UI toolkit |
 | `dhd-config` | The config file, the keymap, themes and the theme rule engine | no other DHD crate, and no UI toolkit |
 | `dhd-plugin` | The Lua plugin host | only `mlua`, `serde_json` and `libc` |
 | `dhd` | The window: the `dhd` program, built on iced. The theme editor is the same program under another name (`dhd-theme`) | the three above |
@@ -58,7 +58,7 @@ change it, and a function that draws it.
 | `app.rs` | `App` (the state), `Message`, `update`, `subscription`, and everything an action does |
 | `view.rs` | `App::view`: the whole window, drawn from the state |
 | `browser.rs` | `Browser`, the state of one file list, and `Tab`, which holds one or two |
-| `picker.rs` | The floating fuzzy list: command palette, file finder, lines found inside files, folder jumper, "open with", theme picker, plugin choices |
+| `picker.rs` | The floating fuzzy list: command palette, file finder, lines found inside files, folder jumper, files opened lately, drives and places, "open with", theme picker, plugin choices |
 | `previewer.rs` | The preview pane's state and a few recent previews |
 | `pick.rs` | Picking for another program (`--pick`) |
 | `style.rs` | The theme as iced colours, fonts and sizes |
@@ -69,6 +69,14 @@ change it, and a function that draws it.
 | `blur.rs` | Asking the compositor to blur what shows through a see-through window, also by hand |
 | `theme_editor.rs` | The theme editor (`dhd-theme`): its controls, and the sample window beside them |
 | `clip.rs` | Files on the desktop's clipboard, to and from other file managers |
+| `recent.rs` | The files opened lately: the desktop's `recently-used.xbel`, DHD's own list, and what was left out of them |
+| `errand.rs` | A program a plugin left running (`dhd.job`): how it is doing, what it has printed, the keys its output answers to |
+| `outside.rs` | Running operations shown by the desktop while the window is out of sight, through `dhd-portal --progress` |
+| `notice.rs` | A notification when something long has finished out of sight (`notify-send`) |
+| `film.rs` | Tests only: the moving pictures for the README, drawn without a window |
+
+The tests are in `app/tests.rs` and `theme_editor/tests.rs`; `theme_editor/sample.rs` is the
+editor's sample window.
 
 ### State, messages, update
 
@@ -80,7 +88,8 @@ an operation that ended, a timer tick. `App::update` takes one and returns a `Ta
 anything that has to happen off the UI thread.
 
 A key press goes: iced event → `on_event` → `Message::Key` → `on_key`, which turns it into a
-`Chord`, lets whatever is on top (a menu, the properties, the picker, a prompt) have it first,
+`Chord`, lets whatever is on top (a menu, the properties, the picker, a prompt, what a plugin's
+program has printed) have it first,
 and otherwise
 asks the keymap. The keymap answers with an `Action` or a plugin command, a "more keys to
 come", or nothing. `App::run(action)` is the one place every action is carried out, whether it
@@ -102,10 +111,12 @@ picking bar (in picking mode), the status bar.
 
 Everything that floats is a layer in a `Stack` over that base, pushed in `view()`:
 
+- the panel of running operations (`jobs_panel`), under everything that asks for an answer;
 - the picker, or else the dialog for the prompt that is up (bulk rename, running a program, a
   paste that clashes);
 - the key hints;
 - the properties (`App::props`);
+- what a plugin's program has printed, or what an operation failed on (`App::reading`);
 - the menu;
 - the resize grips at the window's edges, when DHD draws its own frame.
 
@@ -123,6 +134,8 @@ A new overlay is a new layer there and a field on `App` that says it is up. Shor
   theme's files, the folders on screen and the list of drives for changes. There is no inotify:
   each check is a `stat`;
 - a tick every 200 ms while an operation runs, to redraw its progress;
+- a tick every 80 ms while a plugin's program runs (`Message::PluginNews`), to take in what it
+  has printed;
 - what is dropped on the window, when drag and drop is on.
 
 `on_event` is a plain function pointer, so it cannot see the app. Where the mouse is and where
@@ -134,14 +147,15 @@ mouse sends no message and redraws nothing.
 Nothing that touches the disk for more than a moment runs on the UI thread.
 
 An operation is an `Op` (`app.rs`): `Copy`, `Move`, `Trash`, `Delete`, `Rename`, `BulkRename`,
-`NewDir`, `NewFile`, `Extract`, `Compress`, `PutBack`, `Purge`, `Undo`, and so on.
+`NewDir`, `NewFile`, `Extract`, `Compress`, `PutBack`, `Purge`, `Undo`, `Checksum`, and so on.
 `App::spawn(op)`:
 
 1. makes a `Job` with a fresh `Arc<Control>` and pushes it on `App::jobs`;
 2. runs `op.run(&control, bin)` in `tokio::task::spawn_blocking`;
 3. returns a `Task` that ends in `Message::OpDone(OpDone)`.
 
-`Op::run` calls into `dhd-core` (`ops`, `archive`, `bulk`, `undo`), which returns a `Report`:
+`Op::run` calls into `dhd-core` (`ops`, `archive`, `inside`, `bulk`, `undo`, `checksum`,
+`elevated`), which returns a `Report`:
 what was done, made, moved, replaced, skipped, and what failed and why. `Op::run` reduces that
 to an `OpDone`: the status-bar message, whether it is an error, where to put the cursor, and
 the `Undo` step that would take it back.
@@ -154,6 +168,17 @@ it would stop at (within a file, every chunk) until `resume()`; the operation as
 is paused with `SIGSTOP`, and the administrator's helper is sent `pause` and `resume` lines.
 A copy first adds up what it has to write (`ops::weigh`) and puts that in too, and says which
 file it is on.
+
+A name that is taken is settled by a `Clash`: `KeepBoth`, `Replace`, `Skip`. A copy or a move
+that stopped or failed part-way says in `Report::begun` which pairs it had started on; the app
+keeps them (`OpDone`'s `unfinished`), and `go_on` hands them to `ops::finish_copies` or
+`finish_moves`. Going on never replaces twice: `Clash::going_on()` turns `Replace` into
+`ReplaceUnlike`, which leaves alone what is already there with the same size and date.
+
+Two folders in the window are not folders on the disk: the trash, and Recent (`App::is_recent`),
+a list of files with their real paths shown in an empty folder of DHD's own. Each is listed its
+own way in `App::list_in`, and the actions that make no sense there are refused where they are
+dispatched.
 
 Five times a second while anything runs, `Message::Progress` redraws, and `App::tick_jobs`
 notes each job's byte count; its speed is the change over the last five seconds (`rate`), and
@@ -184,7 +209,9 @@ mounting a drive and running a plugin all go the same way: `Task::perform` aroun
 `the_bin()` in `app.rs` picks by `cfg(test)`. Everything that trashes takes a `&dyn Bin`.
 
 An operation that can be taken back leaves an `Undo`: `Discard` (things it made go to the bin),
-`MoveBack` (things it moved go back) or `Restore` (things it binned come out). **Undoing never
+`MoveBack` (things it moved go back), `Restore` (things it binned come out), `Swap` (both: what
+an extract made goes to the bin and the archive it binned comes out) or `AsAdmin` (a request
+for the helper). **Undoing never
 removes anything for good**: what was made goes to the trash. The app keeps the last twenty
 steps, and each undo leaves the step that redoes it.
 
@@ -261,7 +288,8 @@ answers, so the window always calls it from `spawn_blocking`.
 While a plugin file loads, it registers commands, previewers, event handlers and sidebar places
 through the global `dhd` table (`api.rs`). Later the window asks the host to run a command, and
 gets back a list of `Effect`s: show a message, go to a folder, open a file, run an action, mark
-entries, put text in the status bar, ask a question. A previewer gives back a `Custom` preview.
+entries, go to an entry, put text on the clipboard, put text in the status bar or letters
+beside entries, show what a program has printed, ask a question. A previewer gives back a `Custom` preview.
 **Plugins never touch the window**; `App` applies the effects.
 
 A command that asks a question (`dhd.prompt`, `dhd.pick`) is a Lua coroutine that yields. The
@@ -312,7 +340,9 @@ and the pointer is not the window's while something is dragged over it. Which pa
 the window's width and the layout (`App::pane_at`), the same sums that size the columns. Which
 row comes from where the rows begin (`App::list_top`: the header, the tab bar when there is one,
 a split pane's title, the column titles), the list's scroll offset and the row height
-(`App::row_at`). `App::landing` puts the two together into a folder to drop into, or nothing.
+(`App::entry_at`, which knows the grid's cells too). `App::landing` tries the lines of the
+sidebar first (`App::place_at`), then puts the two together into a folder to drop into, or
+nothing.
 Change the layout of `view()` above the rows and `list_top` has to follow; the ignored test
 `renders_screenshots_of_a_drop_onto_a_folder` draws the result to check by eye.
 
@@ -440,6 +470,10 @@ This is a rule, not a habit. Under `cfg(test)` the app's ways out are replaced:
 | Drives and servers | the pretend ones in `MOUNTABLE` and `CONNECTABLE`; ejections noted in `EJECTED` |
 | The desktop's colours, applications and icon themes | files inside the test's folder (`Args::gtk_css`, `apps`, `icons`) |
 | The compositor | none: `ask_for_dnd` does nothing |
+| Notifications | noted in `NOTIFIED` |
+| The desktop's view of running operations | the lines are noted in `TOLD_DESKTOP`; `DESKTOP_LISTENS` says whether anyone is there |
+| Doing something as administrator | the request is noted in `ASKED_AS_ADMIN`, and done in the test's own process if the test stands for an administrator who says yes |
+| The desktop's list of recent files, the thumbnail store, the cache | files and folders inside the test's folder (`Args::recent`, `thumbs_dir`, `cache_dir`) |
 
 `dhd-portal`'s tests talk to its services over a socket pair of their own, never the session
 bus, with a shell script standing in for `dhd`.

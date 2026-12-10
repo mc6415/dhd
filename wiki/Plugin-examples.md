@@ -1,6 +1,6 @@
 # Plugin examples
 
-A walk through the five plugins in `examples/plugins/`, then some short recipes to copy. For
+A walk through the six plugins in `examples/plugins/`, then some short recipes to copy. For
 the functions they use, see the [Plugin API](Plugin-API.md).
 
 To try an example, copy it into your plugins folder. It loads within a second:
@@ -12,7 +12,7 @@ cp examples/plugins/git-branch.lua ~/.config/dhd/plugins/
 
 | File | What it adds | Shows how to |
 | --- | --- | --- |
-| `example.lua` | a "copy name" command; a preview of SQLite databases | write a command and a previewer; the whole API is listed in its opening comment |
+| `example.lua` | a "copy name" command; a preview of SQLite databases | write a command and a previewer; every function is named in its opening comment |
 | `terminal.lua` | a terminal in the folder being shown, on `g S` | start a program and not wait for it |
 | `templates.lua` | a new file from a template, on `g n` | ask the user two questions in a row |
 | `git-branch.lua` | the git branch in the status bar | act without being asked, on an event |
@@ -76,7 +76,8 @@ dhd.previewer {
 }
 ```
 
-It shows all four things a previewer can answer with:
+It shows three of the things a previewer can answer with (the others are a plain string and
+`{ image = path }`):
 
 - `dhd.exec` gives `nil` and a reason when the program is not installed. The previewer turns
   that into a `message`, so the preview pane says what to install.
@@ -331,7 +332,7 @@ folder in `config_dir` and the plugin hands it over, to the sign-in and the term
 local config_dir = os.getenv("HOME") .. "/.claude-work"
 ```
 
-If it says "this DHD is too old for claude.lua", the DHD that is running was built before
+If it says "this DHD (0.1.0) is too old for claude.lua", the DHD that is running was built before
 plugins could leave a program running: build and install it again (`dist/install.sh`), and
 start it afresh.
 

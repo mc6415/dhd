@@ -10,9 +10,10 @@ A plugin is a Lua 5.4 file. It can:
 
 - add **commands**, which you run from a key or from the command palette (`:`);
 - add **previewers**, which decide what the preview pane shows for some kinds of file;
-- be **told when things happen**: the folder changed, the cursor moved, a file was opened, an
-  operation finished;
-- put **text in the status bar** and **folders in the sidebar**.
+- be **told when things happen**: the folder changed or was read again, the cursor moved, a
+  file was opened, an operation finished;
+- put **text in the status bar**, **letters beside entries** and **folders in the sidebar**;
+- **run programs**, waited for or left running with what they print on show.
 
 A plugin never draws anything itself. It asks DHD for things ("show this message", "go to
 this folder") and DHD does them.
@@ -95,8 +96,9 @@ DHD looks at the plugins folder about once a second. When a plugin is added, rem
 saved, **all** the plugins are loaded again from scratch. Then:
 
 - the status bar says "Plugins reloaded", or the first thing that went wrong;
-- the sidebar places and status-bar text the old plugins put up are taken down, and the new
-  ones are told where they are (a `cd` event);
+- the sidebar places, status-bar text and letters beside entries the old plugins put up are
+  taken down, programs they left running are stopped, and the new ones are told where they
+  are (a `cd` event);
 - a question an old plugin was waiting on is put away.
 
 Only the plugin files themselves are watched: `name.lua` and `name/init.lua`. After changing
@@ -179,9 +181,9 @@ end)
 | `hover` | the cursor came to rest on another entry | |
 | `open` | a file was opened | `ctx.opened`, and `ctx.with` when an application was chosen for it |
 | `done` | a file operation finished | `ctx.message`, `ctx.failed` |
-| `refresh` | the folder in front was read again: something was added to it or taken from it, an operation finished, or you asked for `refresh` | |
+| `refresh` | the folder in front was read again: something was added to it or taken from it, an operation finished, what is shown of it changed (hidden files, a filter), or you asked for `refresh` | |
 
-Handlers run in the background, so a slow one delays its own result and nothing else. Two
+Handlers run in the background, so a slow one delays its own result and nothing else. Three
 things follow from that:
 
 - `hover` is told one at a time. Hold `j` down and the handler is called for where the cursor
@@ -329,5 +331,5 @@ Of several messages in one run, the last is the one left showing.
 ## See also
 
 - [Plugin API](Plugin-API.md): every function, with examples.
-- [Plugin examples](Plugin-examples.md): the five that come with DHD, and some recipes.
+- [Plugin examples](Plugin-examples.md): the six that come with DHD, and some recipes.
 - [Keys](Keys.md) and [Configuration](Configuration.md): binding commands.

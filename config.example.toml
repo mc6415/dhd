@@ -153,7 +153,8 @@ name = "auto"
 
 [window]
 # The window has no title bar: DHD's header is dragged to move it, its edges
-# to resize it. Changes here take effect the next time DHD starts.
+# to resize it. The buttons and the corners change when this is saved; the
+# desktop's title bar comes or goes the next time DHD starts.
 decorations = false   # true brings the desktop's title bar back
 # Buttons in the header: "auto" shows none where windows are tiled (niri,
 # sway, Hyprland), close alone on GNOME, and all three elsewhere. Or "none",
@@ -184,8 +185,10 @@ grid_icon_size = 96
 
 [sidebar]
 # The places at the top of the sidebar, in order. Left out, they are Home,
-# the desktop's usual folders and the root. "~" is the home folder; a place
-# without a name is listed under its folder's.
+# the desktop's usual folders, the root, Recent (the files opened lately) and
+# the trash. A list written here is taken as written: Recent and the trash
+# are not added to it. "~" is the home folder; a place without a name is
+# listed under its folder's.
 # places = [
 #   { name = "Home", path = "~" },
 #   { path = "~/Projects" },

@@ -4,7 +4,10 @@
 --
 -- The API is small and will change while DHD settles:
 --
---   dhd.command { name, title, key, run = function(ctx) ... end }
+--   dhd.version, dhd.plugin_dir               DHD's version, and the folder
+--       the plugins are in
+--   dhd.command { name, title, key, menu, run = function(ctx) ... end }
+--       `menu = true`, or a list of file endings, puts it in right-click menus
 --       ctx.cwd, ctx.hovered (may be nil), ctx.selected (a list), ctx.show_hidden
 --   dhd.previewer { name, extensions, names, preview = function(file) ... end }
 --       file.path, file.name, file.size
@@ -41,7 +44,7 @@
 --       in place of all under this name before; nil removes. See git-status.lua
 --   dhd.place { name, path, group }           a folder in the sidebar ("~" is
 --       home): with your places, or under a heading of its own with `group`
---   dhd.exec { "prog", "arg", cwd = ..., timeout = 5 }
+--   dhd.exec { "prog", "arg", cwd = ..., env = { NAME = "value" }, timeout = 5 }
 --       waits; returns { code, stdout, stderr }, or nil and a message
 --   dhd.spawn { "prog", "arg" }               starts it and does not wait
 --   dhd.job { "prog", "arg", title = ..., show = true,

@@ -183,7 +183,7 @@ Calls the function whenever the event happens. There are five events:
 | `"hover"` | the cursor came to rest on another entry | |
 | `"open"` | a file was opened | `ctx.opened`: the file. `ctx.with`: the application's name, when one was chosen with "open with"; otherwise `nil` |
 | `"done"` | a file operation finished | `ctx.message`: what the status bar says of it. `ctx.failed`: `true` if anything went wrong |
-| `"refresh"` | the folder in front was read again: something was added to it or taken from it, a file operation finished, or `refresh` was asked for | |
+| `"refresh"` | the folder in front was read again: something was added to it or taken from it, a file operation finished, what is shown of it changed (hidden files, a filter), or `refresh` was asked for | |
 
 Any other name is an error that lists the five.
 
@@ -197,7 +197,7 @@ end)
 
 Handlers are called in the order they were registered, and one that fails does not stop the
 rest. All the handlers of one event have two seconds between them. A handler may not ask
-questions. For how `cd` and `hover` results are dropped when you have moved on, see
+questions. For how `cd`, `hover` and `refresh` results are dropped when you have moved on, see
 [Events](Plugins.md#events).
 
 ### dhd.place
@@ -226,7 +226,7 @@ A path that has been added already is not added again.
 
 ## Ask DHD to do something
 
-These nine give nothing back. What they ask for is done **when the command ends or stops to
+These ten give nothing back. What they ask for is done **when the command ends or stops to
 ask a question**, in the order asked; see
 [Order of things](Plugins.md#what-a-plugin-can-and-cannot-do). They work from commands,
 event handlers and the functions of a [job](#dhdjob).
@@ -303,13 +303,14 @@ The names:
 
 | | |
 | --- | --- |
-| Moving | `cursor_down` `cursor_up` `cursor_top` `cursor_bottom` `page_down` `page_up` |
-| Going places | `open` `open_with` `open_folder_with` `parent_dir` `go_home` `go_to` `back` `forward` `devices` `places` `bookmark` `set_letter` `go_to_letter` `go_trash` `go_recent` `jump` `find_file` `find_in_files` `connect` `eject` `terminal` |
+| Moving | `cursor_down` `cursor_up` `cursor_top` `cursor_bottom` `page_down` `page_up` `cursor_left` `cursor_right` `left_or_parent` `right_or_open` |
+| Going places | `open` `open_with` `open_folder_with` `parent_dir` `go_home` `go_to` `back` `forward` `devices` `places` `bookmark` `set_letter` `go_to_letter` `go_trash` `go_recent` `jump` `recent` `find_file` `find_in_files` `connect` `eject` `terminal` |
 | Marking and the clipboard | `toggle_mark` `mark_all` `invert_marks` `mark_pattern` `yank` `cut` `paste` `paste_link` `copy_path` `copy_name` |
-| Changing files | `trash` `delete` `restore` `empty_trash` `undo` `redo` `rename` `new_dir` `new_file` `extract` `extract_to` `compress` |
-| The view | `toggle_hidden` `toggle_preview` `sort_name` `sort_size` `sort_modified` `sort_reverse` `refresh` `search` `search_next` `search_prev` `filter` `themes` `menu` `properties` `command_palette` |
-| Tabs and panes | `new_tab` `close_tab` `next_tab` `prev_tab` `toggle_split` `switch_pane` |
-| The rest | `stop` `cancel` `quit` `choose` `next_filter` |
+| Changing files | `trash` `delete` `restore` `empty_trash` `undo` `redo` `rename` `new_dir` `new_file` `extract` `extract_to` `extract_trash` `compress` `checksum` |
+| The view | `toggle_hidden` `toggle_preview` `toggle_grid` `grid_bigger` `grid_smaller` `sort_name` `sort_size` `sort_modified` `sort_reverse` `refresh` `search` `search_next` `search_prev` `filter` `themes` `menu` `properties` `command_palette` |
+| Tabs and panes | `new_tab` `close_tab` `next_tab` `prev_tab` `toggle_split` `switch_pane` `compare` |
+| Operations | `toggle_progress` `results` `go_on` `pause` `stop` |
+| The rest | `cancel` `quit` `choose` `next_filter` |
 
 ### dhd.clipboard
 
@@ -515,7 +516,7 @@ dhd.notify(#entries .. " things here")
 ### dhd.exec
 
 ```lua
-local out, problem = dhd.exec { program, argument, …, cwd = …, timeout = … }
+local out, problem = dhd.exec { program, argument, …, cwd = …, env = …, timeout = … }
 ```
 
 Runs a program, waits for it to end, and gives back what it printed.
@@ -729,8 +730,8 @@ told to the desktop as well, as a file operation is; see `notify` in
 local was_running = dhd.stop(job)
 ```
 
-Asks a job to stop, as `ctrl+c` in a terminal would, along with any programs it started
-itself. One that has not gone two seconds later is killed. Gives back whether there was a
+Asks a job to end, along with any programs it started itself: they are sent the signal to
+terminate (`SIGTERM`, what `kill` sends; not the `SIGINT` of `ctrl+c` in a terminal). One that has not gone two seconds later is killed. Gives back whether there was a
 job running under that number. `done` is called as for any other end, with
 `result.stopped` set.
 

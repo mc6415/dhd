@@ -22,9 +22,9 @@ From top to bottom:
 
 | Part | What it is |
 | --- | --- |
-| Header | Back, forward and up buttons, then the path of the folder you are in as a row of steps. Each step is a button. Your home folder shows as "Home" and the trash as "Trash". The header is also the title bar: drag it to move the window. |
+| Header | Back, forward and up buttons, then the path of the folder you are in as a row of steps. Each step is a button. Your home folder shows as "Home", the trash as "Trash" and the files opened lately as "Recent". The header is also the title bar: drag it to move the window. |
 | Tab bar | Only there once you have two tabs. |
-| Sidebar | Your places (Home, Desktop, Documents, Downloads, Music, Pictures, Videos, Root, Trash), then bookmarks, then drives and network locations when there are any. |
+| Sidebar | Your places (Home, Desktop, Documents, Downloads, Music, Pictures, Videos, Root, Recent, Trash), then bookmarks, then drives and network locations when there are any. |
 | File list | The folder's contents: name, size, date modified. A narrow list drops the date, then the size, so names stay readable. |
 | Preview | What the cursor is on: its kind, size, date and permissions, and under them the start of a text file, a picture, the names in a folder, and so on. |
 | Status bar | On the left, the last thing DHD did, or a question it is asking. On the right, the keys you have pressed so far and facts about the folder: how many items, how many marked, what is waiting to be pasted, free space. |

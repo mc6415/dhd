@@ -88,7 +88,7 @@ listed at all.
 | `enter` on a file | chooses that file (when saving: offers its name to save over) |
 | `ctrl+enter` | accepts: see below |
 | `alt+f`, or a click on the file type in the bar | shows the next file type the program offered |
-| `esc` | backs out one step: ends a search, then clears marks, then forgets what was copied or cut, then cancels the dialog |
+| `esc` | backs out one step: ends a search, then takes off a filter, then clears marks, then forgets what was copied or cut, then cancels the dialog |
 | the quit key (`q` in the vim keys), or the Cancel button | cancels |
 
 `ctrl+enter` and `alt+f` are the actions `choose` and `next_filter`, the same in both presets,
@@ -105,13 +105,18 @@ What accepting chooses:
   filled in and everything before the extension selected. A name cannot contain `/`: go to the
   folder first. If the name is taken it asks before going on. DHD writes nothing itself; it
   only tells the program where to save.
+- **Saving several files at once:** a program that has the names already asks only where.
+  It is the folder dialog, and the files go into the folder chosen under the program's names.
+- **From Recent** (`g L` / `ctrl+shift+h`) a file can be chosen like any other. Recent itself
+  is a list and not a folder, so it cannot be the folder chosen, and nothing is saved into
+  it: go to a folder first.
 
 When a program names no folder to start in, the dialog opens where that program last chose
 something, and failing that in your home folder. This is remembered for as long as
 `dhd-portal` keeps running, not across logins.
 
 If a copy or move you started inside the dialog is still running, the dialog does not close on
-it: it says what is running and stays.
+it: it says "Still working" and stays.
 
 ## From a script
 

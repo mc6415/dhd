@@ -13,8 +13,8 @@ with those and the command palette (`:`) is enough to get about.
 | --- | --- |
 | [Installing](Installing.md) | Building it, installing it, making it the default file manager |
 | [First steps](First-steps.md) | The window, moving about, the command palette, key hints |
-| [Getting around](Getting-around.md) | Tabs, two panes, search, filtering, finding text inside files, bookmarks, letters, sorting |
-| [Files and folders](Files-and-folders.md) | Marking, copy and paste, rename, trash, undo, archives, properties |
+| [Getting around](Getting-around.md) | Tabs, two panes and comparing them, search, filtering, finding text inside files, files opened lately, bookmarks, letters, sorting, the grid, folder sizes |
+| [Files and folders](Files-and-folders.md) | Marking, copy and paste, rename, trash, undo, archives, properties, checksums, doing it as administrator, long jobs: pausing, stopping, going on |
 | [Opening things](Opening-things.md) | Open with, running programs, a terminal here, previews |
 | [The mouse](Mouse.md) | Clicks, right-click menus, drag and drop |
 | [Drives and servers](Drives-and-servers.md) | USB drives, phones, SFTP and SMB |

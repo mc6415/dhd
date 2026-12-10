@@ -71,10 +71,10 @@ The tab bar is only there with two or more tabs. A new tab is made with `t` (`ct
 | Click a drive | goes to it. A drive that is not mounted (shown dimmed) is mounted first |
 | Click a network location | goes to it |
 | Click the eject button beside a drive or network location | unmounts or disconnects it; a removable drive is powered off as well |
-| Right-click a place or bookmark | brings up its menu |
+| Right-click a place, bookmark, drive or network location | brings up its menu |
 
-Drives and network locations have no right-click menu. See
-[Drives and servers](Drives-and-servers.md) for which of them get an eject button.
+See [Drives and servers](Drives-and-servers.md) for which drives and network locations get an
+eject button.
 
 With `[layout] mode = "miller"`, the column showing the parent folder is clickable too: click a
 folder in it to go there.
@@ -104,6 +104,7 @@ the arrows move along it and `enter` chooses.
 | Compress… | always |
 | Move to trash, Delete permanently | always |
 | What plugins offer | commands that asked to be in the menu of this kind of thing; see [Plugin API](Plugin-API.md#dhdcommand) |
+| SHA-256… | always, except when DHD is another program's dialog; see [Files and folders](Files-and-folders.md#checksums) |
 | Properties | always; see [Files and folders](Files-and-folders.md#properties) |
 
 A right click on a row that is **not marked** is about that row alone: the marks are dropped. A
@@ -119,27 +120,44 @@ Properties of this folder: of the folder the list shows, not of the row the curs
 
 ### In the trash
 
-On a row: Put back, Delete for good, Copy, Copy the path, Empty the trash. On the empty part:
-Empty the trash, Refresh.
+On a row: Put back, Delete for good, Copy, Copy the path to the clipboard, Empty the trash. On
+the empty part: Empty the trash, Refresh.
+
+### In Recent
+
+On a row: Open, Open with… (on a file), Go to where it is, Copy, Copy the path to the
+clipboard, Leave out of this list, Properties. On the empty part: Refresh. See
+[Getting around](Getting-around.md#recent-in-the-sidebar).
+
+### Inside an archive
+
+On a row: Open, Copy, Copy the path to the clipboard. On the empty part: Leave the archive,
+Refresh.
 
 ### On a place or bookmark in the sidebar
 
 Open, Open in a new tab, Properties. A bookmark also has Rename the bookmark…, Move up, Move
 down and Remove the bookmark; see [Getting around](Getting-around.md#bookmarks). The Trash has
-Empty the trash in place of Properties.
+Empty the trash in place of Properties, and Recent has only Open and Open in a new tab.
 
 ### On a drive or server in the sidebar
 
-A mounted drive: Open, Open in a new tab, Eject or Unmount, Properties. One that is not mounted:
-Mount and open. A server: Open, Open in a new tab, Disconnect, Properties. See
+A mounted drive: Open, Open in a new tab, Eject or Unmount (if it can be), Properties. One
+that is not mounted: Mount and open; a phone or a camera: Open. A server: Open, Open in a new
+tab, Disconnect (if DHD or the desktop connected it), Properties. See
 [Drives and servers](Drives-and-servers.md#the-menu).
 
 ## Lists and dialogs
 
 - In a list to pick from (the command palette, find, jump, themes, open with), click an item to
   choose it and click outside the list to close it.
-- In a dialog (run this program? already there?) click a button, or click outside the dialog
-  for "no".
+- In a dialog (run this program? already there? do it as administrator?) click a button, or
+  click outside the dialog for "no".
+- In the panel of running operations, the × beside one stops it, and a click on a program a
+  plugin left running shows what it has said.
+- The list of what an operation failed on (`g r`), like a plugin program's output, has
+  buttons to copy it and to close it, and to stop the program while it runs. A click outside
+  closes it.
 - In the properties, click one of the nine switches to change it, and "Close" or anywhere
   outside to put the dialog away.
 - When DHD is another program's Open or Save dialog, a bar above the status bar has the buttons
@@ -175,14 +193,15 @@ what is under the pointer when you let go:
 | Anywhere else (the preview, the header, the sidebar off its lines) | the folder of the list that has the keyboard |
 
 It is always a copy, never a move: a stray drop should not be able to take files away from
-where they were. The trash in the sidebar takes nothing, and nor does a drive that is not
-mounted.
+where they were. The trash and Recent in the sidebar take nothing, and nor does a drive that is
+not mounted.
 
 If a name is taken, the same dialog comes up as for a paste: keep both, replace, skip or cancel.
 Undo takes a drop back like any other copy.
 
-Two things are refused, with a note in the status bar: a drop while DHD is asking you something
-else, and a drop into the trash.
+Three things are refused, with a note in the status bar: a drop while DHD is asking you
+something else, a drop into the trash, and a drop into Recent, which is a list and not a
+folder.
 
 ### Within the window
 
@@ -211,8 +230,10 @@ move from a copy. Name clashes get the usual dialog, and `u` undoes the move or 
 
 A drop does nothing where it would change nothing: back on the list the drag started in (off
 its folders), on a pane showing the same folder, or on the row of a folder that is itself being
-dragged, since a folder cannot go into itself. Things cannot be dragged out of the trash to
-somewhere else in the window: put them back with `R`, or copy them with `y`.
+dragged, since a folder cannot go into itself. Things cannot be dragged out of the trash or
+out of Recent to somewhere else in the window: put them back with `R`, or copy them with `y`.
+(To another program they can.) What is inside an archive cannot be dragged at all: copy it
+out with `y`.
 
 Which row is under the pointer is worked out from the window's size and layout, not asked of
 the desktop, and has only been checked in drawings of the window so far. If the row that lights
