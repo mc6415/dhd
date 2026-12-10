@@ -54,6 +54,10 @@ pub struct Errand {
     pub stopping: bool,
     /// The end of what it says is kept in sight as more comes.
     pub follow: bool,
+    /// For the account of one of DHD's own operations, which is kept to be
+    /// read as a program's output is: what is said of it in place of how
+    /// it ran, such as "2 failed, 5 left out".
+    note: Option<String>,
 }
 
 impl Errand {
@@ -69,9 +73,37 @@ impl Errand {
             took: None,
             stopping: false,
             follow: true,
+            note: None,
         };
         errand.add(&text);
         errand
+    }
+
+    /// All that one of DHD's own operations left out or failed on, to be
+    /// read as a program's output is. No plugin knows of it, and it was
+    /// over before it was written.
+    pub fn account(id: u64, title: String, note: String, text: &str, failed: bool) -> Self {
+        let mut errand = Self {
+            id,
+            job: None,
+            title,
+            text: String::new(),
+            keys: Vec::new(),
+            how: if failed { How::Failed(None) } else { How::Done },
+            started: Instant::now(),
+            took: Some(Duration::ZERO),
+            stopping: false,
+            follow: false,
+            note: Some(note),
+        };
+        errand.add(text);
+        errand
+    }
+
+    /// Whether this is the account of an operation, not what a program
+    /// said.
+    pub fn is_account(&self) -> bool {
+        self.note.is_some()
     }
 
     pub fn running(&self) -> bool {
@@ -122,6 +154,9 @@ impl Errand {
 
     /// How it is doing, in a few words.
     pub fn state(&self) -> String {
+        if let Some(note) = &self.note {
+            return note.clone();
+        }
         let ran = crate::format::duration(self.ran().as_secs());
         match self.how {
             How::Running if self.stopping => "Stopping…".to_string(),

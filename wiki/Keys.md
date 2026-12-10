@@ -137,6 +137,7 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | --- | --- | --- | --- |
 | `command_palette` | List every action, and run one | `:` | `ctrl+shift+p` |
 | `toggle_progress` | Show or hide the panel of running operations | `, o` | `ctrl+shift+j` |
+| `results` | Show all that the last operation failed on or left out | `g r` | `ctrl+shift+l` |
 | `stop` | Stop the file operation that is running | `ctrl+c` | `shift+esc` |
 | `cancel` | Clear one thing: the search, then the marks, then what was copied or cut | `esc` | `esc` |
 | `quit` | Quit | `q` | `ctrl+q` |

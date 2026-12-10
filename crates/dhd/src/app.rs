@@ -563,6 +563,53 @@ fn said_of(verb: &str, report: &ops::Report) -> String {
     message
 }
 
+/// All that an operation failed on or left out, each with why; nothing
+/// where it did all it was asked.
+fn account_of(verb: &str, report: &ops::Report) -> Option<Account> {
+    let (failed, left) = (report.failed.len(), report.left_out.len());
+    if failed + left == 0 {
+        return None;
+    }
+    let home = home_dir();
+    let mut text = said_of(verb, report);
+    text.push('\n');
+    let mut list = |heading: String, items: &[(PathBuf, dhd_core::Error)]| {
+        if items.is_empty() {
+            return;
+        }
+        text.push_str(&format!("\n{heading}\n"));
+        for (path, error) in items {
+            let path = format::tilde(path, home.as_deref());
+            text.push_str(&format!("  {path}\n      {error}\n"));
+        }
+    };
+    list(format!("Failed ({failed}):"), &report.failed);
+    list(
+        format!("Left out, where the rest of the folder was done ({left}):"),
+        &report.left_out,
+    );
+    if !report.begun.is_empty() {
+        text.push_str(&format!(
+            "\nLeft part-made, to be looked at ({}):\n",
+            report.begun.len()
+        ));
+        for (_, part) in &report.begun {
+            text.push_str(&format!("  {}\n", format::tilde(part, home.as_deref())));
+        }
+    }
+    let note = match (failed, left) {
+        (failed, 0) => format!("{failed} failed"),
+        (0, left) => format!("{left} left out"),
+        (failed, left) => format!("{failed} failed, {left} left out"),
+    };
+    Some(Account {
+        title: format!("{verb}, but not all of it"),
+        note,
+        text,
+        failed: failed > 0,
+    })
+}
+
 /// Sources and where the copy of each was begun.
 type Begun = Vec<(PathBuf, PathBuf)>;
 
@@ -893,6 +940,20 @@ pub struct OpDone {
     /// which goes back on the list the step came off. Boxed, being rare
     /// and as large as all the rest of this.
     rest: Option<Box<(&'static str, Undo)>>,
+    /// All that it failed on or left out, where there was anything: the
+    /// status bar has room for the first only. Boxed, being rare.
+    account: Option<Box<Account>>,
+}
+
+/// All that an operation failed on or left out, to be read at leisure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Account {
+    /// What it was, as "Copied, but not all of it".
+    title: String,
+    /// How much went wrong, as "2 failed, 5 left out".
+    note: String,
+    text: String,
+    failed: bool,
 }
 
 /// What an operation was, which decides where its way back is kept.
@@ -1049,6 +1110,7 @@ impl Op {
             OpDone {
                 job: 0,
                 message: said_of(verb, &report),
+                account: account_of(verb, &report).map(Box::new),
                 // What was left out is no failure of the copy, but it is
                 // not to be missed either.
                 is_error: !report.is_clean() || !report.left_out.is_empty(),
@@ -1076,6 +1138,7 @@ impl Op {
                 turn: Turn::Fresh,
                 refused: None,
                 rest: None,
+                account: None,
             },
             Err(error) => OpDone {
                 job: 0,
@@ -1088,6 +1151,7 @@ impl Op {
                 turn: Turn::Fresh,
                 refused: None,
                 rest: None,
+                account: None,
             },
         };
         // What a single thing made is taken back by binning it.
@@ -1127,6 +1191,7 @@ impl Op {
                         turn: Turn::Fresh,
                         refused: None,
                         rest: None,
+                        account: None,
                     }
                     .undoable(
                         if folder { "new folder" } else { "new file" },
@@ -1451,6 +1516,7 @@ impl Op {
                     },
                     refused: None,
                     rest: rest.map(|rest| Box::new((what, rest))),
+                    account: account_of(&format!("{did} the {what}"), &report).map(Box::new),
                 }
             }
         }
@@ -2610,8 +2676,24 @@ impl App {
                         why: done.message.clone(),
                     });
                 }
+                // All that it failed on or left out is kept to be read: the
+                // status bar names the first, and says where the rest is
+                // when there is more.
+                let mut said = done.message;
+                if let Some(account) = done.account {
+                    let more = account
+                        .text
+                        .lines()
+                        .filter(|line| line.starts_with("      "));
+                    if more.count() > 1
+                        && let Some(key) = self.keymap.keys_for(Action::Results).first()
+                    {
+                        said.push_str(&format!(" ({key} lists them all)"));
+                    }
+                    self.keep_account(*account);
+                }
                 self.status = Status {
-                    text: done.message,
+                    text: said,
                     is_error: done.is_error,
                 };
                 // Bring every list on screen up to date, with the cursor on
@@ -4999,11 +5081,14 @@ impl App {
         let mut ended = self
             .errands
             .iter()
-            .filter(|errand| !errand.running())
+            .filter(|errand| !errand.running() && !errand.is_account())
             .count();
         let reading = self.reading;
         self.errands.retain(|errand| {
-            let goes = ended > dhd_plugin::KEPT && !errand.running() && reading != Some(errand.id);
+            let goes = ended > dhd_plugin::KEPT
+                && !errand.running()
+                && !errand.is_account()
+                && reading != Some(errand.id);
             if goes {
                 ended -= 1;
             }
@@ -5023,6 +5108,35 @@ impl App {
             notify(title, ending.to_string())
         } else {
             Task::none()
+        }
+    }
+
+    /// Keeps the account of an operation in place of the one before, to
+    /// be read when it is asked for.
+    fn keep_account(&mut self, account: Account) {
+        let reading = self.reading;
+        self.errands
+            .retain(|errand| !errand.is_account() || reading == Some(errand.id));
+        self.errand_ids += 1;
+        self.errands.push(Errand::account(
+            self.errand_ids,
+            account.title,
+            account.note,
+            &account.text,
+            account.failed,
+        ));
+    }
+
+    /// Puts on show all that the last operation to leave anything undone
+    /// failed on or left out.
+    fn read_account(&mut self) -> Task<Message> {
+        let newest = self.errands.iter().rev().find(|errand| errand.is_account());
+        match newest.map(|errand| errand.id) {
+            Some(id) => self.read_errand(id),
+            None => {
+                self.status = Status::info("Nothing has failed or been left out");
+                Task::none()
+            }
         }
     }
 
@@ -6539,6 +6653,7 @@ impl App {
             | Action::LeftOrParent
             | Action::RightOrOpen => Task::none(),
             Action::ToggleGrid => self.toggle_grid(),
+            Action::Results => self.read_account(),
             Action::ToggleProgress => {
                 if self.jobs.is_empty() && !self.errands.iter().any(Errand::running) {
                     self.status = Status::info("Nothing is running");
@@ -7734,6 +7849,7 @@ impl App {
                     turn: Turn::Fresh,
                     refused: None,
                     rest: None,
+                    account: None,
                 })
             },
             Message::OpDone,

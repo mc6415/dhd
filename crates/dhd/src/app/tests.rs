@@ -3425,7 +3425,7 @@ fn a_prefix_key_shows_what_can_follow() {
     let hints = h.app.key_hints();
     assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
     assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
-    assert_eq!(hints.len(), 16);
+    assert_eq!(hints.len(), 17);
     let _ = h.app.view();
     // Finishing the binding, or leaving it, puts them away.
     h.keys("g");
@@ -8271,6 +8271,7 @@ fn finish(h: &mut Harness, job: u64, message: &str, is_error: bool) {
         turn: super::Turn::Fresh,
         refused: None,
         rest: None,
+        account: None,
     }));
 }
 
@@ -9454,6 +9455,112 @@ fn what_a_copy_left_out_is_said_with_what_it_did() {
     assert!(
         said_of("Copied", &report)
             .ends_with(", 1 failed: /run/media/me/STICK/photos/alone: a link cannot be kept there")
+    );
+}
+
+#[test]
+fn all_that_an_operation_failed_on_or_left_out_can_be_read() {
+    use dhd_core::Error;
+
+    use std::os::unix::fs::PermissionsExt;
+
+    // With nothing gone wrong there is nothing to read.
+    let mut h = Harness::with_config("[general]\noffer_admin = false\n");
+    let shut =
+        |path: PathBuf| fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    h.keys("g r");
+    assert_eq!(h.app.status.text, "Nothing has failed or been left out");
+    assert_eq!(h.app.reading, None);
+
+    // Two things that may not be read: the status bar has room for the
+    // first, and says where both are.
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("two.txt");
+    h.keys("space y");
+    shut(h.root.join("one.txt"));
+    shut(h.root.join("two.txt"));
+    h.cursor_to("alpha");
+    h.keys("l p");
+    assert!(h.app.status.is_error, "{}", h.app.status.text);
+    let said = h.app.status.text.clone();
+    assert!(said.starts_with("Copied 0 items, 2 failed: "), "{said}");
+    assert!(said.ends_with(" (g r lists them all)"), "{said}");
+    h.keys("g r");
+    let id = h.app.reading.expect("the account is on show");
+    let account = h.errand(id);
+    assert_eq!(account.title, "Copied, but not all of it");
+    assert_eq!(account.state(), "2 failed");
+    assert!(!account.running() && account.is_account());
+    let lines: Vec<&str> = account.text.lines().collect();
+    assert_eq!(lines[0], said.trim_end_matches(" (g r lists them all)"));
+    assert_eq!(lines[2], "Failed (2):");
+    assert!(lines[3].ends_with("/one.txt") && lines[5].ends_with("/two.txt"));
+    assert!(lines[4].starts_with("      ") && lines[4].contains("Permission denied"));
+    let _ = h.app.view();
+    // It is read as what a program said is, and put away the same.
+    h.keys("esc");
+    assert_eq!(h.app.reading, None);
+
+    // The account of the next takes its place; one thing gone wrong is
+    // all said in the status bar, and can be read all the same.
+    h.cursor_to("inner.txt");
+    h.keys("y");
+    shut(h.root.join("alpha/inner.txt"));
+    h.keys("p");
+    assert!(!h.app.status.text.contains("lists them all"));
+    assert_eq!(
+        h.app
+            .errands
+            .iter()
+            .filter(|errand| errand.is_account())
+            .count(),
+        1
+    );
+    h.keys("g r");
+    assert_eq!(h.errand(h.app.reading.unwrap()).state(), "1 failed");
+    h.keys("esc");
+
+    // What was left out of a folder, and what was left part-made, are
+    // listed with what failed.
+    let mut report = ops::Report::default();
+    assert_eq!(account_of("Copied", &report), None);
+    report.done.push(PathBuf::from("/stick/photos"));
+    for name in ["latest", "what?.jpg"] {
+        report.left_out.push((
+            PathBuf::from("/from/photos").join(name),
+            Error::Unkept {
+                path: PathBuf::from("/stick/photos").join(name),
+                what: "a link",
+            },
+        ));
+    }
+    let account = account_of("Copied", &report).unwrap();
+    assert_eq!(
+        (account.note.as_str(), account.failed),
+        ("2 left out", false)
+    );
+    report
+        .failed
+        .push((PathBuf::from("/from/big.bin"), Error::Cancelled));
+    report
+        .begun
+        .push((PathBuf::from("/from/big"), PathBuf::from("/stick/big")));
+    let account = account_of("Copied", &report).unwrap();
+    assert_eq!(account.note, "1 failed, 2 left out");
+    assert!(account.failed);
+    assert_eq!(
+        account.text,
+        "Copied 1 item, leaving out 2 things inside: /stick/photos/latest: a link cannot be \
+         kept there, 1 failed: cancelled\n\
+         \n\
+         Failed (1):\n  /from/big.bin\n      cancelled\n\
+         \n\
+         Left out, where the rest of the folder was done (2):\n  \
+         /from/photos/latest\n      /stick/photos/latest: a link cannot be kept there\n  \
+         /from/photos/what?.jpg\n      /stick/photos/what?.jpg: a link cannot be kept there\n\
+         \n\
+         Left part-made, to be looked at (1):\n  /stick/big\n"
     );
 }
 

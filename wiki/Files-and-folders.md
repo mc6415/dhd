@@ -537,6 +537,11 @@ clearing a search can never stop a copy by accident.
 A copy that cannot go on (no room left, a stick pulled out, a server gone quiet) says which
 thing it failed on and why, in the status bar, and carries on with the others.
 
+The status bar has room for the first thing that went wrong. `g r` (`ctrl+shift+l`) lists
+all of them, each with why: what failed, what was left out of a folder, and what was left
+part-made. It is read as the output of a program is (`j` `k` to move, `y` to copy it, `esc`
+to put it away) and is kept until another operation leaves something undone.
+
 - **A file is all there or not there.** One that was part-written when it went wrong is taken
   away again, so nothing under a file's name is ever less than the file.
 - **A folder is left as far as it got**, every file in it whole. Pasting again makes a second
@@ -555,7 +560,8 @@ that ends in a space. Nothing of the kind can be made there, by anyone.
 
 - **A folder goes without them.** Everything else in it is copied, and the status bar says
   how many things were left out and what the first was: "Copied 1 item, leaving out 2 things
-  inside: …/Photos/latest: a link cannot be kept there". The originals are where they were.
+  inside: …/Photos/latest: a link cannot be kept there". `g r` lists them all. The originals
+  are where they were.
 - **One by itself fails**, saying the same, and what was pasted with it carries on.
 - **A move of a folder that cannot all be kept there moves none of it.** A move that left
   half a folder behind would be two halves to look after, so the folder stays where it was,

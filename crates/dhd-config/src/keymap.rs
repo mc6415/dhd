@@ -124,6 +124,7 @@ actions! {
     Menu, "menu", "Menu for this item";
     Properties, "properties", "Properties: size, dates, who may do what";
     ToggleProgress, "toggle_progress", "Show or hide the panel of running operations";
+    Results, "results", "Show all that the last operation failed on or left out";
     Stop, "stop", "Stop the running operation";
     Cancel, "cancel", "Cancel and clear";
     Quit, "quit", "Quit";
@@ -369,6 +370,7 @@ impl Preset {
                 (", p", TogglePreview),
                 (", g", ToggleGrid),
                 (", o", ToggleProgress),
+                ("g r", Results),
                 ("+", GridBigger),
                 ("=", GridBigger),
                 ("-", GridSmaller),
@@ -457,6 +459,7 @@ impl Preset {
                 ("f11", TogglePreview),
                 ("ctrl+shift+g", ToggleGrid),
                 ("ctrl+shift+j", ToggleProgress),
+                ("ctrl+shift+l", Results),
                 ("ctrl++", GridBigger),
                 ("ctrl+=", GridBigger),
                 ("ctrl+-", GridSmaller),
@@ -709,7 +712,7 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "/", "b", "c", "d", "e", "g", "h", "i", "l", "m", "o", "p", "s", "t", "T", "X"
+                "/", "b", "c", "d", "e", "g", "h", "i", "l", "m", "o", "p", "r", "s", "t", "T", "X"
             ]
         );
         assert_eq!(after_g[5].1, Lookup::Action(Action::CursorTop));
