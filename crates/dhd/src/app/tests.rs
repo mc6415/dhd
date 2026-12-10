@@ -3427,7 +3427,7 @@ fn a_prefix_key_shows_what_can_follow() {
     let hints = h.app.key_hints();
     assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
     assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
-    assert_eq!(hints.len(), 18);
+    assert_eq!(hints.len(), 19);
     let _ = h.app.view();
     // Finishing the binding, or leaving it, puts them away.
     h.keys("g");
@@ -9373,6 +9373,132 @@ fn claude_has_questions_ready_made_and_leads_to_what_it_names() {
         h.until_ended(id);
         h.until_segment("claude", None);
     }
+}
+
+#[test]
+fn two_lists_of_one_folder_read_at_different_times_do_not_have_it_added_up_for_ever() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    h.keys("w");
+    assert_eq!(h.app.sizes[&root.join("alpha")].bytes, Some(5));
+
+    // Something is put into a folder, which gives the folder a new date,
+    // and only the pane with the keyboard is read again: the other still
+    // has the old date for it. Each wanting it added up as of its own
+    // date, it was added up without end.
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(root.join("alpha/more.txt"), "more").unwrap();
+    h.keys("ctrl+r");
+    let (front, back) = (h.app.tab().focus, 1 - h.app.tab().focus);
+    let dated = |h: &Harness, pane: usize| {
+        let entries = &h.app.tab().panes[pane].entries;
+        entries
+            .iter()
+            .find(|entry| entry.name == "alpha")
+            .unwrap()
+            .modified
+    };
+    assert_ne!(dated(&h, front), dated(&h, back));
+    assert_eq!(h.app.sizes[&root.join("alpha")].bytes, Some(9));
+    assert!(h.app.sizing.is_none());
+
+    // From the pane that is behind, nothing is added up again either.
+    h.keys("tab");
+    h.send(Message::Watch);
+    assert_eq!(h.app.sizes[&root.join("alpha")].bytes, Some(9));
+    assert_eq!(
+        h.app.sizes[&root.join("alpha")].modified,
+        dated(&h, back).max(dated(&h, front))
+    );
+}
+
+#[test]
+fn the_two_panes_are_compared_and_what_differs_is_marked() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    // One pane only: there is nothing to compare with.
+    h.keys("g =");
+    assert_eq!(h.app.status.text, "Only one pane; split the view first");
+    h.keys("w");
+    h.keys("g =");
+    assert_eq!(h.app.status.text, "Both panes show the same folder");
+
+    // A copy of the folder that has gone its own way since.
+    let other = root.join("beta");
+    fs::write(other.join("one.txt"), "one").unwrap();
+    fs::write(other.join("two.txt"), "a later two, and longer").unwrap();
+    fs::write(other.join("extra.txt"), "only in the copy").unwrap();
+    fs::create_dir(other.join("alpha")).unwrap();
+    fs::write(root.join("one.txt"), "one").unwrap();
+    let then = SystemTime::now() - Duration::from_secs(3600);
+    for old in [
+        root.join("one.txt"),
+        other.join("one.txt"),
+        root.join("two.txt"),
+    ] {
+        fs::File::options()
+            .write(true)
+            .open(old)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+    h.keys("ctrl+r");
+    h.keys("tab");
+    h.cursor_to("beta");
+    h.keys("l");
+    h.keys("tab");
+    assert_ne!(h.app.tab().panes[0].cwd, h.app.tab().panes[1].cwd);
+
+    // Something marked before goes: the marks are what was found.
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.keys("g =");
+    let marked = |h: &Harness, pane: usize| {
+        let mut names: Vec<String> = h.app.tab().panes[pane]
+            .marked
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    // Here alone: beta and the archive. There alone: extra.txt. In both
+    // but not alike: two.txt, newer there. The folders named alpha are
+    // alike by their name, and one.txt is the same in both.
+    assert_eq!(marked(&h, h.app.tab().focus), ["beta", "three.tar.gz"]);
+    assert_eq!(marked(&h, 1 - h.app.tab().focus), ["extra.txt", "two.txt"]);
+    assert_eq!(
+        h.app.status.text,
+        "2 only here, 1 only there, 1 in both but not alike: marked 2 here and 2 there"
+    );
+
+    // From the other pane it is the same, the other way about.
+    h.keys("tab");
+    h.keys("g =");
+    assert_eq!(marked(&h, h.app.tab().focus), ["extra.txt", "two.txt"]);
+    assert_eq!(
+        h.app.status.text,
+        "1 only here, 2 only there, 1 in both but not alike: marked 2 here and 2 there"
+    );
+
+    // Two folders with the same in them have nothing marked.
+    for name in ["one.txt", "two.txt", "extra.txt"] {
+        fs::remove_file(other.join(name)).unwrap();
+    }
+    h.keys("ctrl+r");
+    h.keys("tab");
+    h.cursor_to("alpha");
+    h.keys("l");
+    fs::remove_file(root.join("alpha/inner.txt")).unwrap();
+    fs::create_dir(root.join("alpha/alpha")).unwrap();
+    h.keys("ctrl+r");
+    h.keys("g =");
+    assert_eq!(
+        h.app.status.text,
+        "Nothing differs: the same names, sizes and dates in both"
+    );
+    assert!(marked(&h, 0).is_empty() && marked(&h, 1).is_empty());
 }
 
 /// Puts `git-status.lua` among the plugins with a stand-in for git, which

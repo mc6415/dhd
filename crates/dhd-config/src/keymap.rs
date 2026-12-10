@@ -113,6 +113,7 @@ actions! {
     PrevTab, "prev_tab", "Previous tab";
     ToggleSplit, "toggle_split", "Split or unsplit the view";
     SwitchPane, "switch_pane", "Switch to the other pane";
+    Compare, "compare", "Mark what the two panes do not have alike";
     FindFile, "find_file", "Find file";
     FindInFiles, "find_in_files", "Search inside the files under this folder";
     Jump, "jump", "Jump to folder";
@@ -389,6 +390,7 @@ impl Preset {
                 ("[", PrevTab),
                 ("w", ToggleSplit),
                 ("tab", SwitchPane),
+                ("g =", Compare),
                 ("ctrl+c", Stop),
                 ("f", FindFile),
                 ("g /", FindInFiles),
@@ -477,6 +479,7 @@ impl Preset {
                 ("ctrl+shift+tab", PrevTab),
                 ("f6", ToggleSplit),
                 ("tab", SwitchPane),
+                ("ctrl+alt+m", Compare),
                 ("shift+esc", Stop),
                 ("ctrl+p", FindFile),
                 ("ctrl+shift+f", FindInFiles),
@@ -715,11 +718,11 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "/", "b", "c", "d", "e", "f", "g", "h", "i", "l", "m", "o", "p", "r", "s", "t",
-                "T", "X"
+                "/", "=", "b", "c", "d", "e", "f", "g", "h", "i", "l", "m", "o", "p", "r", "s",
+                "t", "T", "X"
             ]
         );
-        assert_eq!(after_g[6].1, Lookup::Action(Action::CursorTop));
+        assert_eq!(after_g[7].1, Lookup::Action(Action::CursorTop));
         assert!(keymap.continuations(&seq("g g")).is_empty());
         assert!(keymap.continuations(&seq("j")).is_empty());
         // With nothing pressed, everything can follow.

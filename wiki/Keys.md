@@ -114,6 +114,7 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `prev_tab` | Previous tab | `g T`, `[` | `ctrl+shift+tab` |
 | `toggle_split` | Split the view into two panes, or back into one | `w` | `f6` |
 | `switch_pane` | Move to the other pane | `tab` | `tab` |
+| `compare` | Mark, in each pane, what the other lacks or has older | `g =` | `ctrl+alt+m` |
 
 ## The view
 

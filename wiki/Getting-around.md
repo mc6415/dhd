@@ -46,6 +46,32 @@ What you copy or cut is shared between the panes, so copying across is `y` in on
 in the other. "Extract to" offers the other pane's folder. With the mouse you can drag files
 from one pane to the other; see [Mouse](Mouse.md).
 
+### What two folders do not have alike
+
+`g =` (`ctrl+alt+m`) compares the two panes and marks what differs, in both:
+
+- what one folder has and the other has not;
+- of two files with one name, the newer;
+- two files with one name and one date but not one size: both, since there is no telling
+  which is wanted;
+- a folder in one that is a file in the other: both.
+
+The status bar says how many of each: "2 only here, 1 only there, 3 in both but not alike:
+marked 4 here and 2 there". So bringing a backup up to date is `g =`, `y`, `tab`, `p`, and
+"Replace" when asked.
+
+It goes by the lists as they are shown and reads nothing else, so it is done at once:
+
+- Dates within two seconds of each other are the same date, which is as near as a USB stick
+  keeps them.
+- Folders are alike if they have the same name. What is in them is not looked at: go into
+  them and compare again.
+- Two files of one size and date are taken for the same, whatever is in them.
+- Hidden files count when they are shown, and with a filter on, only what it lets through.
+
+The marks it makes take the place of the ones that were there. `esc` clears those of the pane
+you are in.
+
 A split tab is marked with `⫽` in the tab bar. To have every new tab start split:
 
 ```toml

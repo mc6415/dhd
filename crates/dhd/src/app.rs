@@ -327,6 +327,29 @@ impl Desktop {
     }
 }
 
+/// What comparing the two panes found, for the status bar.
+fn compared(found: &dhd_core::compare::Differences) -> String {
+    if found.is_none() {
+        return "Nothing differs: the same names, sizes and dates in both".to_string();
+    }
+    let mut said = Vec::new();
+    if found.only_first > 0 {
+        said.push(format!("{} only here", found.only_first));
+    }
+    if found.only_second > 0 {
+        said.push(format!("{} only there", found.only_second));
+    }
+    if found.unlike > 0 {
+        said.push(format!("{} in both but not alike", found.unlike));
+    }
+    format!(
+        "{}: marked {} here and {} there",
+        said.join(", "),
+        found.first.len(),
+        found.second.len()
+    )
+}
+
 /// What plugins were told of, as far as it decides whether what they then
 /// asked for still applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7348,6 +7371,11 @@ impl App {
                 Task::none()
             }
 
+            Action::Compare => {
+                self.compare_panes();
+                Task::none()
+            }
+
             Action::FindFile => self.open_files(),
             Action::FindInFiles => {
                 self.status = Status::default();
@@ -8141,6 +8169,25 @@ impl App {
         self.tell("refresh", Told::Read(cwd), Vec::new())
     }
 
+    /// Marks, in each of the two panes, what the other lacks or has older,
+    /// going by the lists as they are shown.
+    fn compare_panes(&mut self) {
+        let tab = &mut self.tabs[self.active];
+        if !tab.is_split() {
+            self.status = Status::info("Only one pane; split the view first");
+            return;
+        }
+        let (here, there) = (tab.focus, 1 - tab.focus);
+        if tab.panes[here].cwd == tab.panes[there].cwd {
+            self.status = Status::info("Both panes show the same folder");
+            return;
+        }
+        let found = dhd_core::compare::between(&tab.panes[here].entries, &tab.panes[there].entries);
+        self.status = Status::info(compared(&found));
+        tab.panes[here].marked = found.first.into_iter().collect();
+        tab.panes[there].marked = found.second.into_iter().collect();
+    }
+
     /// The letters plugins have put beside this entry, those of each name
     /// in the order of the names.
     pub(crate) fn tag_of(&self, path: &Path) -> Option<String> {
@@ -8271,9 +8318,17 @@ impl App {
             // A link to a folder is not followed.
             .filter(|entry| entry.is_dir && !entry.is_symlink)
             .find(|entry| {
-                self.sizes
-                    .get(&entry.path)
-                    .is_none_or(|known| known.stale || known.modified != entry.modified)
+                self.sizes.get(&entry.path).is_none_or(|known| {
+                    known.stale
+                        || match (known.modified, entry.modified) {
+                            // Two lists of one folder, one read before the
+                            // other, give two dates for what is in it: added
+                            // up as of the later, it is not added up again
+                            // for the earlier, and then again for the later.
+                            (Some(known), Some(listed)) => known < listed,
+                            (known, listed) => known != listed,
+                        }
+                })
             })
             .map(|entry| (entry.path.clone(), entry.modified))
     }
