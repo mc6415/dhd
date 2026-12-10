@@ -865,10 +865,15 @@ impl Job {
             return "Stopping…".to_string();
         }
         let rest = self.count_and_dest();
-        if rest.is_empty() {
+        let title = if rest.is_empty() {
             self.verb.to_string()
         } else {
             format!("{} {rest}", self.verb)
+        };
+        if self.control.is_paused() {
+            format!("{title}, paused")
+        } else {
+            title
         }
     }
 
@@ -886,6 +891,10 @@ impl Job {
             None if done > 0 => figures.push(format::size(done)),
             None => {}
         }
+        // Paused, it has no speed, and how long is left is up to you.
+        if self.control.is_paused() {
+            return figures.join("  ·  ");
+        }
         if let Some(speed) = self.speed() {
             figures.push(format!("{}/s", format::size(speed)));
         }
@@ -898,6 +907,10 @@ impl Job {
     /// Where the moving piece of a bar is, from nought to one and back,
     /// for an operation of which no share can be shown.
     pub(crate) fn phase(&self) -> f32 {
+        // Paused, nothing moves.
+        if self.control.is_paused() {
+            return 0.5;
+        }
         let turn = self.started.elapsed().as_secs_f32() / 1.2 % 2.0;
         if turn < 1.0 { turn } else { 2.0 - turn }
     }
@@ -7410,6 +7423,31 @@ impl App {
                 self.status = Status::default();
                 Task::none()
             }
+            Action::Pause => {
+                // One that is paused goes on, whatever has been started
+                // since: it is not left out of reach behind a newer one.
+                // Else the newest is paused, as the newest is stopped.
+                let paused = self.jobs.iter().rev().find(|job| job.control.is_paused());
+                self.status = match paused.or(self.jobs.last()) {
+                    Some(job) if job.control.is_cancelled() => {
+                        Status::info("It is stopping, and cannot be paused")
+                    }
+                    Some(job) if job.control.is_paused() => {
+                        job.control.resume();
+                        Status::info(format!("{} goes on", job.verb))
+                    }
+                    Some(job) => {
+                        job.control.pause();
+                        let again = match self.keymap.keys_for(Action::Pause).first() {
+                            Some(key) => format!(" ({key} lets it go on)"),
+                            None => String::new(),
+                        };
+                        Status::info(format!("{} is paused{again}", job.verb))
+                    }
+                    None => Status::info("Nothing is running"),
+                };
+                Task::none()
+            }
             Action::Stop => {
                 let errand = self.errands.iter().rev().find(|errand| errand.running());
                 self.status = match (self.jobs.last(), errand.map(|errand| errand.id)) {
@@ -7881,11 +7919,16 @@ impl App {
         if bytes > 0 {
             text.push_str(&format!(" ({})", format::size(bytes)));
         }
-        text.push('…');
+        let paused = job.control.is_paused();
+        text.push_str(if paused { ", paused" } else { "…" });
         if self.jobs.len() > 1 {
             text.push_str(&format!(" +{} more", self.jobs.len() - 1));
         }
-        if let Some(key) = self.keymap.keys_for(Action::Stop).first() {
+        // Paused, the key worth knowing is the one that lets it go on.
+        let pause = self.keymap.keys_for(Action::Pause);
+        if let (true, Some(key)) = (paused, pause.first()) {
+            text.push_str(&format!("  ·  {key} to go on"));
+        } else if let Some(key) = self.keymap.keys_for(Action::Stop).first() {
             text.push_str(&format!("  ·  {key} to stop"));
         }
         Some(text)
@@ -7915,6 +7958,13 @@ impl App {
         let mut keys = Vec::new();
         if let Some(key) = self.keymap.keys_for(Action::Stop).first() {
             keys.push(format!("{key} stops the newest"));
+        }
+        if let Some(key) = self.keymap.keys_for(Action::Pause).first() {
+            let paused = self.jobs.iter().any(|job| job.control.is_paused());
+            keys.push(format!(
+                "{key} {}",
+                if paused { "lets it go on" } else { "pauses it" }
+            ));
         }
         if let Some(key) = self.keymap.keys_for(Action::ToggleProgress).first() {
             keys.push(format!("{key} hides this"));

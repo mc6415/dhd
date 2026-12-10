@@ -148,8 +148,12 @@ the `Undo` step that would take it back.
 
 `Control` (`dhd-core/src/ops.rs`) is the link while it runs. The operation counts items and
 bytes into it, the status bar reads them, and `cancel()` asks it to stop: it finishes the step
-it is on, tidies up anything half-made, and returns. A copy first adds up what it has to
-write (`ops::weigh`) and puts that in too, and says which file it is on.
+it is on, tidies up anything half-made, and returns. `pause()` has it wait at the same places
+it would stop at (within a file, every chunk) until `resume()`; the operation asks
+`stopped()`, which waits, and whoever watches asks `is_cancelled()`, which never does. bsdtar
+is paused with `SIGSTOP`, and the administrator's helper is sent `pause` and `resume` lines.
+A copy first adds up what it has to write (`ops::weigh`) and puts that in too, and says which
+file it is on.
 
 Five times a second while anything runs, `Message::Progress` redraws, and `App::tick_jobs`
 notes each job's byte count; its speed is the change over the last five seconds (`rate`), and

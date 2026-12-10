@@ -15,12 +15,17 @@ use crate::{Error, Result};
 /// and a cancel request noticed part-way through one.
 const COPY_CHUNK: u64 = 8 * 1024 * 1024;
 
+/// How often a paused operation looks to see whether it may go on.
+const PAUSE_LOOK: std::time::Duration = std::time::Duration::from_millis(40);
+
 /// The link between a running operation and whoever started it: the
 /// operation reports how far it has got, and the starter can ask it to stop.
 /// Share it between threads in an `Arc`.
 #[derive(Debug, Default)]
 pub struct Control {
     cancelled: AtomicBool,
+    /// Asked to wait where it is until let go on.
+    paused: AtomicBool,
     items: AtomicUsize,
     bytes: AtomicU64,
     /// How many bytes there are to write in all, once that is known: none
@@ -86,6 +91,34 @@ impl Control {
     /// anything half-made, and returns.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// Asks the operation to wait where it is: at the next place it could
+    /// be stopped, which within a big file is every few mebibytes. Nothing
+    /// is undone and nothing is lost; [`Control::resume`] lets it go on.
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::Relaxed);
+    }
+
+    /// Lets a paused operation go on.
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether it has been asked to wait. Asked to stop, it is not
+    /// waiting any more: it is stopping.
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed) && !self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// For the operation itself: waits here while it is paused, then says
+    /// whether it is to stop. Whoever watches an operation asks
+    /// [`Control::is_cancelled`], which never waits.
+    pub(crate) fn stopped(&self) -> bool {
+        while self.is_paused() {
+            std::thread::sleep(PAUSE_LOOK);
+        }
+        self.is_cancelled()
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -173,7 +206,7 @@ impl Control {
     }
 
     fn check(&self) -> Result<()> {
-        if self.is_cancelled() {
+        if self.stopped() {
             Err(Error::Cancelled)
         } else {
             Ok(())
@@ -242,7 +275,7 @@ pub(crate) fn each(
 ) -> Report {
     let mut report = Report::default();
     for path in paths {
-        if control.is_cancelled() {
+        if control.stopped() {
             report.cancelled = true;
             break;
         }
@@ -503,7 +536,7 @@ pub fn finish_moves(begun: &[(PathBuf, PathBuf)], control: &Control) -> Report {
 fn finish(begun: &[(PathBuf, PathBuf)], way: Way, control: &Control) -> Report {
     let mut report = Report::default();
     for (source, dest) in begun {
-        if control.is_cancelled() {
+        if control.stopped() {
             report.cancelled = true;
             break;
         }
@@ -1864,6 +1897,75 @@ mod tests {
         });
         told.recv_timeout(std::time::Duration::from_secs(seconds))
             .expect("it waited on something it should never have waited on")
+    }
+
+    #[test]
+    fn a_paused_operation_waits_where_it_is_and_goes_on_or_stops_when_told() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let sources: Vec<PathBuf> = (0..6)
+            .map(|n| {
+                let path = root.join(format!("file-{n}"));
+                fs::write(&path, vec![n as u8; 3 * COPY_CHUNK as usize / 2]).unwrap();
+                path
+            })
+            .collect();
+        fs::create_dir(root.join("into")).unwrap();
+        fs::create_dir(root.join("other")).unwrap();
+
+        // Paused before it has begun, it does nothing at all.
+        let control = Arc::new(Control::new());
+        control.pause();
+        assert!(control.is_paused());
+        let copying = std::thread::spawn({
+            let (sources, into, control) = (sources.clone(), root.join("into"), control.clone());
+            move || copy_into(&sources, &into, &control)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!copying.is_finished());
+        assert_eq!(fs::read_dir(root.join("into")).unwrap().count(), 0);
+        assert_eq!(control.bytes_done(), 0);
+
+        // Let go on, it does all of it, and what it made is whole.
+        control.resume();
+        let report = in_time(move || copying.join().unwrap());
+        assert!(
+            report.is_clean() && !report.cancelled,
+            "{:?}",
+            report.failed
+        );
+        assert_eq!(report.done.len(), 6);
+        for source in &sources {
+            let copy = root.join("into").join(source.file_name().unwrap());
+            assert_eq!(fs::read(source).unwrap(), fs::read(copy).unwrap());
+        }
+
+        // Paused part of the way through a file, it stays there: no more
+        // is written however long it is left.
+        let control = Arc::new(Control::new());
+        let copying = std::thread::spawn({
+            let (sources, into, control) = (sources.clone(), root.join("other"), control.clone());
+            move || copy_into(&sources, &into, &control)
+        });
+        // There is no saying from here how far it has got: wherever that
+        // is, once paused it gets no further.
+        control.pause();
+        std::thread::sleep(Duration::from_millis(150));
+        let so_far = control.bytes_done();
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(control.bytes_done(), so_far);
+
+        // Stopped while paused, it stops: it does not wait to be let go on.
+        if !copying.is_finished() {
+            control.cancel();
+            assert!(!control.is_paused());
+            let report = in_time(move || copying.join().unwrap());
+            assert!(report.cancelled);
+            assert!(report.done.len() < 6);
+        }
     }
 
     fn pipe(path: &Path, mode: u32) {

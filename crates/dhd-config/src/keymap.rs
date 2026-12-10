@@ -127,6 +127,7 @@ actions! {
     ToggleProgress, "toggle_progress", "Show or hide the panel of running operations";
     Results, "results", "Show all that the last operation failed on or left out";
     GoOn, "go_on", "Go on with what the last copy or move did not finish";
+    Pause, "pause", "Pause the running operation, or let it go on";
     Stop, "stop", "Stop the running operation";
     Cancel, "cancel", "Cancel and clear";
     Quit, "quit", "Quit";
@@ -392,6 +393,7 @@ impl Preset {
                 ("tab", SwitchPane),
                 ("g =", Compare),
                 ("ctrl+c", Stop),
+                ("ctrl+z", Pause),
                 ("f", FindFile),
                 ("g /", FindInFiles),
                 ("z", Jump),
@@ -481,6 +483,7 @@ impl Preset {
                 ("tab", SwitchPane),
                 ("ctrl+alt+m", Compare),
                 ("shift+esc", Stop),
+                ("ctrl+alt+p", Pause),
                 ("ctrl+p", FindFile),
                 ("ctrl+shift+f", FindInFiles),
                 ("ctrl+g", Jump),

@@ -259,7 +259,19 @@ pub fn create(sources: &[PathBuf], archive: &Path, control: &Control) -> Result<
     }
 }
 
-/// Runs bsdtar to its end, killing it if the operation is stopped. The size
+/// Has a program wait where it is, or go on: what the shell's `ctrl+z` and
+/// `fg` do.
+fn hold(child: &std::process::Child, wait: bool) {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let signal = if wait { Signal::STOP } else { Signal::CONT };
+    if let Some(pid) = Pid::from_raw(child.id() as i32) {
+        let _ = kill_process(pid, signal);
+    }
+}
+
+/// Runs bsdtar to its end, killing it if the operation is stopped, and
+/// having it wait while the operation is paused. The size
 /// of `growing`, when given, is reported as progress.
 pub(crate) fn run(mut command: Command, control: &Control, growing: Option<&Path>) -> Result<()> {
     let mut child = command
@@ -284,6 +296,8 @@ pub(crate) fn run(mut command: Command, control: &Control, growing: Option<&Path
         kept
     });
 
+    // Whether bsdtar has been told to wait, for the operation being paused.
+    let mut held = false;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -293,6 +307,10 @@ pub(crate) fn run(mut command: Command, control: &Control, growing: Option<&Path
                 return Err(Error::Cancelled);
             }
             Ok(None) => {
+                if control.is_paused() != held {
+                    held = !held;
+                    hold(&child, held);
+                }
                 if let Some(size) = growing.and_then(|path| fs::metadata(path).ok()) {
                     control.set_bytes(size.len());
                 }
@@ -331,6 +349,42 @@ mod tests {
         fs::write(root.join("@odd"), "at sign").unwrap();
         fs::write(root.join("-dash"), "dash").unwrap();
         (dir, root)
+    }
+
+    #[test]
+    fn the_program_waits_while_the_operation_is_paused() {
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        // A program that would be done in a moment, were it let run.
+        let mut brief = Command::new("sh");
+        brief.args(["-c", "sleep 0.1"]);
+        let control = Arc::new(Control::new());
+        control.pause();
+        let began = Instant::now();
+        let running = thread::spawn({
+            let control = control.clone();
+            move || run(brief, &control, None)
+        });
+        thread::sleep(Duration::from_millis(600));
+        assert!(!running.is_finished(), "it ran on while paused");
+        control.resume();
+        running.join().unwrap().unwrap();
+        assert!(began.elapsed() >= Duration::from_millis(600));
+
+        // Stopped while paused, it is done away with all the same.
+        let mut long = Command::new("sh");
+        long.args(["-c", "sleep 30"]);
+        let control = Arc::new(Control::new());
+        control.pause();
+        let running = thread::spawn({
+            let control = control.clone();
+            move || run(long, &control, None)
+        });
+        thread::sleep(Duration::from_millis(150));
+        control.cancel();
+        assert!(matches!(running.join().unwrap(), Err(Error::Cancelled)));
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 
     fn listing(dir: &Path) -> Vec<String> {

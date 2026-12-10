@@ -136,6 +136,58 @@ fn a_stopped_operation_says_it_was_stopped() {
 }
 
 #[test]
+fn a_paused_operation_waits_in_the_helper_and_goes_on() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let sources: Vec<PathBuf> = (0..200)
+        .map(|n| {
+            let path = root.join(format!("file-{n}"));
+            fs::write(&path, vec![0u8; 256 * 1024]).unwrap();
+            path
+        })
+        .collect();
+    fs::create_dir(root.join("into")).unwrap();
+    // Paused before it began: the helper is told as soon as it has the
+    // request, and waits at the next file.
+    let control = Arc::new(Control::new());
+    control.pause();
+    let made = |root: &std::path::Path| fs::read_dir(root.join("into")).unwrap().count();
+    let watching = std::thread::spawn({
+        let (control, root) = (control.clone(), root.clone());
+        move || {
+            std::thread::sleep(Duration::from_millis(400));
+            let then = made(&root);
+            std::thread::sleep(Duration::from_millis(400));
+            let later = made(&root);
+            control.resume();
+            (then, later)
+        }
+    });
+    let report = ask(
+        helper(),
+        &Request::Copy {
+            sources,
+            dest: root.join("into"),
+            clash: Clash::KeepBoth,
+            begun: Vec::new(),
+        },
+        &control,
+    );
+    let (then, later) = watching.join().unwrap();
+    assert_eq!(then, later, "it went on while paused");
+    assert!(then < 200, "it was done before it could be paused");
+    assert!(
+        report.is_clean() && !report.cancelled,
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(report.done.len(), 200);
+}
+
+#[test]
 fn the_helper_replaces_finishes_what_was_begun_and_moves_back() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

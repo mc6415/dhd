@@ -488,7 +488,8 @@ there are. It never takes the keyboard: go on browsing, and it goes when the las
 - **A piece of the bar going from side to side** means there is no telling: one archive being
   unpacked, one big folder being deleted. A copy from a server or a phone has it too when it
   is of a folder, which would have to be read through twice to be added up.
-- **The ×** beside a job stops that one. `ctrl+c` (`shift+esc`) stops the newest.
+- **The ×** beside a job stops that one. `ctrl+c` (`shift+esc`) stops the newest, and
+  `ctrl+z` (`ctrl+alt+p`) [pauses](#pausing) it.
 - `, o` (`ctrl+shift+j`) puts the panel away, and brings it back, sooner than two seconds if
   you like. Put away, it stays away until everything running has ended.
 
@@ -533,6 +534,24 @@ clearing a search can never stop a copy by accident.
   folder that may not be written to. Items already done stay.
 - A stopped move keeps the cut, so you can paste again to finish it.
 - A stopped extract or compress leaves nothing behind.
+
+### Pausing
+
+`ctrl+z` (`ctrl+alt+p`) pauses the newest job, and the same key lets it go on: for when a big
+copy is slowing down something else that wants the drive or the network for a minute.
+
+- It waits where it is, in the middle of a file if that is where it was. Nothing is undone
+  and nothing is left to tidy: let go on, it carries on from the same byte.
+- The panel and the status bar say "paused" and give no speed.
+- Extracting and compressing pause too, and so does what is done as administrator.
+- A paused job can be stopped (`ctrl+c`); it stops as any other does.
+- While anything is paused the lists do not bring themselves up to date, as while anything
+  runs. `ctrl+r` does it by hand.
+- DHD does not quit with a job paused, as it does not with one running: let it go on, or
+  stop it.
+
+The key pauses the newest job. With one paused already, it lets that one go on, whatever has
+been started since, so a paused job is never out of reach behind a newer one.
 
 ### When the drive fills up, or goes
 

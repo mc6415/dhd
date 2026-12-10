@@ -1735,6 +1735,61 @@ fn running_operations_show_progress() {
 }
 
 #[test]
+fn the_newest_operation_is_paused_and_let_go_on() {
+    let mut h = Harness::new();
+    h.keys("ctrl+z");
+    assert_eq!(h.app.status.text, "Nothing is running");
+
+    let first = h.fake_job("Copying", 3);
+    let second = h.fake_job("Moving", 12);
+    h.app.jobs[1].dest = Some(h.root.join("beta"));
+    second.set_total(4 * 1024 * 1024);
+    second.set_bytes(1024 * 1024);
+    let now = std::time::Instant::now();
+    let lately = [(now - Duration::from_secs(2), 0), (now, 1024 * 1024)];
+    h.app.jobs[1].samples = lately.into();
+    assert!(h.app.jobs[1].figures().ends_with("s left"));
+
+    // Paused, it says so wherever it is shown, and says no speed.
+    h.keys("ctrl+z");
+    assert!(second.is_paused() && !first.is_paused());
+    assert_eq!(h.app.status.text, "Moving is paused (ctrl+z lets it go on)");
+    assert_eq!(h.app.jobs[1].title(), "Moving 1 of 12 to beta, paused");
+    assert_eq!(h.app.jobs[1].figures(), "1.0 MiB of 4.0 MiB");
+    assert_eq!(
+        h.app.job_status().as_deref(),
+        Some("Moving 1 of 12 (1.0 MiB), paused +1 more  ·  ctrl+z to go on")
+    );
+    assert!(h.app.jobs_keys().contains("ctrl+z lets it go on"));
+    h.app.progress_panel = Some(true);
+    let _ = h.app.view();
+
+    // The same key lets it go on.
+    h.keys("ctrl+z");
+    assert!(!second.is_paused());
+    assert_eq!(h.app.status.text, "Moving goes on");
+    assert_eq!(h.app.jobs[1].title(), "Moving 1 of 12 to beta");
+    assert!(h.app.jobs_keys().contains("ctrl+z pauses it"));
+    assert!(h.app.job_status().unwrap().ends_with("ctrl+c to stop"));
+
+    // One that is paused is let go on though another has begun since.
+    h.keys("ctrl+z");
+    let third = h.fake_job("Deleting", 2);
+    h.keys("ctrl+z");
+    assert!(!second.is_paused() && !third.is_paused());
+    assert_eq!(h.app.status.text, "Moving goes on");
+    drop(h.app.jobs.pop());
+
+    // Stopped while paused, it is stopping, and is not paused any more.
+    h.keys("ctrl+z");
+    h.keys("ctrl+c");
+    assert!(second.is_cancelled() && !second.is_paused());
+    assert_eq!(h.app.jobs[1].title(), "Stopping…");
+    h.keys("ctrl+z");
+    assert_eq!(h.app.status.text, "It is stopping, and cannot be paused");
+}
+
+#[test]
 fn stop_cancels_the_newest_operation() {
     let mut h = Harness::new();
     h.keys("ctrl+c");
@@ -8328,7 +8383,7 @@ fn the_panel_lists_what_has_run_a_while() {
     // Its key puts the panel away and brings it back.
     assert_eq!(
         h.app.jobs_keys(),
-        "ctrl+c stops the newest  ·  , o hides this"
+        "ctrl+c stops the newest  ·  ctrl+z pauses it  ·  , o hides this"
     );
     h.keys(", o");
     assert!(h.app.jobs_on_show().is_empty());

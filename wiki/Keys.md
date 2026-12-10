@@ -140,6 +140,7 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `toggle_progress` | Show or hide the panel of running operations | `, o` | `ctrl+shift+j` |
 | `results` | Show all that the last operation failed on or left out | `g r` | `ctrl+shift+l` |
 | `go_on` | Go on with what the last copy or move did not finish | `g f` | `ctrl+alt+g` |
+| `pause` | Pause the file operation that is running, or let it go on | `ctrl+z` | `ctrl+alt+p` |
 | `stop` | Stop the file operation that is running | `ctrl+c` | `shift+esc` |
 | `cancel` | Clear one thing: the search, then the marks, then what was copied or cut | `esc` | `esc` |
 | `quit` | Quit | `q` | `ctrl+q` |

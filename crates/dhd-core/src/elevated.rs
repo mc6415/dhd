@@ -488,8 +488,13 @@ pub fn serve(input: impl Read + Send + 'static, mut output: impl Write + Send) -
                 line.clear();
                 match input.read_line(&mut line) {
                     Ok(0) | Err(_) => break,
-                    Ok(_) if line.trim() == "stop" => break,
-                    Ok(_) => {}
+                    Ok(_) => match line.trim() {
+                        "stop" => break,
+                        "pause" => control.pause(),
+                        // Not "go", which is how a request ends.
+                        "resume" => control.resume(),
+                        _ => {}
+                    },
                 }
             }
             control.cancel();
@@ -578,10 +583,17 @@ pub fn ask(mut command: Command, request: &Request, control: &Control) -> Report
             if request.write(&mut stdin).is_err() {
                 return;
             }
+            // Paused or let go on here, it is told to wait or to go on.
+            let mut held = false;
             while !finished.load(Ordering::Relaxed) {
                 if control.is_cancelled() {
                     let _ = writeln!(stdin, "stop").and_then(|()| stdin.flush());
                     break;
+                }
+                if control.is_paused() != held {
+                    held = !held;
+                    let word = if held { "pause" } else { "resume" };
+                    let _ = writeln!(stdin, "{word}").and_then(|()| stdin.flush());
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -857,6 +869,35 @@ mod tests {
         };
         assert_eq!(left, Path::new("/from/a link"));
         assert_eq!(why.to_string(), "no links");
+    }
+
+    #[test]
+    fn the_helper_is_told_to_wait_and_to_go_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let heard = dir.path().join("heard");
+        // A helper that notes what it is told, and ends when told to go on
+        // with it.
+        let mut helper = Command::new("sh");
+        helper.args([
+            "-c",
+            "while read -r line; do echo \"$line\" >> \"$0\"; [ \"$line\" = resume ] && break; done; echo end",
+        ]);
+        helper.arg(&heard);
+        let control = std::sync::Arc::new(Control::new());
+        control.pause();
+        let later = std::thread::spawn({
+            let control = control.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(300));
+                control.resume();
+            }
+        });
+        let request = Request::Delete(vec![PathBuf::from("/nonexistent/dhd/x")]);
+        let report = ask(helper, &request, &control);
+        later.join().unwrap();
+        assert!(report.is_clean(), "{:?}", report.failed);
+        let heard = std::fs::read_to_string(&heard).unwrap();
+        assert!(heard.ends_with("go\npause\nresume\n"), "{heard}");
     }
 
     #[test]
