@@ -434,6 +434,24 @@ impl Harness {
         }
     }
 
+    /// Hears from the programs plugins have running until the status bar
+    /// has this under this name, or nothing with `None`.
+    fn until_segment(&mut self, name: &str, wanted: Option<&str>) {
+        let started = std::time::Instant::now();
+        loop {
+            self.send(Message::PluginNews);
+            if self.app.segments.get(name).map(String::as_str) == wanted {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{:?}",
+                self.app.segments
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn errand(&self, id: u64) -> &Errand {
         self.app
             .errands
@@ -8790,10 +8808,26 @@ case "$question" in
     refused) cat "$dir/refused.jsonl"; exit 1 ;;
     wait) cat "$dir/begun.jsonl"; exec sleep 300 ;;
     busy) sed "s|CWD|$PWD|g" "$dir/first.jsonl" | head -n "$(cat "$dir/so-far")"; exec sleep 300 ;;
+    wide) sed "s|CWD|$PWD|g" "$dir/wide.jsonl" | head -n "$(cat "$dir/so-far")"; exec sleep 300 ;;
+    names) sed "s|CWD|$PWD|g" "$dir/names.jsonl"; exit 0 ;;
 esac
 case "$*" in
     *--resume*) cat "$dir/second.jsonl" ;;
     *) sed "s|CWD|$PWD|g" "$dir/first.jsonl" ;;
+esac
+"#,
+    );
+    // What git would say, and a note of how it was asked.
+    script(
+        "git",
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+echo "$* cwd=$PWD" >> "$dir/git.txt"
+[ -e "$dir/no-repository" ] && { echo "fatal: not a git repository" >&2; exit 128; }
+case "$*" in
+    *status*) echo '## main'; echo ' M one.txt' ;;
+    *diff*) echo " one.txt | 2 +-" ;;
+    *log*) echo "abc1234 The first of it" ;;
 esac
 "#,
     );
@@ -8853,6 +8887,25 @@ this line is not JSON, and is passed over
     )
     .unwrap();
 
+    // Names that are longer in bytes than in letters, and one too long for
+    // the status bar.
+    fs::write(
+        stand_ins.join("wide.jsonl"),
+        r#"{"type":"system","subtype":"init","session_id":"s-4"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"CWD/ünïcödé-ünïcödé.txt"}}]},"session_id":"s-4"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Grep","input":{"pattern":"ünïcödé-ünïcödé-ünïcödé-ünïcödé"}}]},"session_id":"s-4"}
+"#,
+    )
+    .unwrap();
+    // An answer that names things, some of them there.
+    fs::write(
+        stand_ins.join("names.jsonl"),
+        r#"{"type":"system","subtype":"init","session_id":"s-5"}
+{"type":"result","subtype":"success","is_error":false,"result":"See alpha/ and ./two.txt:12, also `~/kept`. (CWD/one.txt) has it. Not there: nowhere.txt, ~/gone, beta/none. A pipe: queue. Twice: two.txt.","session_id":"s-5"}
+"#,
+    )
+    .unwrap();
+
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
     let source = fs::read_to_string(examples.join("claude.lua")).unwrap();
     // Every way the plugin has of starting something real is pointed at a
@@ -8878,6 +8931,18 @@ this line is not JSON, and is passed over
         source,
         "local config_dir = nil\n",
         "local config_dir = \"/no/such/settings\"\n",
+    );
+    // Nor is git run, or anyone's own folder looked into.
+    let source = swap(
+        source,
+        "local git = \"git\"\n",
+        &format!("local git = {:?}\n", stand_ins.join("git")),
+    );
+    fs::create_dir_all(stand_ins.join("home/kept")).unwrap();
+    let source = swap(
+        source,
+        "local home = os.getenv(\"HOME\")\n",
+        &format!("local home = {:?}\n", stand_ins.join("home")),
     );
     let (before, rest) = source.split_once("local terminals = {\n").unwrap();
     let (listed, after) = rest.split_once("\n}\n").unwrap();
@@ -8937,7 +9002,17 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
     assert_eq!(answer.how, How::Done);
     assert_eq!(answer.text, "› -what is in here?\n\nIt holds a 1.");
     let titles: Vec<&str> = answer.keys.iter().map(|key| key.title.as_str()).collect();
-    assert_eq!(titles, ["Ask more", "Carry on in a terminal"]);
+    // It read a file, so there is somewhere to go.
+    assert_eq!(
+        titles,
+        [
+            "Ask more",
+            "Carry on in a terminal",
+            "Go to a file it read or named"
+        ]
+    );
+    // What it was doing is no longer said in the status bar.
+    h.until_segment("claude", None);
     let _ = h.app.view();
 
     // It was given only what reads, none of the tools set up elsewhere,
@@ -9085,16 +9160,33 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
     assert_eq!(h.app.reading, Some(5));
     let answered = h.until_ended(5);
     assert_eq!(answered.text, "› fail\n\nIt holds a 1.");
-    assert_eq!(titles(answered), ["Ask more", "Carry on in a terminal"]);
+    assert_eq!(
+        titles(answered),
+        [
+            "Ask more",
+            "Carry on in a terminal",
+            "Go to a file it read or named"
+        ]
+    );
 
     // On the way to an answer, what it writes and then what it looks at
     // are shown while they last, and no longer: what it wrote goes when it
     // turns to look at something, and that when it writes again.
-    for (so_far, showing) in [
-        ("6", "› busy\n\nLet me look."),
-        ("10", "› busy\n\nReading one.txt…"),
-        ("11", "› busy\n\nSearching for TODO in alpha…"),
-        ("15", "› busy\n\nIt holds a 1."),
+    // The status bar says the same in short, so that the answer can be
+    // put away while it is waited for, and stops saying it at the end.
+    for (so_far, showing, in_short) in [
+        ("6", "› busy\n\nLet me look.", "Claude: writing…"),
+        (
+            "10",
+            "› busy\n\nReading one.txt…",
+            "Claude: Reading one.txt…",
+        ),
+        (
+            "11",
+            "› busy\n\nSearching for TODO in alpha…",
+            "Claude: Searching for TODO in alpha…",
+        ),
+        ("15", "› busy\n\nIt holds a 1.", "Claude: writing…"),
     ] {
         fs::write(stand_ins.join("so-far"), so_far).unwrap();
         h.keys("esc g a");
@@ -9102,8 +9194,10 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
         h.send(Message::PromptSubmit);
         let id = h.app.reading.unwrap();
         h.until(id, |errand| errand.text == showing);
+        h.until_segment("claude", Some(in_short));
         h.keys("ctrl+c");
         h.until_ended(id);
+        h.until_segment("claude", None);
     }
     assert_eq!(
         h.app.errands.last().unwrap().text,
@@ -9136,6 +9230,145 @@ fn claude_is_asked_about_the_folder_and_answers_as_it_writes() {
         "Claude Code was not found: install it, or say where it is at the top of claude.lua"
     );
     assert_eq!(h.app.reading, None);
+}
+
+#[test]
+fn claude_has_questions_ready_made_and_leads_to_what_it_names() {
+    let mut h = Harness::new();
+    let dir = h.config.parent().unwrap().to_path_buf();
+    let stand_ins = claude_plugin(&mut h, dir.join("stand-ins/claude").to_str().unwrap());
+    fs::write(dir.join("plugins/.claude-agreed"), "").unwrap();
+    let called = || fs::read_to_string(stand_ins.join("called.txt")).unwrap_or_default();
+    let asked_git = || fs::read_to_string(stand_ins.join("git.txt")).unwrap_or_default();
+    let root = h.root.canonicalize().unwrap();
+    let go = "Go to a file it read or named";
+    let titles = |errand: &Errand| -> Vec<String> {
+        errand.keys.iter().map(|key| key.title.clone()).collect()
+    };
+
+    // A question on a key of its own is asked without being typed, of
+    // what is under the cursor.
+    h.cursor_to("two.txt");
+    h.keys("g E");
+    assert!(h.app.prompt.is_none() && h.app.picker.is_none());
+    assert_eq!(h.app.reading, Some(1));
+    let explained = h.until_ended(1);
+    assert_eq!(
+        explained.text,
+        "› Explain what is marked, or under the cursor: what it is, and what it is for.\n\n\
+         It holds a 1."
+    );
+    let first = called();
+    assert!(first.contains("Marked there, or under the cursor: two.txt.\n"));
+    assert!(first.contains("\nquestion=Explain what is marked, or under the cursor: "));
+    assert!(asked_git().is_empty());
+
+    // Of the folder.
+    h.keys("esc g F");
+    h.until_ended(2);
+    let second = called()[first.len()..].to_string();
+    assert!(second.contains("\nquestion=What is this folder for, and how is it laid out?\n"));
+    assert!(!second.contains("git"));
+    assert!(asked_git().is_empty());
+
+    // Of what has changed, with what git says: Claude cannot run git, so
+    // it is run here, and only to look.
+    h.keys("esc g C");
+    h.until_ended(3);
+    let so_far = first.len() + second.len();
+    let third = called()[so_far..].to_string();
+    assert!(third.contains(
+        "What git said of this folder when this conversation began:\n\n\
+         Status:\n## main\n M one.txt\n\n\
+         Changes not yet committed, in short:\n one.txt | 2 +-\n\n\
+         The last commits:\nabc1234 The first of it\n"
+    ));
+    assert!(third.contains("\nquestion=What has changed here lately, "));
+    let here = root.display();
+    assert_eq!(
+        asked_git(),
+        format!(
+            "--no-optional-locks status --short --branch cwd={here}\n\
+             --no-optional-locks diff HEAD --stat cwd={here}\n\
+             log --oneline -15 cwd={here}\n"
+        )
+    );
+    // Asked more, it is told the same again, and git is not asked twice.
+    h.keys("a");
+    h.send(Message::PromptInput("And before that?".to_string()));
+    h.send(Message::PromptSubmit);
+    h.until_ended(4);
+    let fourth = called()[so_far + third.len()..].to_string();
+    assert!(fourth.contains("--resume\ns-1\n") && fourth.contains("abc1234 The first of it\n"));
+    assert_eq!(asked_git().lines().count(), 3);
+
+    // Where there is no repository that is said, and nothing is asked.
+    fs::write(stand_ins.join("no-repository"), "").unwrap();
+    h.keys("esc g C");
+    assert_eq!(h.app.status.text, "Not in a git repository");
+    assert!(h.app.status.is_error);
+    assert_eq!(h.app.errands.len(), 4);
+    fs::remove_file(stand_ins.join("no-repository")).unwrap();
+    // Nor where there is nothing to explain.
+    h.cursor_to("beta");
+    h.keys("l g E");
+    assert_eq!(h.app.status.text, "Nothing is marked or under the cursor");
+    assert_eq!(h.app.errands.len(), 4);
+    h.keys("h");
+    assert_eq!(h.app.browser().cwd, h.root);
+
+    // What an answer names that is there can be gone to: a folder, a file
+    // with a line number after it, one under `~`, one by its whole path.
+    // A pipe is found by being listed, not by being opened, which would
+    // wait for ever.
+    let pipe = std::ffi::CString::new(root.join("queue").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    h.keys("g a");
+    h.send(Message::PromptInput("names".to_string()));
+    h.send(Message::PromptSubmit);
+    let named = h.until_ended(5);
+    assert_eq!(titles(named), ["Ask more", "Carry on in a terminal", go]);
+    h.cursor_to("one.txt");
+    h.keys("o");
+    assert_eq!(h.palette().placeholder(), "Go to");
+    let kept = stand_ins.join("home/kept");
+    assert_eq!(
+        h.palette_titles(),
+        [
+            "alpha",
+            "two.txt",
+            kept.to_str().unwrap(),
+            "one.txt",
+            "queue"
+        ]
+    );
+    h.send(Message::PickerInput("two".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.under_cursor(), "two.txt");
+    assert_eq!(h.app.browser().cwd, h.root);
+    // One that is elsewhere is gone to where it is.
+    h.keys("g A o");
+    h.send(Message::PickerInput("kept".to_string()));
+    h.send(Message::PickerSubmit);
+    assert_eq!(h.app.browser().cwd, stand_ins.join("home"));
+    assert_eq!(h.under_cursor(), "kept");
+
+    // In the status bar a name is cut by its letters, not through one,
+    // and one that fits is left whole however many bytes it takes.
+    for (so_far, in_short) in [
+        ("2", "Claude: Reading ünïcödé-ünïcödé.txt…"),
+        ("3", "Claude: Searching for ünïcödé-ünïcödé-ün…"),
+    ] {
+        fs::write(stand_ins.join("so-far"), so_far).unwrap();
+        h.keys("esc g a");
+        h.send(Message::PromptInput("wide".to_string()));
+        h.send(Message::PromptSubmit);
+        let id = h.app.reading.unwrap();
+        h.until_segment("claude", Some(in_short));
+        h.keys("ctrl+c");
+        h.until_ended(id);
+        h.until_segment("claude", None);
+    }
 }
 
 /// Draws what a plugin's program has to say, without opening a window, for

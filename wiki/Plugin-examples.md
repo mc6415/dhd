@@ -204,7 +204,9 @@ The three .log files are from last week's builds and nothing reads them. …
 
 Only the questions and the answers stay. While Claude is on its way to an answer, what it is
 doing is shown in the answer's place ("Reading build/README…", or whatever it says before it
-goes to look), and is gone when the next thing takes over.
+goes to look), and is gone when the next thing takes over. The status bar says the same in
+short ("Claude: Reading build/README…"), so the panel can be put away with `esc` while you
+wait and brought back with `g A`.
 
 It needs Claude Code installed and signed in. DHD keeps no keys and no logins: the plugin
 only runs the `claude` program, as you would in a terminal.
@@ -212,18 +214,24 @@ only runs the `claude` program, as you would in a terminal.
 | Key | |
 | --- | --- |
 | `g a` | ask about the folder being shown |
+| `g E` | ask it to explain what is marked, or the entry under the cursor |
+| `g F` | ask what this folder is for and how it is laid out |
+| `g C` | ask what has changed here, in a git repository |
 | `g A` | bring the last answer back |
 | `a`, on an answer | ask more, in the same conversation |
+| `o`, on an answer | go to a file or folder Claude read, or named in its answer |
 | `t`, on an answer | carry the conversation on in a terminal |
 | `y` `ctrl+c` `esc`, on an answer | copy it, stop it, put it away |
 | `r`, where it failed or was stopped | ask the same again |
 | `s`, where Claude Code is not signed in | sign in, in a terminal |
 
 **What leaves your computer.** The question, the names of what is marked (or of the entry
-under the cursor), and whatever Claude reads of the folder to answer. That goes to Anthropic,
-under the terms of your own Claude account. The first time you ask, the plugin says so and
-waits for you to agree; it remembers that in `.claude-agreed` beside the plugins. Nothing is
-sent until you ask a question.
+under the cursor), and whatever Claude reads of the folder to answer. With `g C`, also what
+git says of the folder: its branch, the names of the files that are changed, and the first
+line of each of the last fifteen commits. That goes to Anthropic, under the terms of your
+own Claude account. The first time you ask, the plugin says so and waits for you to agree;
+it remembers that in `.claude-agreed` beside the plugins. Nothing is sent until you ask a
+question.
 
 **What Claude may do.** Read files, list them and search them. The plugin gives it no way to
 change a file or run a command (`--tools Read,Glob,Grep`), and none of the tools and
@@ -239,10 +247,23 @@ local claude = "claude"          -- a whole path, if DHD cannot find it
 local model = nil                -- "sonnet", "opus", "haiku"; nil leaves it to Claude Code
 local config_dir = nil           -- CLAUDE_CONFIG_DIR, for a second login
 local tools = "Read,Glob,Grep"   -- what Claude may use
+local git = "git"                -- for `g C`; a whole path, if DHD cannot find it
 ```
 
 Started from a desktop's menu, DHD may not have `~/.local/bin` on its `PATH`. If the plugin
 says Claude Code was not found though it is installed, give `claude` its whole path.
+
+**The questions on keys of their own.** `g E`, `g F` and `g C` ask without your typing
+anything, and are otherwise as any other question: `a` asks more of the same conversation.
+`g C` works only in a git repository, and says so elsewhere. Claude is given no way to run
+git, so the plugin runs it (`git status`, `git diff HEAD --stat`, `git log --oneline -15`,
+looking only) and hands what it said over with the question. To add a question of your own,
+copy one of the `ready_made { … }` blocks near the end of the file and give it another name,
+key and question.
+
+**Going to what it named.** Once Claude has read a file, or its answer names one that is
+there (`notes/todo.txt`, `src/main.rs:42`, `~/.config/dhd`), `o` lists them, and the one
+you choose is shown in its folder with the cursor on it.
 
 **Not signed in.** When Claude Code will not answer because it is not signed in, or its
 login has run out, the panel says so under Claude Code's own words, and its keys change:

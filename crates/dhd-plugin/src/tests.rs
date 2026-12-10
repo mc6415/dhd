@@ -660,6 +660,9 @@ fn the_example_plugins_load() {
         names,
         [
             "claude-ask",
+            "claude-explain",
+            "claude-folder",
+            "claude-changes",
             "claude-answer",
             "copy-stem",
             "new-from-template",

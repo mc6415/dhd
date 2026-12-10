@@ -4,14 +4,17 @@
 -- Code (https://claude.com/claude-code), run in the folder being shown. Its
 -- answer is shown as it is written. What it says on the way to one, and
 -- what it reads, is shown only while it does: the answer is what stays.
--- Claude Code has to be installed and signed in: DHD keeps no keys and no logins of its own, and without the
--- `claude` program this does nothing but say so.
+-- Claude Code has to be installed and signed in: DHD keeps no keys and no
+-- logins of its own, and without the `claude` program this does nothing
+-- but say so.
 --
 -- What leaves this computer: the question, the names of the entries marked
 -- (or the one under the cursor), and whatever Claude reads of the folder to
--- answer. That goes to Anthropic, under the terms of your Claude account.
--- The first time, this is said and has to be agreed to. Nothing is sent
--- until a question is asked.
+-- answer. With `g C`, also what git says of the folder: its branch, the
+-- names of the files that are changed, and the first line of each of the
+-- last fifteen commits. That goes to Anthropic, under the terms of your
+-- Claude account. The first time, this is said and has to be agreed to.
+-- Nothing is sent until a question is asked.
 --
 -- What Claude may do here: read files, list them and search them. It is
 -- given no way to change a file or run a command, and none of the tools
@@ -19,11 +22,19 @@
 -- carry on in a terminal (`t`, once it has answered): there it is Claude
 -- Code as you know it, asking before it changes anything.
 --
+-- Questions asked often have keys of their own:
+--   g E  explain what is marked, or the entry under the cursor
+--   g F  say what this folder is and how it is laid out
+--   g C  say what has changed here, from what git says of it (it is
+--        given that with the question: it cannot run git itself)
+--
 -- Keys, on the answer:
 --   a    ask more, in the same conversation
+--   o    go to a file or folder Claude read or named, once there is one
 --   t    carry the conversation on in a terminal
 --   y    copy the answer      ctrl+c  stop      esc  put it away
--- `g A` brings the last answer back.
+-- `g A` brings the last answer back. While Claude is at work, what it is
+-- doing is shown in the status bar too, so the answer can be put away.
 --
 -- Where there is no answer because Claude Code is not signed in, or its
 -- login has run out, the keys are others: `s` signs in, in a terminal, and
@@ -31,7 +42,7 @@
 
 -- A DHD from before plugins could leave a program running cannot do this,
 -- and says so here, not at the first question.
-if not (dhd.job and dhd.json and dhd.keys and dhd.output) then
+if not (dhd.job and dhd.json and dhd.keys and dhd.output and dhd.segment and dhd.reveal) then
     error("this DHD (" .. tostring(dhd.version) .. ") is too old for claude.lua: build and install it again", 0)
 end
 
@@ -46,6 +57,10 @@ local model = nil
 local config_dir = nil
 -- What Claude may use. These three only read.
 local tools = "Read,Glob,Grep"
+-- Git, for `g C`. A whole path, if it is not where DHD looks for programs.
+local git = "git"
+-- Where `~/` in an answer leads, for `o`.
+local home = os.getenv("HOME")
 -- How to run a program in a terminal: the terminal, then what goes before
 -- the program. The first one there is, is used.
 local terminals = {
@@ -104,8 +119,9 @@ local function from_here(path, cwd)
     return path
 end
 
--- What Claude is told of where it is, with each question.
-local function briefing(ctx, cwd)
+-- What Claude is told of where it is, with each question, and anything
+-- more a question comes with (what git says, for `g C`).
+local function briefing(ctx, cwd, extra)
     local names = {}
     for index, path in ipairs(ctx.selected or {}) do
         if index > 40 then
@@ -122,7 +138,74 @@ local function briefing(ctx, cwd)
     if #names > 0 and ctx.cwd == cwd then
         words[#words + 1] = "Marked there, or under the cursor: " .. table.concat(names, ", ") .. "."
     end
+    if extra then
+        words[#words + 1] = "\n\n" .. extra
+    end
     return table.concat(words, " ")
+end
+
+-- Text cut to at most so many characters, with a sign that it was.
+local function short(text, most)
+    local length = utf8.len(text)
+    if not length then
+        -- Not UTF-8: counted in bytes.
+        return #text > most and text:sub(1, most) .. "…" or text
+    elseif length <= most then
+        return text
+    end
+    return text:sub(1, utf8.offset(text, most + 1) - 1) .. "…"
+end
+
+-- Whether there is anything at a path. The folder it would be in is asked,
+-- and the thing itself is not opened: opening a pipe waits for someone to
+-- write to it, which may be for ever. `listed` keeps what each folder
+-- holds, for the next of many paths asked after together.
+local function exists(path, listed)
+    local folder, name = path:match("^(.*)/([^/]+)$")
+    if not folder then
+        return false
+    elseif folder == "" then
+        folder = "/"
+    end
+    local names = listed[folder]
+    if not names then
+        names = {}
+        for _, entry in ipairs(dhd.list(folder) or {}) do
+            names[entry.name] = true
+        end
+        listed[folder] = names
+    end
+    return names[name] == true
+end
+
+-- Keeps a path for `o` to go to, if it is there and not kept already.
+local function note(talk, path, listed)
+    if type(path) ~= "string" or path == "" or path == talk.cwd or talk.seen[path] then
+        return
+    end
+    if exists(path, listed or {}) then
+        talk.seen[path] = true
+        talk.paths[#talk.paths + 1] = path
+    end
+end
+
+-- Keeps what an answer names that is there: "notes/todo.txt",
+-- "src/main.rs:42", "~/.config/dhd".
+local function named_in(talk, text)
+    local listed = {}
+    for word in text:gmatch("[^%s\"'`()%[%]<>{},;]+") do
+        word = word:gsub("[.:!?]+$", "")
+        word = word:gsub(":%d[%d:%-]*$", "")
+        word = word:gsub("^%./", "")
+        if #word > 1 and word ~= ".." then
+            if word:sub(1, 2) == "~/" and home then
+                word = home .. word:sub(2)
+            elseif word:sub(1, 1) ~= "/" then
+                word = talk.cwd .. "/" .. word
+            end
+            note(talk, (word:gsub("/+$", "")), listed)
+        end
+    end
 end
 
 -- What Claude is doing, to show while it does it: "Reading notes/todo.txt…".
@@ -180,14 +263,32 @@ end
 
 -- Sends a question, about the folder of the conversation it carries on, or
 -- else the one being shown.
-ask = function(ctx, question, earlier)
+ask = function(ctx, question, earlier, extra)
     local talk = {
         cwd = earlier and earlier.cwd or ctx.cwd,
         session = earlier and earlier.session,
+        -- What the conversation began with besides the question: it is
+        -- told again with each one after.
+        extra = earlier and earlier.extra or extra,
         -- All that has been said and is kept: the questions, and the
         -- answers to them.
         text = (earlier and earlier.text:gsub("%s+$", "") .. "\n\n" or "") .. "› " .. question .. "\n\n",
+        -- What Claude has read or named in it that is there, for `o`.
+        paths = {},
+        seen = {},
     }
+    for _, path in ipairs(earlier and earlier.paths or {}) do
+        note(talk, path)
+    end
+    -- What it is doing, in the status bar, for the newest conversation
+    -- only: one that is not cannot say it is done for it.
+    local state
+    local function status(text)
+        if last == talk and text ~= state then
+            state = text
+            dhd.segment("claude", text and short(text, 40))
+        end
+    end
     -- Until there is an answer, what Claude is writing is shown under what
     -- is kept, or else what it is doing. Neither stays: what it says on the
     -- way to an answer, and what it reads, are gone once they are done
@@ -209,7 +310,7 @@ ask = function(ctx, question, earlier)
         "--tools", tools,
         -- None of the tools and connectors set up elsewhere.
         "--strict-mcp-config",
-        "--append-system-prompt", briefing(ctx, talk.cwd),
+        "--append-system-prompt", briefing(ctx, talk.cwd, talk.extra),
     }
     if model then
         words[#words + 1] = "--model"
@@ -252,6 +353,7 @@ ask = function(ctx, question, earlier)
             elseif inner.type == "content_block_delta" and type(delta) == "table" and delta.type == "text_delta" then
                 draft = draft .. (delta.text or "")
                 show()
+                status("Claude: writing…")
             end
         elseif event.type == "assistant" and type(event.message) == "table" then
             -- It went to look at something: what it wrote was on the way
@@ -260,6 +362,10 @@ ask = function(ctx, question, earlier)
                 if type(block) == "table" and block.type == "tool_use" then
                     draft, doing = "", describe(block, talk.cwd)
                     show()
+                    status("Claude: " .. doing)
+                    if block.name == "Read" and type(block.input) == "table" then
+                        note(talk, block.input.file_path)
+                    end
                 end
             end
         elseif event.type == "result" then
@@ -268,8 +374,10 @@ ask = function(ctx, question, earlier)
                 keep("[" .. failed .. "]\n")
             elseif type(event.result) == "string" and event.result:match("%S") then
                 -- The answer, as Claude Code gives it once it is whole.
+                named_in(talk, event.result)
                 keep(event.result)
             else
+                named_in(talk, draft)
                 keep(draft)
             end
         end
@@ -287,6 +395,27 @@ ask = function(ctx, question, earlier)
             end
         end,
     }
+    local go = {
+        key = "o",
+        title = "Go to a file it read or named",
+        run = function()
+            local items = {}
+            for _, path in ipairs(talk.paths) do
+                items[#items + 1] = { label = from_here(path, talk.cwd), value = path }
+            end
+            local path = dhd.pick("Go to", items)
+            if path then
+                dhd.reveal(path)
+            end
+        end,
+    }
+    -- The keys an answer has, with `o` if there is anywhere to go.
+    local function with_go(keys)
+        if #talk.paths > 0 then
+            keys[#keys + 1] = go
+        end
+        return keys
+    end
     local terminal = {
         key = "t",
         title = "Carry on in a terminal",
@@ -299,7 +428,7 @@ ask = function(ctx, question, earlier)
         key = "r",
         title = "Ask again",
         run = function(now)
-            ask(now, question, earlier)
+            ask(now, question, earlier, extra)
         end,
     }
     local sign_in = {
@@ -324,11 +453,13 @@ ask = function(ctx, question, earlier)
             said = "[" .. failed .. "]\n"
         else
             said = draft
+            named_in(talk, said)
         end
+        status(nil)
         if result.stopped then
-            dhd.keys(talk.job, talk.session and { again, more, terminal } or { again })
+            dhd.keys(talk.job, talk.session and with_go { again, more, terminal } or { again })
         elseif not failed then
-            dhd.keys(talk.job, { more, terminal })
+            dhd.keys(talk.job, with_go { more, terminal })
         elseif wants_signing_in(failed) then
             dhd.error("Claude Code is not signed in")
             dhd.keys(talk.job, { sign_in, again })
@@ -351,7 +482,10 @@ ask = function(ctx, question, earlier)
         return
     end
     talk.job = job
+    -- The one before, if it is still at work, leaves the status bar to
+    -- this one.
     last = talk
+    status("Claude…")
 end
 
 dhd.command {
@@ -366,6 +500,87 @@ dhd.command {
         if question and question:match("%S") then
             ask(ctx, question)
         end
+    end,
+}
+
+-- What git says of the folder, for Claude to go by: it cannot run git
+-- itself. nil and why, if it is not in a repository.
+local function what_git_says(cwd)
+    local parts = {
+        -- Only looked at: nothing of the repository is locked or written.
+        { "Status:", { git, "--no-optional-locks", "status", "--short", "--branch" } },
+        { "Changes not yet committed, in short:", { git, "--no-optional-locks", "diff", "HEAD", "--stat" } },
+        { "The last commits:", { git, "log", "--oneline", "-15" } },
+    }
+    -- It is told again with each question after the first, and is no
+    -- newer then.
+    local said = { "What git said of this folder when this conversation began:" }
+    for index, part in ipairs(parts) do
+        local words = part[2]
+        words.cwd = cwd
+        words.timeout = 5
+        local result, problem = dhd.exec(words)
+        if not result then
+            return nil, "git could not be run: " .. tostring(problem)
+        elseif result.code ~= 0 and index == 1 then
+            return nil, "Not in a git repository"
+        end
+        local out = result.code == 0 and result.stdout:gsub("%s+$", "") or ""
+        said[#said + 1] = part[1] .. "\n" .. (out ~= "" and short(out, 6000) or "(nothing)")
+    end
+    return table.concat(said, "\n\n")
+end
+
+-- A question asked often, on a key of its own. `needs` says it is about
+-- the entries marked or under the cursor; `gather` finds what more it
+-- comes with, or nil and why it cannot be asked here.
+local function ready_made(spec)
+    dhd.command {
+        name = spec.name,
+        title = spec.title,
+        key = spec.key,
+        run = function(ctx)
+            if spec.needs and #(ctx.selected or {}) == 0 then
+                dhd.notify("Nothing is marked or under the cursor")
+                return
+            end
+            local extra, problem
+            if spec.gather then
+                extra, problem = spec.gather(ctx)
+                if not extra then
+                    dhd.error(problem)
+                    return
+                end
+            end
+            if agreed() then
+                ask(ctx, spec.question, nil, extra)
+            end
+        end,
+    }
+end
+
+ready_made {
+    name = "claude-explain",
+    title = "Ask Claude to explain what is marked",
+    key = "g E",
+    needs = true,
+    question = "Explain what is marked, or under the cursor: what it is, and what it is for.",
+}
+
+ready_made {
+    name = "claude-folder",
+    title = "Ask Claude what this folder is",
+    key = "g F",
+    question = "What is this folder for, and how is it laid out?",
+}
+
+ready_made {
+    name = "claude-changes",
+    title = "Ask Claude what has changed here",
+    key = "g C",
+    question = "What has changed here lately, and what is changed and not yet committed?",
+    gather = function(ctx)
+        return what_git_says(ctx.cwd)
     end,
 }
 
