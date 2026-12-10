@@ -32,6 +32,7 @@ optdepends=(
     'poppler: previews of PDFs'
     'ffmpegthumbnailer: previews of videos'
     'libnotify: a notification when a long operation ends out of sight'
+    'fontconfig: the list of fonts to choose from in the theme editor'
     'polkit: doing what was refused as administrator (with an agent to ask for the password)'
     'xdg-desktop-portal: Open/Save dialogs of other programs through DHD'
     'matugen: colours that follow the wallpaper'

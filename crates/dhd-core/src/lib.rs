@@ -12,6 +12,7 @@ pub mod devices;
 pub mod elevated;
 pub mod entry;
 pub mod error;
+pub mod fonts;
 pub mod frecency;
 pub mod fuzzy;
 pub mod glob;

@@ -51,6 +51,7 @@ Optional, each for one thing. Without it, that thing is missing and the rest wor
 | `pdftoppm` (poppler) | previews of PDFs, and their pictures in the grid |
 | `ffmpegthumbnailer` | previews of videos, and their pictures in the grid |
 | `notify-send` (libnotify) | a notification when a long operation ends out of sight |
+| `fc-list` (fontconfig) | the list of fonts to choose from in the theme editor; without it a font is typed |
 | `pkexec` (polkit), and a polkit agent running | doing what was refused [as administrator](Files-and-folders.md#as-administrator) |
 | xdg-desktop-portal | Open/Save dialogs of other programs through DHD |
 | a terminal | "open a terminal here" and running a program in a terminal |

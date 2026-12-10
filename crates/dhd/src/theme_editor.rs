@@ -21,8 +21,8 @@ use dhd_config::draft::{self, Draft};
 use dhd_config::themes::{self, COLORS};
 use dhd_config::{Color, Config, Place};
 use iced::widget::{
-    Column, Row, Space, button, checkbox, column, container, pick_list, row, scrollable, slider,
-    stack, text, text_input, themer,
+    Column, Row, Space, button, checkbox, column, combo_box, container, pick_list, row, scrollable,
+    slider, stack, text, text_input, themer,
 };
 use iced::{
     Alignment, Background, Border, Element, Font, Length, Radians, Size, Subscription, Task, Theme,
@@ -44,6 +44,10 @@ const GAP: f32 = 18.0;
 const DESK_EDGE: f32 = 16.0;
 /// How tall the two rows of scene buttons are, with the room over them.
 const SCENES: f32 = 84.0;
+/// How many fonts the list to choose from shows at once, and how tall
+/// each is in it: the rest are scrolled to, or typed for.
+const FONTS_SHOWN: usize = 10;
+const FONT_LINE: f32 = 28.2;
 
 /// The editor's own colours. Fixed, so that the controls stay readable
 /// whatever is done to the theme being edited.
@@ -110,6 +114,9 @@ pub struct Setup {
     pub start: Option<String>,
     /// Where the desktop's icon themes are, for a theme that asks for them.
     pub icons: dhd_core::icontheme::Sources,
+    /// The families of the fonts installed, to choose one from. With none
+    /// to offer, a font is typed.
+    pub fonts: Vec<String>,
 }
 
 /// A size or a name a theme can set beside its colours.
@@ -148,6 +155,8 @@ pub enum Msg {
     /// Leave a colour out of the theme.
     Unset(usize),
     FontTyped(String),
+    /// What is typed over the list of fonts, to narrow it down.
+    FontSought(String),
     Size(Setting, f32),
     Chosen(Setting, String),
     /// Whether the theme sets this itself.
@@ -216,8 +225,13 @@ pub struct Editor {
     hsl: (f32, f32, f32),
     /// What is typed in its hex field.
     hex: String,
-    /// What is typed in the font field.
+    /// What is typed in the font field, where there is no list of fonts
+    /// to choose from.
     font: String,
+    /// The fonts installed, to choose one from.
+    fonts: combo_box::State<String>,
+    /// What is typed over that list to narrow it down.
+    font_sought: String,
     pub(crate) scene: Scene,
     pub(crate) sample: App,
     /// The number of the sample window there is now. Work begun for an
@@ -516,6 +530,8 @@ impl Editor {
                 .ours
                 .then(|| (opened.name.clone(), opened.draft.clone())),
             font: opened.draft.font.clone().unwrap_or_default(),
+            fonts: combo_box::State::new(setup.fonts.clone()),
+            font_sought: String::new(),
             draft: opened.draft,
             may_replace: None,
             shown: dhd_config::Theme::default(),
@@ -876,6 +892,10 @@ impl Editor {
                 self.changed();
                 Task::none()
             }
+            Msg::FontSought(sought) => {
+                self.font_sought = sought;
+                Task::none()
+            }
             Msg::Size(setting, size) => {
                 match setting {
                     Setting::FontSize => self.draft.font_size = Some(size),
@@ -888,6 +908,12 @@ impl Editor {
             }
             Msg::Chosen(setting, value) => {
                 match setting {
+                    Setting::Font => {
+                        self.draft.font = Some(draft::plain(&value));
+                        self.font = value;
+                        // The list begins whole again the next time.
+                        self.font_sought.clear();
+                    }
                     Setting::Syntax => self.draft.syntax = Some(value),
                     Setting::Icons => self.draft.icons = Some(value),
                     _ => {}
@@ -1189,24 +1215,51 @@ impl Editor {
         ));
         let draft = &self.draft;
         let shown = &self.shown;
-        panel = panel.push(
-            self.setting(
-                Setting::Font,
-                "Font",
-                draft.font.is_some(),
-                text_input(
-                    if shown.font.is_empty() {
-                        "the desktop's"
-                    } else {
-                        &shown.font
-                    },
-                    &self.font,
-                )
-                .on_input(Msg::FontTyped)
-                .size(14)
-                .into(),
-            ),
-        );
+        // Unset, the field says in grey what is used all the same.
+        let font_used = if shown.font.is_empty() {
+            "the desktop's"
+        } else {
+            &shown.font
+        };
+        panel = panel.push(self.setting(
+            Setting::Font,
+            "Font",
+            draft.font.is_some(),
+            if self.fonts.options().is_empty() {
+                text_input(font_used, &self.font)
+                    .on_input(Msg::FontTyped)
+                    .size(14)
+                    .into()
+            } else {
+                // A list to choose from, which typing narrows down: there
+                // are hundreds of fonts on a desktop.
+                combo_box(&self.fonts, font_used, draft.font.as_ref(), |name| {
+                    Msg::Chosen(Setting::Font, name)
+                })
+                .on_input(Msg::FontSought)
+                // No taller than a few fonts, and no taller than the few
+                // there are once typing has narrowed them down.
+                .menu_height(if self.fonts_fitting() > FONTS_SHOWN {
+                    Length::Fixed(FONTS_SHOWN as f32 * FONT_LINE)
+                } else {
+                    Length::Shrink
+                })
+                // The arrow of iced's own drop-downs, so that it looks
+                // like the two below it.
+                .icon(text_input::Icon {
+                    font: Font::with_name("Iced-Icons"),
+                    code_point: '\u{e800}',
+                    size: None,
+                    spacing: 8.0,
+                    side: text_input::Side::Right,
+                })
+                .size(14.0)
+                .into()
+            },
+        ));
+        if let Some(missing) = self.font_missing() {
+            panel = panel.push(text(missing).size(12).color(chrome::WARNING));
+        }
         panel = panel.push(self.sized(
             Setting::FontSize,
             "Text size",
@@ -1276,6 +1329,36 @@ impl Editor {
             panel = panel.push(self.placing(index));
         }
         panel.into()
+    }
+
+    /// How many of the fonts fit what is typed over their list, as the
+    /// list itself finds them: every run of letters and digits typed is
+    /// somewhere in the name, capitals and spaces aside.
+    fn fonts_fitting(&self) -> usize {
+        let bare = |text: &str| -> String {
+            text.to_lowercase()
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect()
+        };
+        let sought = self.font_sought.to_lowercase();
+        let parts: Vec<&str> = sought.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+        self.fonts
+            .options()
+            .iter()
+            .map(|font| bare(font))
+            .filter(|font| parts.iter().all(|part| font.contains(part)))
+            .count()
+    }
+
+    /// What there is to say of a font the theme names that is not among
+    /// those installed: a theme made on another machine, or a name typed
+    /// into the file by hand.
+    fn font_missing(&self) -> Option<String> {
+        let font = self.draft.font.as_ref().filter(|font| !font.is_empty())?;
+        let fonts = self.fonts.options();
+        (!fonts.is_empty() && !fonts.iter().any(|name| name.eq_ignore_ascii_case(font)))
+            .then(|| format!("{font} is not installed here: text is drawn in the desktop's font."))
     }
 
     /// One thing that floats over the window, and a little window with
@@ -1745,6 +1828,7 @@ pub fn main(mut raw: impl Iterator<Item = String>) -> iced::Result {
         work,
         start,
         icons: dhd_core::icontheme::Sources::system(),
+        fonts: dhd_core::fonts::installed(),
     };
 
     iced::application(

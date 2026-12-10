@@ -133,6 +133,12 @@ others are.
 for code in the preview, and the icons. Each has a box: ticked, the theme sets it; unticked,
 the theme says nothing and it is as your config has it.
 
+The font is chosen from a list of the fonts installed. Click it and type a few letters to
+narrow the list ("mono", "noto sans"), then click a font or press `enter` on it; the sample
+wears it at once. The list is what `fc-list` (fontconfig) gives; where that is not installed
+the font is typed instead. A theme that names a font this machine does not have keeps the
+name, and the editor says under it that the desktop's font is drawn in its place.
+
 **Where things come up.** The key hints, the list of running operations ("Progress") and
 the command palette with the finders ("Commands") each have a little window of nine places.
 Click one and that thing comes up there, and the sample shows it. Ticked, the theme says

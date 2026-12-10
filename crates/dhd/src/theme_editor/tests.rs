@@ -12,6 +12,15 @@ use iced_runtime::task::into_stream;
 
 use super::*;
 
+/// The fonts the tests' desktop has installed.
+const FONTS: [&str; 5] = [
+    "DejaVu Sans",
+    "DejaVu Sans Mono",
+    "Fira Sans",
+    "Inter",
+    "Noto Sans",
+];
+
 struct Bench {
     editor: Editor,
     runtime: tokio::runtime::Runtime,
@@ -56,6 +65,8 @@ impl Bench {
                 icon_dirs: vec![root.join("icons")],
                 settings: vec![root.join("kdeglobals")],
             },
+            // Never the real desktop's fonts.
+            fonts: FONTS.iter().map(|font| font.to_string()).collect(),
         });
         let mut bench = Self {
             editor,
@@ -209,7 +220,7 @@ fn a_built_in_theme_is_copied_edited_and_saved() {
     b.send(Msg::Size(Setting::FontSize, 16.0));
     b.send(Msg::Size(Setting::RowHeight, 34.0));
     b.send(Msg::Size(Setting::Radius, 0.0));
-    b.send(Msg::FontTyped("Fira Sans ".to_string()));
+    b.send(Msg::Chosen(Setting::Font, "Fira Sans".to_string()));
     b.send(Msg::Chosen(Setting::Icons, "desktop".to_string()));
     assert_eq!(b.editor.sample.style.font_size, 16.0);
     assert_eq!(b.editor.sample.style.row_height, 34.0);
@@ -252,6 +263,61 @@ fn a_built_in_theme_is_copied_edited_and_saved() {
     assert!(b.editor.is_changed());
     b.send(Msg::Save);
     assert_eq!(b.as_dhd_sees("my-nord").theme.radius, 12.0);
+}
+
+#[test]
+fn a_font_is_chosen_from_those_installed() {
+    let mut b = Bench::with("", &[], Some("nord"));
+    assert_eq!(b.editor.fonts.options(), FONTS.map(str::to_string));
+    assert_eq!(b.editor.draft.font, None);
+    assert_eq!(b.editor.font_missing(), None);
+    let _ = b.editor.view();
+
+    // Chosen, it is the theme's, and the sample wears it at once.
+    b.send(Msg::Chosen(Setting::Font, "Inter".to_string()));
+    assert_eq!(b.editor.draft.font.as_deref(), Some("Inter"));
+    assert_eq!(b.editor.sample.style.font, Font::with_name("Inter"));
+    assert_eq!(b.editor.font_missing(), None);
+    assert!(b.editor.is_changed());
+    let _ = b.editor.view();
+
+    // What is typed over the list narrows it, and the list is as tall as
+    // what is left of it.
+    assert_eq!(b.editor.fonts_fitting(), FONTS.len());
+    b.send(Msg::FontSought("sans".to_string()));
+    assert_eq!(b.editor.fonts_fitting(), 4);
+    b.send(Msg::FontSought("Mono deja".to_string()));
+    assert_eq!(b.editor.fonts_fitting(), 1);
+    b.send(Msg::FontSought("zz".to_string()));
+    assert_eq!(b.editor.fonts_fitting(), 0);
+    let _ = b.editor.view();
+    b.send(Msg::Chosen(Setting::Font, "Inter".to_string()));
+    assert_eq!(b.editor.fonts_fitting(), FONTS.len());
+
+    // Unticked, the theme says nothing of the font again.
+    b.send(Msg::Own(Setting::Font, false));
+    assert_eq!(b.editor.draft.font, None);
+    assert_eq!(b.editor.sample.style.font, Font::DEFAULT);
+
+    // A theme from another machine may name a font that is not here. It
+    // is kept as it is, and said.
+    b.send(Msg::FontTyped("Comic Neue".to_string()));
+    assert_eq!(
+        b.editor.font_missing().as_deref(),
+        Some("Comic Neue is not installed here: text is drawn in the desktop's font.")
+    );
+    let _ = b.editor.view();
+    // Capitals are not what makes a font another font.
+    b.send(Msg::FontTyped("fira sans".to_string()));
+    assert_eq!(b.editor.font_missing(), None);
+
+    // With no list of fonts to be had, a font is typed as it ever was,
+    // and nothing is said of what cannot be known.
+    b.editor.fonts = combo_box::State::new(Vec::new());
+    b.send(Msg::FontTyped("Comic Neue ".to_string()));
+    assert_eq!(b.editor.draft.font.as_deref(), Some("Comic Neue"));
+    assert_eq!(b.editor.font_missing(), None);
+    let _ = b.editor.view();
 }
 
 #[test]
@@ -857,6 +923,63 @@ fn draws_the_theme_editor() {
         whole.send(Msg::Show(scene));
         shoot(&whole, name);
     }
+}
+
+/// Draws the list of fonts as it is while one is being chosen, and
+/// chooses one as a hand would: a click, a few letters, enter.
+///
+/// ```sh
+/// ICED_TEST_BACKEND=tiny-skia cargo test -p dhd -- --ignored draws_the_fonts_to_choose_from
+/// ```
+#[test]
+#[ignore = "writes screenshots; run it by name"]
+fn draws_the_fonts_to_choose_from() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+    fs::create_dir_all(&directory).unwrap();
+    for entry in fs::read_dir(&directory).unwrap().flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file.starts_with("theme-editor-fonts") {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let mut b = Bench::with("", &[], Some("nord"));
+    // As many as a desktop has.
+    let mut fonts: Vec<String> = FONTS.iter().map(|font| font.to_string()).collect();
+    fonts.extend((1..300).map(|number| format!("Made Up {number}")));
+    b.editor.fonts = combo_box::State::new(fonts);
+    // Tall enough that the font is on show without scrolling to it.
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(WINDOW.0, 1300.0),
+        b.editor.view(),
+    );
+    let label = ui.find("Font").unwrap();
+    let at = label.bounds();
+    ui.point_at(iced::Point::new(at.x + 200.0, at.center_y()));
+    let _ = ui.simulate(iced_test::simulator::click());
+    let theme = b.editor.theme();
+    let snapshot = ui.snapshot(&theme).unwrap();
+    assert!(
+        snapshot
+            .matches_image(directory.join("theme-editor-fonts"))
+            .unwrap()
+    );
+    let _ = ui.typewrite("mono");
+    let snapshot = ui.snapshot(&theme).unwrap();
+    assert!(
+        snapshot
+            .matches_image(directory.join("theme-editor-fonts-narrowed"))
+            .unwrap()
+    );
+    let _ = ui.tap_key(iced::keyboard::key::Named::Enter);
+    let said: Vec<Msg> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            said.last(),
+            Some(Msg::Chosen(Setting::Font, font)) if font == "DejaVu Sans Mono"
+        ),
+        "{said:?}"
+    );
 }
 
 /// The size of the editor's window in the README's pictures.

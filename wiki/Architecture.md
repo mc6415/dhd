@@ -9,7 +9,7 @@ A Cargo workspace, 2024 edition, all `GPL-3.0-or-later`.
 
 | Crate | What it is | Depends on |
 | --- | --- | --- |
-| `dhd-core` | The file model and everything done to files: listing, sorting, copy/move/trash, undo, archives and looking inside them, drives, servers, phones and cameras, previews, thumbnails, properties, folder sizes, comparing two folders, checksums, requests for the administrator's helper, searching inside files, fuzzy matching, frecency, the applications that open a file and running programs, icon themes | no other DHD crate, and no UI toolkit |
+| `dhd-core` | The file model and everything done to files: listing, sorting, copy/move/trash, undo, archives and looking inside them, drives, servers, phones and cameras, previews, thumbnails, properties, folder sizes, comparing two folders, checksums, requests for the administrator's helper, the fonts installed, searching inside files, fuzzy matching, frecency, the applications that open a file and running programs, icon themes | no other DHD crate, and no UI toolkit |
 | `dhd-config` | The config file, the keymap, themes and the theme rule engine | no other DHD crate, and no UI toolkit |
 | `dhd-plugin` | The Lua plugin host | only `mlua`, `serde_json` and `libc` |
 | `dhd` | The window: the `dhd` program, built on iced. The theme editor is the same program under another name (`dhd-theme`) | the three above |
@@ -474,6 +474,7 @@ This is a rule, not a habit. Under `cfg(test)` the app's ways out are replaced:
 | The desktop's view of running operations | the lines are noted in `TOLD_DESKTOP`; `DESKTOP_LISTENS` says whether anyone is there |
 | Doing something as administrator | the request is noted in `ASKED_AS_ADMIN`, and done in the test's own process if the test stands for an administrator who says yes |
 | The desktop's list of recent files, the thumbnail store, the cache | files and folders inside the test's folder (`Args::recent`, `thumbs_dir`, `cache_dir`) |
+| The fonts installed, in the theme editor | a made-up list (`Setup::fonts`) |
 
 `dhd-portal`'s tests talk to its services over a socket pair of their own, never the session
 bus, with a shell script standing in for `dhd`.
