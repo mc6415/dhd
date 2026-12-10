@@ -550,8 +550,8 @@ thing it failed on and why, in the status bar, and carries on with the others.
 ### What a drive cannot keep
 
 A stick or a card in FAT or exFAT has no links and no pipes, and no room for some names: one
-with any of `? : * " \ < > |` in it, one that ends in a space, one that is not text. Nothing
-of the kind can be made there, by anyone.
+with any of `? : * " \ < > |` or a line break in it, one that is not text and, in FAT, one
+that ends in a space. Nothing of the kind can be made there, by anyone.
 
 - **A folder goes without them.** Everything else in it is copied, and the status bar says
   how many things were left out and what the first was: "Copied 1 item, leaving out 2 things
