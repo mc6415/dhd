@@ -158,13 +158,15 @@ Press `:` for the command palette: it lists every action with its keys. The vim 
 | `g b`, `R`, `g X` | go to the trash; put back what is under the cursor or marked there; empty it |
 | `g m` | the menu for what is under the cursor (a right click brings up the same) |
 | `g i` | properties: size, dates, owner, and who may read, write and run it |
+| `g #` | SHA-256: check a download against the checksum its page gives, or have it worked out |
 | `u`, `U` | undo the last file operation, and do it again |
 | `r`, `a`, `A` | rename (several marked: bulk rename), new folder, new file. Both take a path: `notes/todo.txt` makes the folder too, and a name ending in `/` is a folder |
 | `e`, `alt+e`, `E` | extract here, extract to…, compress |
 | `t`, `ctrl+w`, `]` or `g t`, `[` or `g T` | new tab, close tab, next, previous |
-| `w`, `tab` | split the view, switch pane |
+| `w`, `tab`, `g =` | split the view, switch pane; mark what the two panes do not have alike |
 | `.`, `, p` | show hidden files; show or hide the preview pane |
-| `ctrl+r`, `ctrl+c` | refresh; stop the file operation that is running |
+| `ctrl+r`, `ctrl+c`, `ctrl+z` | refresh; stop the file operation that is running; pause it, or let it go on |
+| `g r`, `g f` | read all that the last operation failed on or left out; go on with a copy that could not finish |
 | `, n` `, s` `, m` `, r` | sort this folder by name, size, date; reverse. It is remembered |
 | `T` | choose a theme |
 | `q` | quit |
