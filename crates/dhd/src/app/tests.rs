@@ -9182,6 +9182,49 @@ fn renders_the_output_of_a_plugins_program() {
 }
 
 #[test]
+fn what_a_copy_left_out_is_said_with_what_it_did() {
+    use dhd_core::Error;
+
+    let unkept = |name: &str, what: &'static str| {
+        (
+            PathBuf::from("/home/me/photos").join(name),
+            Error::Unkept {
+                path: PathBuf::from("/run/media/me/STICK/photos").join(name),
+                what,
+            },
+        )
+    };
+    let mut report = ops::Report::default();
+    report
+        .done
+        .push(PathBuf::from("/run/media/me/STICK/photos"));
+    assert_eq!(said_of("Copied", &report), "Copied 1 item");
+
+    report.left_out.push(unkept("latest", "a link"));
+    assert_eq!(
+        said_of("Copied", &report),
+        "Copied 1 item, leaving out 1 thing inside: \
+         /run/media/me/STICK/photos/latest: a link cannot be kept there"
+    );
+    report
+        .left_out
+        .push(unkept("what?.jpg", "a name like this"));
+    assert!(
+        said_of("Copied", &report).starts_with("Copied 1 item, leaving out 2 things inside: "),
+        "{}",
+        said_of("Copied", &report)
+    );
+    // No administrator is offered for it: none would get it there.
+    assert!(refused_of(&report).is_none());
+    report.failed.push(unkept("alone", "a link"));
+    assert!(refused_of(&report).is_none());
+    assert!(
+        said_of("Copied", &report)
+            .ends_with(", 1 failed: /run/media/me/STICK/photos/alone: a link cannot be kept there")
+    );
+}
+
+#[test]
 fn an_undo_that_is_stopped_keeps_the_rest_of_itself() {
     let mut h = Harness::new();
     // Two files moved into a folder.

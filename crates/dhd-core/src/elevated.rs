@@ -451,6 +451,14 @@ fn write_report(out: &mut impl Write, report: &Report) -> std::io::Result<()> {
             escape(error.to_string().as_bytes())
         )?;
     }
+    for (left, error) in &report.left_out {
+        writeln!(
+            out,
+            "left {}\t{}",
+            path(left),
+            escape(error.to_string().as_bytes())
+        )?;
+    }
     if report.cancelled {
         writeln!(out, "cancelled")?;
     }
@@ -617,6 +625,13 @@ pub fn ask(mut command: Command, request: &Request, control: &Control) -> Report
                 ("failed", Some(path), _) => {
                     let why = fields.get(1).cloned().unwrap_or_default();
                     report.failed.push((
+                        path,
+                        Error::Tool(String::from_utf8_lossy(&why).into_owned()),
+                    ));
+                }
+                ("left", Some(path), _) => {
+                    let why = fields.get(1).cloned().unwrap_or_default();
+                    report.left_out.push((
                         path,
                         Error::Tool(String::from_utf8_lossy(&why).into_owned()),
                     ));
@@ -808,6 +823,40 @@ mod tests {
         let said = served(&format!("dhd-root 1\nshred\npath {}\ngo\n", path("b.txt")));
         assert!(said.starts_with("refused "), "{said}");
         assert!(root.join("b.txt").is_file());
+    }
+
+    #[test]
+    fn what_was_left_out_of_a_copy_is_in_what_the_helper_says() {
+        let mut report = Report::default();
+        report.done.push(PathBuf::from("/to/thing"));
+        report.left_out.push((
+            PathBuf::from("/from/thing/a link"),
+            Error::Unkept {
+                path: PathBuf::from("/to/thing/a link"),
+                what: "a link",
+            },
+        ));
+        let mut said = Vec::new();
+        write_report(&mut said, &report).unwrap();
+        assert_eq!(
+            String::from_utf8(said).unwrap(),
+            "done /to/thing\nleft /from/thing/a%20link\t/to/thing/a%20link:%20a%20link%20cannot%20be%20kept%20there\nend\n"
+        );
+
+        // And is heard, by whoever asked.
+        let request = Request::Delete(vec![PathBuf::from("/nonexistent/dhd/x")]);
+        let mut helper = Command::new("sh");
+        helper.args([
+            "-c",
+            "echo done /to/thing; printf 'left /from/a%%20link\\tno%%20links\\n'; echo end",
+        ]);
+        let heard = ask(helper, &request, &Control::new());
+        assert!(heard.is_clean(), "{:?}", heard.failed);
+        let [(left, why)] = heard.left_out.as_slice() else {
+            panic!("{:?}", heard.left_out);
+        };
+        assert_eq!(left, Path::new("/from/a link"));
+        assert_eq!(why.to_string(), "no links");
     }
 
     #[test]

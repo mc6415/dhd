@@ -544,7 +544,25 @@ thing it failed on and why, in the status bar, and carries on with the others.
 - **A move takes nothing away until all of it is across.** What failed is still where it was.
 - **Permissions stay behind where the drive has none.** A stick or a card in FAT, and a phone,
   cannot be told who may read or run a file. The files go across all the same and get what
-  the drive gives everything.
+  the drive gives everything. Dates are kept as near as the drive can write them, which in
+  FAT is to two seconds.
+
+### What a drive cannot keep
+
+A stick or a card in FAT or exFAT has no links and no pipes, and no room for some names: one
+with any of `? : * " \ < > |` in it, one that ends in a space, one that is not text. Nothing
+of the kind can be made there, by anyone.
+
+- **A folder goes without them.** Everything else in it is copied, and the status bar says
+  how many things were left out and what the first was: "Copied 1 item, leaving out 2 things
+  inside: …/Photos/latest: a link cannot be kept there". The originals are where they were.
+- **One by itself fails**, saying the same, and what was pasted with it carries on.
+- **A move of a folder that cannot all be kept there moves none of it.** A move that left
+  half a folder behind would be two halves to look after, so the folder stays where it was,
+  whole, and nothing of it is left on the drive. Copy it instead, and what can go will.
+- **The administrator is not offered.** No password gets a link onto such a drive.
+- **Two names that differ only in capitals** are one name there. The second to arrive is
+  kept beside the first, as `notes (1).txt`.
 
 ### When it ends
 

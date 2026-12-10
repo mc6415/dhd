@@ -385,6 +385,12 @@ Copying and moving are tested by more than examples, in `crates/dhd-core/src/ops
   refused as if the disk were full: a folder made, a piece of a file, a link, the removing of
   what was moved. After each, the source must be untouched, no file at the other end may be
   less than its source, and going on with what was begun must finish it, once and whole.
+- **On a drive that cannot keep everything.** `Control::refusing(names)` has nothing of those
+  names made, as FAT refuses a link or a `?`: a copied folder must go without them and say
+  which (`Report::left_out`), a moved one must stay where it was with nothing left at the
+  other end, and a copy stopped part-way must not speak of what it left out of a folder that
+  is no longer there. Which of the kernel's answers mean "there is no such thing here" and
+  which mean "you may not" is `not_made`'s to tell, and has a test of its own.
 - **On an awkward tree** (`awkward`): a file longer than is copied in one piece, a pipe, links
   that lead nowhere, a name that is not UTF-8, a file that may not be written.
 - **On trees made by dice** (`grow`), sixty of them, the same each run: each is copied, held
@@ -401,8 +407,7 @@ One more needs a drive of another kind than tests are run on, and so is `#[ignor
 a script of its own. `dist/try-drives.sh` makes a small drive in FAT, in exFAT and in ext4,
 each out of a file, mounts it with the settings UDisks gives a stick, and runs the test on it.
 Mounting takes root, so it asks for your password once, for `mount` and `umount` alone; the
-test runs as you. It tries plain
-files of every permission, a list of awkward names, links and pipes, a folder with some of
+test runs as you. It tries plain files of every permission, a list of awkward names, links and pipes, a folder with some of
 everything, and then a file too big for the room there is. It holds each drive to losing
 nothing and saying what it would not take, and prints the rest to be read. The top of the
 script says all that it touches.

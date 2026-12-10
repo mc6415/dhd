@@ -42,6 +42,10 @@ pub struct Control {
     writes: AtomicUsize,
     #[cfg(test)]
     fail_at: AtomicUsize,
+    /// For tests of a drive that cannot keep some things: the names it
+    /// will not have.
+    #[cfg(test)]
+    unkept: Mutex<Vec<OsString>>,
 }
 
 impl Control {
@@ -102,6 +106,13 @@ impl Control {
 
     #[cfg(test)]
     fn before_writing(&self, at: &Path) -> Result<()> {
+        let name = at.file_name().unwrap_or_default();
+        if self.unkept.lock().unwrap().iter().any(|no| no == name) {
+            return Err(Error::Unkept {
+                path: at.to_path_buf(),
+                what: "a name like this",
+            });
+        }
         if self.writes.fetch_add(1, Ordering::Relaxed) + 1 == self.fail_at.load(Ordering::Relaxed) {
             return Err(Error::io(at, io::Error::from(io::ErrorKind::StorageFull)));
         }
@@ -114,6 +125,15 @@ impl Control {
     pub(crate) fn failing_at(write: usize) -> Self {
         let control = Self::new();
         control.fail_at.store(write, Ordering::Relaxed);
+        control
+    }
+
+    /// One for which nothing of any of these names can be made, as on a
+    /// drive that cannot keep such a thing.
+    #[cfg(test)]
+    pub(crate) fn refusing(names: &[&str]) -> Self {
+        let control = Self::new();
+        *control.unkept.lock().unwrap() = names.iter().map(OsString::from).collect();
         control
     }
 
@@ -161,6 +181,9 @@ impl Control {
     }
 }
 
+/// What was left out of a copy, and why each.
+pub type Left = Vec<(PathBuf, Error)>;
+
 /// Outcome of an operation over several paths. One failure does not stop the
 /// rest of the batch.
 #[derive(Debug, Default)]
@@ -181,6 +204,11 @@ pub struct Report {
     /// What was in the way and went to the bin to make room.
     pub replaced: Vec<PathBuf>,
     pub failed: Vec<(PathBuf, Error)>,
+    /// For copies: what inside a folder was not copied with the rest of
+    /// it, because where it was going cannot keep such a thing: a link on
+    /// a drive in FAT, a name with a `?` in it there. The folder itself is
+    /// among the `done`, as whole as it can be there.
+    pub left_out: Left,
     /// Copies that failed part-way and were left for a look: the source,
     /// and where the part of it that went across is. Whoever goes on with
     /// one (see [`finish_copies`]) fills this in and makes no second copy.
@@ -201,6 +229,7 @@ impl Report {
         self.made.extend(more.made);
         self.replaced.extend(more.replaced);
         self.failed.extend(more.failed);
+        self.left_out.extend(more.left_out);
         self.begun.extend(more.begun);
     }
 }
@@ -401,7 +430,7 @@ impl Way {
     fn put(self, source: &Path, dest: &Path, control: &Control, report: &mut Report) -> Result<()> {
         match self {
             Self::Copy => {
-                copy_tidily(source, dest, control)?;
+                copy_tidily(source, dest, control, Some(&mut report.left_out))?;
                 report.made.push(dest.to_path_buf());
             }
             Self::Move => {
@@ -479,7 +508,11 @@ fn finish(begun: &[(PathBuf, PathBuf)], way: Way, control: &Control) -> Report {
             break;
         }
         control.set_doing(source);
-        match fill(source, dest, way, control) {
+        let left = match way {
+            Way::Copy => Some(&mut report.left_out),
+            Way::Move => None,
+        };
+        match fill(source, dest, way, control, left) {
             Ok(()) => {
                 match way {
                     // The whole of it counts as made now, the part that
@@ -501,13 +534,20 @@ fn finish(begun: &[(PathBuf, PathBuf)], way: Way, control: &Control) -> Report {
 }
 
 /// Makes `dest` a whole copy of `source`, given that a copy was begun
-/// there.
-fn fill(source: &Path, dest: &Path, way: Way, control: &Control) -> Result<()> {
+/// there. With somewhere to note it, what cannot be kept there is left out
+/// as it is from any copy.
+fn fill(
+    source: &Path,
+    dest: &Path,
+    way: Way,
+    control: &Control,
+    mut left: Option<&mut Left>,
+) -> Result<()> {
     control.check()?;
     let Ok(there) = fs::symlink_metadata(dest) else {
         // It never got this far: as for the first time.
         return match way {
-            Way::Copy => copy_tidily(source, dest, control),
+            Way::Copy => copy_tidily(source, dest, control, left),
             Way::Move => move_to(source, dest, control),
         };
     };
@@ -515,10 +555,12 @@ fn fill(source: &Path, dest: &Path, way: Way, control: &Control) -> Result<()> {
     if meta.is_dir() && there.is_dir() {
         for item in fs::read_dir(source).map_err(|e| Error::io(source, e))? {
             let item = item.map_err(|e| Error::io(source, e))?;
-            fill(&item.path(), &dest.join(item.file_name()), way, control)?;
+            let (from, to) = (item.path(), dest.join(item.file_name()));
+            let filled = fill(&from, &to, way, control, left.as_deref_mut());
+            leaving_out(filled, from, left.as_deref_mut())?;
         }
         // As the copy would have left it, had it got to the end.
-        fs::set_permissions(dest, meta.permissions()).map_err(|e| Error::io(dest, e))?;
+        keep_permissions(dest, &meta)?;
         if let Ok(folder) = File::open(dest) {
             keep_date(&folder, &meta);
         }
@@ -570,8 +612,13 @@ fn merge(
     if is_folder(source) && is_folder(dest) {
         for item in fs::read_dir(source).map_err(|e| Error::io(source, e))? {
             let item = item.map_err(|e| Error::io(source, e))?;
-            let onto = dest.join(item.file_name());
-            merge(&item.path(), &onto, way, bin, control, report)?;
+            let (from, onto) = (item.path(), dest.join(item.file_name()));
+            let merged = merge(&from, &onto, way, bin, control, report);
+            let left = match way {
+                Way::Copy => Some(&mut report.left_out),
+                Way::Move => None,
+            };
+            leaving_out(merged, from, left)?;
         }
         // Everything in it has gone across, so it is empty and goes too.
         if way == Way::Move {
@@ -785,7 +832,16 @@ pub(crate) fn move_to(source: &Path, dest: &Path, control: &Control) -> Result<(
         Ok(()) => Ok(()),
         // A rename cannot cross filesystems: copy, then remove the original.
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            copy_tidily(source, dest, control)?;
+            if let Err(error) = copy_tidily(source, dest, control, None) {
+                // A move takes all of a thing or none. Where part of it
+                // cannot be kept, no going on with it will make it whole,
+                // so what was made is taken away again: the thing is where
+                // it was, and nowhere else.
+                if error.is_for_good() {
+                    let _ = remove_made(dest);
+                }
+                return Err(error);
+            }
             control.before_writing(source)?;
             remove_any(source).map_err(|e| Error::io(source, e))
         }
@@ -796,13 +852,72 @@ pub(crate) fn move_to(source: &Path, dest: &Path, control: &Control) -> Result<(
 /// Copies `source` to `dest`, which must not exist. If the copy is cancelled
 /// the part already made is removed again; after any other failure it is
 /// left for the user to look at.
-fn copy_tidily(source: &Path, dest: &Path, control: &Control) -> Result<()> {
-    let result = copy_recursive(source, dest, control);
+///
+/// Given somewhere to note it in `left`, what inside a folder cannot be
+/// kept at `dest` is left out and the rest copied. Given nowhere, the
+/// first such thing fails the copy, as anything else would.
+fn copy_tidily(
+    source: &Path,
+    dest: &Path,
+    control: &Control,
+    mut left: Option<&mut Left>,
+) -> Result<()> {
+    let noted = left.as_deref().map_or(0, Vec::len);
+    let result = copy_recursive(source, dest, control, left.as_deref_mut());
     if matches!(result, Err(Error::Cancelled)) {
         // Best effort: there is nothing more to do if this fails too.
         let _ = remove_made(dest);
+        // Nothing of it was left out of a copy that is not there.
+        if let Some(left) = left {
+            left.truncate(noted);
+        }
     }
     result
+}
+
+/// What to make of how one thing inside a folder went. With somewhere to
+/// note it, a thing that cannot be kept where it was going is noted and
+/// passed over, and what is beside it goes on: one link does not keep a
+/// folder of photos off a stick. Anything else that went wrong still
+/// stops the folder.
+fn leaving_out(went: Result<()>, from: PathBuf, left: Option<&mut Left>) -> Result<()> {
+    match (went, left) {
+        (Err(error), Some(left)) if error.is_for_good() => {
+            left.push((from, error));
+            Ok(())
+        }
+        (went, _) => went,
+    }
+}
+
+/// What failing to make something at `dest` comes to. Some refusals are
+/// the drive's, for what the thing is, and are said so: `kind` is what was
+/// being made, where that is something not every drive can keep. The rest
+/// is passed on as it came.
+fn not_made(dest: &Path, kind: Option<&'static str>, error: io::Error) -> Error {
+    use rustix::io::Errno;
+
+    let is = |errno: Errno| error.raw_os_error() == Some(errno.raw_os_error());
+    let what = if is(Errno::INVAL) || is(Errno::ILSEQ) {
+        // FAT and its kin on a `?`, a `:`, a space at the end, or a name
+        // that is not text.
+        Some("a name like this")
+    } else if is(Errno::NAMETOOLONG) {
+        Some("a name this long")
+    } else if is(Errno::PERM) || error.kind() == io::ErrorKind::Unsupported {
+        // Not "you may not", which is another number: "there is no such
+        // thing here".
+        kind
+    } else {
+        None
+    };
+    match what {
+        Some(what) => Error::Unkept {
+            path: dest.to_path_buf(),
+            what,
+        },
+        None => Error::io(dest, error),
+    }
 }
 
 /// Removes what this operation made a moment ago, whatever it is like. The
@@ -840,20 +955,27 @@ fn open_up(path: &Path) {
     }
 }
 
-fn copy_recursive(source: &Path, dest: &Path, control: &Control) -> Result<()> {
+fn copy_recursive(
+    source: &Path,
+    dest: &Path,
+    control: &Control,
+    mut left: Option<&mut Left>,
+) -> Result<()> {
     control.check()?;
     let meta = fs::symlink_metadata(source).map_err(|e| Error::io(source, e))?;
 
     if meta.file_type().is_symlink() {
         let target = fs::read_link(source).map_err(|e| Error::io(source, e))?;
         control.before_writing(dest)?;
-        std::os::unix::fs::symlink(target, dest).map_err(|e| Error::io(dest, e))?;
+        std::os::unix::fs::symlink(target, dest).map_err(|e| not_made(dest, Some("a link"), e))?;
     } else if meta.is_dir() {
         control.before_writing(dest)?;
-        fs::create_dir(dest).map_err(|e| Error::io(dest, e))?;
+        fs::create_dir(dest).map_err(|e| not_made(dest, None, e))?;
         for item in fs::read_dir(source).map_err(|e| Error::io(source, e))? {
             let item = item.map_err(|e| Error::io(source, e))?;
-            copy_recursive(&item.path(), &dest.join(item.file_name()), control)?;
+            let (from, to) = (item.path(), dest.join(item.file_name()));
+            let copied = copy_recursive(&from, &to, control, left.as_deref_mut());
+            leaving_out(copied, from, left.as_deref_mut())?;
         }
         control.before_writing(dest)?;
         keep_permissions(dest, &meta)?;
@@ -898,15 +1020,15 @@ fn copy_special(source: &Path, dest: &Path, meta: &fs::Metadata) -> Result<()> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
     let kind = meta.file_type();
-    let kind = if kind.is_fifo() {
-        FileType::Fifo
+    let (kind, what) = if kind.is_fifo() {
+        (FileType::Fifo, "a pipe")
     } else if kind.is_socket() {
-        FileType::Socket
+        (FileType::Socket, "a socket")
     } else {
         return Err(Error::Device(source.to_path_buf()));
     };
     mknodat(CWD, dest, kind, Mode::from_raw_mode(meta.mode()), 0)
-        .map_err(|e| Error::io(dest, e.into()))?;
+        .map_err(|e| not_made(dest, Some(what), e.into()))?;
     // What was asked for is cut down to what new files are allowed here.
     keep_permissions(dest, meta)
 }
@@ -933,7 +1055,7 @@ fn copy_file(source: &Path, dest: &Path, meta: &fs::Metadata, control: &Control)
         .write(true)
         .create_new(true)
         .open(dest)
-        .map_err(|e| Error::io(dest, e))?;
+        .map_err(|e| not_made(dest, None, e))?;
 
     let mut fill = || -> Result<()> {
         use rustix::fs::{SeekFrom, seek};
@@ -2731,9 +2853,8 @@ mod tests {
             say(name, outcome(&report));
         }
 
-        // A folder with some of everything. Where the drive refuses one
-        // thing in it, the folder is said to have failed, and what did go
-        // across is whole.
+        // A folder with some of everything. What the drive refuses of it
+        // is left out and said, and all the rest of it is there, whole.
         let from = folder(home.path(), "tree");
         let to = folder(there.path(), "tree");
         let sources = awkward(&from);
@@ -2750,9 +2871,29 @@ mod tests {
             match failed {
                 None => {
                     assert!(report.done.contains(&copy), "{name}");
-                    let (was, is) = (contents(&[source.as_path()]), contents(&[copy.as_path()]));
-                    assert!(was == is, "{name}");
-                    say(&format!("the folder's {name:?}"), "taken".into());
+                    let left: Vec<&(PathBuf, Error)> = report
+                        .left_out
+                        .iter()
+                        .filter(|(left, _)| left.starts_with(source))
+                        .collect();
+                    let paths: Vec<PathBuf> = left.iter().map(|(left, _)| left.clone()).collect();
+                    assert_eq!(
+                        gone_without(source, &copy, &paths),
+                        Vec::<PathBuf>::new(),
+                        "{name}"
+                    );
+                    if left.is_empty() {
+                        let was = contents(&[source.as_path()]);
+                        assert!(was == contents(&[copy.as_path()]), "{name}");
+                        say(&format!("the folder's {name:?}"), "taken".into());
+                    }
+                    for (_, error) in left {
+                        assert!(error.is_for_good(), "{error}");
+                        say(
+                            &format!("the folder's {name:?}"),
+                            format!("taken, without: {error}"),
+                        );
+                    }
                 }
                 Some((_, error)) => {
                     let begun = report.begun.iter().any(|(begun, _)| begun == source);
@@ -2933,5 +3074,314 @@ mod tests {
             stops += 1;
         }
         assert!(stops > 5, "{stops}");
+    }
+
+    /// A folder to try a drive that cannot keep everything on: three
+    /// things in it that such a drive refuses, one of them a folder, and
+    /// around them what it takes.
+    fn part_unkeepable(root: &Path) -> PathBuf {
+        let thing = root.join("thing");
+        fs::create_dir_all(thing.join("deep/no")).unwrap();
+        write(&thing.join("a.txt"), "aaa");
+        write(&thing.join("odd?.txt"), "odd");
+        std::os::unix::fs::symlink("a.txt", thing.join("link")).unwrap();
+        write(&thing.join("deep/b.txt"), "bbb");
+        write(&thing.join("deep/no/c.txt"), "ccc");
+        write(&thing.join("deep/later.txt"), "later");
+        write(&thing.join("z.txt"), "zzz");
+        thing
+    }
+
+    const UNKEEPABLE: [&str; 3] = ["odd?.txt", "link", "no"];
+
+    /// What of the folder made by [`part_unkeepable`] is to be left out.
+    fn to_be_left(thing: &Path) -> Vec<PathBuf> {
+        vec![
+            thing.join("deep/no"),
+            thing.join("link"),
+            thing.join("odd?.txt"),
+        ]
+    }
+
+    fn left_of(report: &Report) -> Vec<PathBuf> {
+        let mut left: Vec<PathBuf> = report.left_out.iter().map(|(at, _)| at.clone()).collect();
+        left.sort();
+        left
+    }
+
+    /// Everything at and under `source` that has nothing of its name
+    /// under `copy`, but for what is at or under one of `left`.
+    fn gone_without(source: &Path, copy: &Path, left: &[PathBuf]) -> Vec<PathBuf> {
+        fn walk(at: &Path, copy: &Path, left: &[PathBuf], gone: &mut Vec<PathBuf>) {
+            if left.iter().any(|left| left == at) {
+                assert!(fs::symlink_metadata(copy).is_err(), "{copy:?} is there");
+                return;
+            }
+            let Ok(there) = fs::symlink_metadata(copy) else {
+                gone.push(at.to_path_buf());
+                return;
+            };
+            let meta = fs::symlink_metadata(at).unwrap();
+            assert_eq!(meta.is_dir(), there.is_dir(), "{at:?}");
+            if meta.is_dir() {
+                for item in fs::read_dir(at).unwrap() {
+                    let item = item.unwrap();
+                    walk(&item.path(), &copy.join(item.file_name()), left, gone);
+                }
+            }
+        }
+        let mut gone = Vec::new();
+        walk(source, copy, left, &mut gone);
+        gone
+    }
+
+    #[test]
+    fn what_a_drive_cannot_keep_is_left_out_of_a_folder_and_the_rest_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir_all(&dst).unwrap();
+        let thing = part_unkeepable(&src);
+        let before = snapshot(&src);
+
+        let report = copy_into(
+            std::slice::from_ref(&thing),
+            &dst,
+            &Control::refusing(&UNKEEPABLE),
+        );
+        let copy = dst.join("thing");
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(report.done, std::slice::from_ref(&copy));
+        assert_eq!(report.made, std::slice::from_ref(&copy));
+        assert!(report.begun.is_empty());
+        assert_eq!(left_of(&report), to_be_left(&thing));
+        for (_, error) in &report.left_out {
+            assert!(error.is_for_good(), "{error}");
+            assert!(
+                error.to_string().ends_with("cannot be kept there"),
+                "{error}"
+            );
+        }
+        // All the rest is there, and is what it was.
+        assert_eq!(
+            gone_without(&thing, &copy, &to_be_left(&thing)),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(unlike(&copy, &thing), Vec::<PathBuf>::new());
+        assert_eq!(
+            fs::read_to_string(copy.join("deep/later.txt")).unwrap(),
+            "later"
+        );
+        assert_eq!(snapshot(&src), before);
+    }
+
+    #[test]
+    fn a_thing_by_itself_that_cannot_be_kept_fails_and_not_for_want_of_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir_all(&dst).unwrap();
+        let thing = part_unkeepable(&src);
+
+        let sources = [thing.join("link"), thing.join("a.txt")];
+        let report = copy_into(&sources, &dst, &Control::refusing(&UNKEEPABLE));
+        // The one beside it goes all the same.
+        assert_eq!(report.done, [dst.join("a.txt")]);
+        assert!(report.left_out.is_empty() && report.begun.is_empty());
+        let [(failed, error)] = report.failed.as_slice() else {
+            panic!("{:?}", report.failed);
+        };
+        assert_eq!(failed, &thing.join("link"));
+        assert!(error.is_for_good(), "{error}");
+        // No administrator would get it there either, so none is offered.
+        assert!(!crate::elevated::is_denied(error));
+        assert!(fs::symlink_metadata(dst.join("link")).is_err());
+    }
+
+    #[test]
+    fn a_refusal_is_told_from_what_the_drive_cannot_keep() {
+        use rustix::io::Errno;
+
+        let at = Path::new("/drive/thing");
+        let made = |kind, errno: Errno| {
+            not_made(at, kind, io::Error::from_raw_os_error(errno.raw_os_error()))
+        };
+        let unkept = |error: Error| match error {
+            Error::Unkept { path, what } => {
+                assert_eq!(path, at);
+                Some(what)
+            }
+            _ => None,
+        };
+        // No links or pipes there at all.
+        assert_eq!(unkept(made(Some("a link"), Errno::PERM)), Some("a link"));
+        assert_eq!(
+            unkept(made(Some("a pipe"), Errno::OPNOTSUPP)),
+            Some("a pipe")
+        );
+        // The name, whatever was being made under it.
+        assert_eq!(unkept(made(None, Errno::INVAL)), Some("a name like this"));
+        assert_eq!(
+            unkept(made(Some("a link"), Errno::ILSEQ)),
+            Some("a name like this")
+        );
+        assert_eq!(
+            unkept(made(None, Errno::NAMETOOLONG)),
+            Some("a name this long")
+        );
+        // These are not the drive's nature, and going on may get past them.
+        for (kind, errno) in [
+            (None, Errno::PERM),
+            (None, Errno::ACCESS),
+            (Some("a link"), Errno::ACCESS),
+            (Some("a link"), Errno::NOSPC),
+            (None, Errno::ROFS),
+        ] {
+            let error = made(kind, errno);
+            assert!(!error.is_for_good(), "{kind:?} {errno:?}: {error}");
+        }
+        assert!(crate::elevated::is_denied(&made(None, Errno::ACCESS)));
+        assert_eq!(
+            made(Some("a link"), Errno::PERM).to_string(),
+            "/drive/thing: a link cannot be kept there"
+        );
+    }
+
+    #[test]
+    fn a_move_to_a_drive_that_cannot_keep_all_of_a_folder_moves_none_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(other) = elsewhere(dir.path()) else {
+            return;
+        };
+        let src = dir.path().join("src");
+        let thing = part_unkeepable(&src);
+        write(&src.join("plain.txt"), "plain");
+        let before = snapshot(&src.join("thing"));
+
+        let sources = [thing.clone(), src.join("plain.txt")];
+        let report = move_into(&sources, other.path(), &Control::refusing(&UNKEEPABLE));
+        // What can go whole goes.
+        assert_eq!(report.done, [other.path().join("plain.txt")]);
+        assert!(!src.join("plain.txt").exists());
+        // The folder is where it was, all of it, and nowhere else.
+        let [(failed, error)] = report.failed.as_slice() else {
+            panic!("{:?}", report.failed);
+        };
+        assert_eq!(failed, &thing);
+        assert!(error.is_for_good(), "{error}");
+        assert!(report.begun.is_empty() && report.left_out.is_empty());
+        assert_eq!(snapshot(&thing), before);
+        assert!(fs::symlink_metadata(other.path().join("thing")).is_err());
+    }
+
+    #[test]
+    fn a_copy_with_things_left_out_stopped_anywhere_says_only_what_is_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stops = 0;
+        for look in 1.. {
+            let src = dir.path().join(format!("src-{look}"));
+            let dst = dir.path().join(format!("dst-{look}"));
+            fs::create_dir_all(&dst).unwrap();
+            let thing = part_unkeepable(&src);
+            fs::create_dir(src.join("second")).unwrap();
+            write(&src.join("second/odd?.txt"), "odd");
+            write(&src.join("second/fine.txt"), "fine");
+
+            let control = Control::refusing(&UNKEEPABLE);
+            control.stop_at.store(look, Ordering::Relaxed);
+            let sources = [thing.clone(), src.join("second")];
+            let report = copy_into(&sources, &dst, &control);
+            // What is there is what is said to be done, and no part of
+            // anything else.
+            let mut there: Vec<PathBuf> = fs::read_dir(&dst)
+                .unwrap()
+                .map(|item| item.unwrap().path())
+                .collect();
+            there.sort();
+            let mut done = report.done.clone();
+            done.sort();
+            assert_eq!(there, done, "stopped at look {look}");
+            // Nothing is said to be left out of a copy that is not there.
+            for (left, _) in &report.left_out {
+                let of = sources
+                    .iter()
+                    .find(|source| left.starts_with(source))
+                    .unwrap();
+                let copy = dst.join(of.file_name().unwrap());
+                assert!(
+                    report.done.contains(&copy),
+                    "{left:?}, stopped at look {look}"
+                );
+            }
+            for source in &sources {
+                let copy = dst.join(source.file_name().unwrap());
+                if copy.exists() {
+                    let left = left_of(&report);
+                    assert_eq!(gone_without(source, &copy, &left), Vec::<PathBuf>::new());
+                }
+            }
+            if !report.cancelled {
+                assert_eq!(report.left_out.len(), 4);
+                break;
+            }
+            stops += 1;
+        }
+        assert!(stops > 5, "{stops}");
+    }
+
+    #[test]
+    fn going_on_with_a_copy_leaves_out_what_cannot_be_kept_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        let thing = part_unkeepable(&src);
+        // As far as it got the first time.
+        let copy = dst.join("thing");
+        fs::create_dir_all(copy.join("deep")).unwrap();
+        write(&copy.join("a.txt"), "aaa");
+
+        let begun = [(thing.clone(), copy.clone())];
+        let report = finish_copies(&begun, &Control::refusing(&UNKEEPABLE));
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(report.done, std::slice::from_ref(&copy));
+        assert_eq!(left_of(&report), to_be_left(&thing));
+        assert_eq!(
+            gone_without(&thing, &copy, &to_be_left(&thing)),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(unlike(&copy, &thing), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_folder_put_onto_one_that_is_there_leaves_out_what_cannot_be_kept() {
+        use crate::undo::FolderBin;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        let thing = part_unkeepable(&src);
+        let copy = dst.join("thing");
+        fs::create_dir_all(copy.join("deep")).unwrap();
+        write(&copy.join("a.txt"), "old");
+        write(&copy.join("kept.txt"), "was here");
+
+        let bin = FolderBin::new(dir.path().join("bin"));
+        let control = Control::refusing(&UNKEEPABLE);
+        let report = copy_into_with(
+            std::slice::from_ref(&thing),
+            &dst,
+            Clash::Replace,
+            &bin,
+            &control,
+        );
+        assert!(report.is_clean(), "{:?}", report.failed);
+        assert_eq!(report.done, std::slice::from_ref(&copy));
+        assert_eq!(report.replaced, [copy.join("a.txt")]);
+        assert_eq!(left_of(&report), to_be_left(&thing));
+        assert_eq!(
+            gone_without(&thing, &copy, &to_be_left(&thing)),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "aaa");
+        assert_eq!(
+            fs::read_to_string(copy.join("kept.txt")).unwrap(),
+            "was here"
+        );
     }
 }

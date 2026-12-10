@@ -541,6 +541,28 @@ enum Op {
     AsAdmin(Request),
 }
 
+/// What came of an operation on several things, in a line.
+fn said_of(verb: &str, report: &ops::Report) -> String {
+    let mut message = match (report.done.len(), report.cancelled) {
+        (0, true) => "Stopped before anything was done".to_string(),
+        (0, false) if report.failed.is_empty() => "Nothing to do: already here".to_string(),
+        (done, true) => format!("{verb} {}, then stopped", count(done, "item")),
+        (done, false) => format!("{verb} {}", count(done, "item")),
+    };
+    // What a folder went without, where it went: the first is said, as
+    // the first failure is.
+    if let Some((_, error)) = report.left_out.first() {
+        message.push_str(&format!(
+            ", leaving out {} inside: {error}",
+            count(report.left_out.len(), "thing")
+        ));
+    }
+    if let Some((_, error)) = report.failed.first() {
+        message.push_str(&format!(", {} failed: {error}", report.failed.len()));
+    }
+    message
+}
+
 /// Sources and where the copy of each was begun.
 type Begun = Vec<(PathBuf, PathBuf)>;
 
@@ -1024,19 +1046,12 @@ impl Op {
 
     fn run(self, control: &Control, bin: &dyn Bin) -> OpDone {
         let batch = |verb: &str, report: ops::Report, is_cut: bool| {
-            let mut message = match (report.done.len(), report.cancelled) {
-                (0, true) => "Stopped before anything was done".to_string(),
-                (0, false) if report.failed.is_empty() => "Nothing to do: already here".to_string(),
-                (done, true) => format!("{verb} {}, then stopped", count(done, "item")),
-                (done, false) => format!("{verb} {}", count(done, "item")),
-            };
-            if let Some((_, error)) = report.failed.first() {
-                message.push_str(&format!(", {} failed: {error}", report.failed.len()));
-            }
             OpDone {
                 job: 0,
-                message,
-                is_error: !report.is_clean(),
+                message: said_of(verb, &report),
+                // What was left out is no failure of the copy, but it is
+                // not to be missed either.
+                is_error: !report.is_clean() || !report.left_out.is_empty(),
                 focus: report.done.first().filter(|p| p.exists()).cloned(),
                 consumed_cut: is_cut && report.is_clean() && !report.cancelled,
                 cut_sources: Vec::new(),
