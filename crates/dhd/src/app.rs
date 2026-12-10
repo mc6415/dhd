@@ -683,14 +683,6 @@ fn stopped_of(report: &ops::Report, sources: &[PathBuf]) -> Option<(Vec<PathBuf>
         .then(|| (sources.to_vec(), report.begun.clone()))
 }
 
-/// Whether a copy or a move that could not finish is offered to be gone on
-/// with. Not one that replaces what is there: going on would put every
-/// file it had already replaced in the bin a second time, and copy it
-/// again, with the bin taking up the room that ran out.
-fn can_go_on(clash: ops::Clash) -> bool {
-    clash != ops::Clash::Replace
-}
-
 /// What failed in such a way, as what would be tried again: the sources
 /// to begin on, and those whose copy was begun and left part-made, to be
 /// gone on with where they are.
@@ -746,7 +738,7 @@ pub(crate) fn describe(request: &Request) -> String {
     };
     // Said first: the end of a long line is the part that gets cut off.
     let replacing = |clash: &ops::Clash| match clash {
-        ops::Clash::Replace => " and replace:",
+        ops::Clash::Replace | ops::Clash::ReplaceUnlike => " and replace:",
         _ => "",
     };
     match request {
@@ -1439,16 +1431,16 @@ impl Op {
                 // was there before and stays.
                 let undo = Undo::Discard(report.made.clone());
                 let (replaced, left) = (report.replaced.len(), report.skipped.len());
+                // Tried again, what it replaced already it leaves be.
                 let request = |(sources, begun)| Request::Copy {
                     sources,
                     dest: dest.clone(),
-                    clash,
+                    clash: clash.going_on(),
                     begun,
                 };
                 let refused = refused_of(&report).map(request);
                 let unfinished = unfinished_of(&report)
                     .or_else(|| stopped_of(&report, &sources))
-                    .filter(|_| can_go_on(clash))
                     .map(request);
                 batch("Copied", report, false)
                     .with_clashes(clash, replaced, left)
@@ -1471,13 +1463,12 @@ impl Op {
                 let request = |(sources, begun)| Request::Move {
                     sources,
                     dest: dest.clone(),
-                    clash,
+                    clash: clash.going_on(),
                     begun,
                 };
                 let refused = refused_of(&report).map(request);
                 let unfinished = unfinished_of(&report)
                     .or_else(|| stopped_of(&report, &sources))
-                    .filter(|_| can_go_on(clash))
                     .map(request);
                 let mut done = batch("Moved", report, true)
                     .with_clashes(clash, replaced, left)

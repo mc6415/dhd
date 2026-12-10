@@ -10234,20 +10234,50 @@ fn a_copy_that_could_not_finish_can_be_gone_on_with() {
     };
     assert_eq!(stopped_of(&plain, &[h.root.join("two.txt")]), None);
 
-    // A copy that replaces what is there is not offered to be gone on
-    // with: that would bin again what it had replaced already.
+    // A copy that was replacing what is there is gone on with too, and
+    // then leaves be what it had replaced already: a folder of two, of
+    // which one had gone across when the room ran out.
     let task = h.app.spawn(Op::Copy {
-        sources: vec![h.root.join("never.txt")],
+        sources: vec![h.root.join("never")],
         dest: h.root.join("beta"),
         clash: ops::Clash::Replace,
         begun: Vec::new(),
     });
     h.pump(task);
     assert!(h.app.status.is_error);
+    let said = h.app.status.text.clone();
+    assert!(said.ends_with(" (g f goes on with it)"), "{said}");
+    let waiting = h.app.unfinished.clone();
     assert!(
-        !h.app.status.text.contains("goes on with it"),
-        "{}",
-        h.app.status.text
+        matches!(
+            waiting,
+            Some(Request::Copy {
+                clash: ops::Clash::ReplaceUnlike,
+                ..
+            })
+        ),
+        "{waiting:?}"
+    );
+    let dated = |path: PathBuf, contents: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, contents).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(86_400))
+            .unwrap();
+    };
+    dated(h.root.join("never/went.txt"), "went");
+    dated(h.root.join("beta/never/went.txt"), "went");
+    dated(h.root.join("never/waits.txt"), "the new one");
+    dated(h.root.join("beta/never/waits.txt"), "old");
+    h.keys("g f");
+    assert_eq!(
+        h.app.status.text,
+        "Copied 1 item, 1 item replaced and now in the trash"
+    );
+    let now = |name: &str| fs::read_to_string(h.root.join("beta/never").join(name)).unwrap();
+    assert_eq!(
+        (now("went.txt"), now("waits.txt")),
+        ("went".into(), "the new one".into())
     );
     assert!(h.app.unfinished.is_none());
 

@@ -308,8 +308,25 @@ pub enum Clash {
     /// folder going onto a folder is merged into it, and only the files
     /// inside that clash are replaced.
     Replace,
+    /// [`Clash::Replace`], for going on with one that could not finish:
+    /// a file that is there already with the length and the date of the
+    /// one coming is left as it is. It is, as like as not, the copy the
+    /// first try made, and putting it in the bin to copy it again would
+    /// fill the bin with the room that ran out.
+    ReplaceUnlike,
     /// It is left where it was.
     Skip,
+}
+
+impl Clash {
+    /// The way to try again what this way could not finish.
+    #[must_use]
+    pub fn going_on(self) -> Self {
+        match self {
+            Self::Replace => Self::ReplaceUnlike,
+            other => other,
+        }
+    }
 }
 
 /// The sources whose names are taken in `dest_dir`. One that is already in
@@ -504,8 +521,9 @@ fn place(
         Some((Clash::Skip, _)) if taken && !already_there => {
             report.skipped.push(source.to_path_buf());
         }
-        Some((Clash::Replace, bin)) if taken && !already_there => {
-            merge(source, &wanted, way, bin, control, report)?;
+        Some((clash @ (Clash::Replace | Clash::ReplaceUnlike), bin)) if taken && !already_there => {
+            let leave_alike = clash == Clash::ReplaceUnlike;
+            merge(source, &wanted, way, bin, leave_alike, control, report)?;
             report.done.push(wanted);
         }
         _ => {
@@ -643,14 +661,88 @@ fn fill(
     Ok(())
 }
 
+/// Whether what is at `dest` is what a copy of `source` would be: a file
+/// of its length and its date, to the two seconds a drive in FAT keeps,
+/// or a link to the same place. Never a folder: those are gone into.
+fn alike(source: &Path, dest: &Path) -> bool {
+    let (Ok(coming), Ok(there)) = (fs::symlink_metadata(source), fs::symlink_metadata(dest)) else {
+        return false;
+    };
+    if coming.is_file() && there.is_file() {
+        let (Ok(its), Ok(theirs)) = (coming.modified(), there.modified()) else {
+            return false;
+        };
+        let apart = its
+            .duration_since(theirs)
+            .unwrap_or_else(|earlier| earlier.duration());
+        return coming.len() == there.len() && apart <= crate::compare::SLACK;
+    }
+    coming.file_type().is_symlink()
+        && there.file_type().is_symlink()
+        && fs::read_link(source).is_ok_and(|to| fs::read_link(dest).is_ok_and(|other| other == to))
+}
+
+/// Whether two files hold the same, read through to be sure of it.
+fn same_contents(one: &Path, other: &Path, control: &Control) -> Result<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Opened so as never to wait, should either have been swapped for a
+    // pipe since it was looked at.
+    let open = |path: &Path| -> Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(path)
+            .map_err(|e| Error::io(path, e))?;
+        match file.metadata() {
+            Ok(opened) if opened.is_file() => Ok(file),
+            _ => {
+                let changed = io::Error::new(io::ErrorKind::InvalidInput, "it is no longer a file");
+                Err(Error::io(path, changed))
+            }
+        }
+    };
+    let (mut one_file, mut other_file) = (open(one)?, open(other)?);
+    let (mut piece, mut beside) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        control.check()?;
+        let read = one_file.read(&mut piece).map_err(|e| Error::io(one, e))?;
+        // As much of the other as there was of the one, however it comes.
+        let mut had = 0;
+        while had < read {
+            match other_file.read(&mut beside[had..read]) {
+                Ok(0) => return Ok(false),
+                Ok(more) => had += more,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(Error::io(other, error)),
+            }
+        }
+        if read == 0 {
+            // The one is at its end: so must the other be.
+            let more = other_file.read(&mut beside[..1]);
+            return Ok(more.map_err(|e| Error::io(other, e))? == 0);
+        }
+        if piece[..read] != beside[..read] {
+            return Ok(false);
+        }
+    }
+}
+
 /// Puts `source` at `dest` whatever is there: a folder onto a folder goes
 /// in beside what that holds, and anything else that is in the way goes to
 /// the bin first.
+///
+/// With `leave_alike`, which is for going on with what could not finish, a
+/// file or a link that is there and is [`alike`] is left there. A copy
+/// goes by that alone, as nothing is taken away either side. A move takes
+/// the source away, so it reads both through first, and replaces as ever
+/// if they turn out not to hold the same.
 fn merge(
     source: &Path,
     dest: &Path,
     way: Way,
     bin: &dyn Bin,
+    leave_alike: bool,
     control: &Control,
     report: &mut Report,
 ) -> Result<()> {
@@ -663,7 +755,7 @@ fn merge(
         for item in fs::read_dir(source).map_err(|e| Error::io(source, e))? {
             let item = item.map_err(|e| Error::io(source, e))?;
             let (from, onto) = (item.path(), dest.join(item.file_name()));
-            let merged = merge(&from, &onto, way, bin, control, report);
+            let merged = merge(&from, &onto, way, bin, leave_alike, control, report);
             let left = match way {
                 Way::Copy => Some(&mut report.left_out),
                 Way::Move => None,
@@ -675,6 +767,27 @@ fn merge(
             fs::remove_dir(source).map_err(|e| Error::io(source, e))?;
         }
         return Ok(());
+    }
+    if leave_alike && alike(source, dest) {
+        let is_file = fs::symlink_metadata(source).is_ok_and(|meta| meta.is_file());
+        match way {
+            Way::Copy => {
+                // It was counted in what there was to do, and is done.
+                control
+                    .bytes
+                    .fetch_add(weight_of(source), Ordering::Relaxed);
+                return Ok(());
+            }
+            Way::Move if !is_file || same_contents(source, dest, control)? => {
+                remove_any(source).map_err(|e| Error::io(source, e))?;
+                // Undone, it goes back to where it was like the rest.
+                report
+                    .moved
+                    .push((source.to_path_buf(), dest.to_path_buf()));
+                return Ok(());
+            }
+            Way::Move => {}
+        }
     }
     if let Err(error) = bin.discard(dest) {
         // The bin's own words for it say little. If the folder may not be
@@ -3552,6 +3665,121 @@ mod tests {
             Vec::<PathBuf>::new()
         );
         assert_eq!(unlike(&copy, &thing), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn going_on_with_a_replacing_leaves_what_it_had_replaced_already() {
+        use crate::undo::FolderBin;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        let names = ["a.txt", "b.txt", "deep/c.txt", "deep/d.txt"];
+        let lay = || {
+            let _ = fs::remove_dir_all(dir.path().join("bin"));
+            let _ = fs::remove_dir_all(&src);
+            let _ = fs::remove_dir_all(&dst);
+            for name in names {
+                fs::create_dir_all(src.join("album/deep")).unwrap();
+                fs::create_dir_all(dst.join("album/deep")).unwrap();
+                write(&src.join("album").join(name), &format!("the new {name}"));
+                write(&dst.join("album").join(name), "old");
+            }
+            FolderBin::new(dir.path().join("bin"))
+        };
+        let sources = [src.join("album")];
+
+        // The disk fills at each write in turn. Gone on with, every old
+        // file is in the bin once, and no copy of the new ones is.
+        for at in 1..=names.len() {
+            let bin = lay();
+            let first = copy_into_with(
+                &sources,
+                &dst,
+                Clash::Replace,
+                &bin,
+                &Control::failing_at(at),
+            );
+            assert_eq!(first.failed.len(), 1, "failing at {at}");
+            let again = copy_into_with(
+                &sources,
+                &dst,
+                Clash::Replace.going_on(),
+                &bin,
+                &Control::new(),
+            );
+            assert!(again.is_clean(), "at {at}: {:?}", again.failed);
+            for name in names {
+                let now = fs::read_to_string(dst.join("album").join(name)).unwrap();
+                assert_eq!(now, format!("the new {name}"), "at {at}");
+            }
+            let binned = first.replaced.len() + again.replaced.len();
+            assert_eq!(binned, names.len(), "at {at}");
+            assert_eq!(bin.holds().len(), names.len(), "at {at}");
+            // What the first try made is its own to take back; what
+            // going on made is all that going on says it made.
+            assert_eq!(first.made.len() + again.made.len(), names.len(), "at {at}");
+
+            // Replacing outright, which is what pasting again does, bins
+            // what is there whatever it is.
+            let outright = copy_into_with(&sources, &dst, Clash::Replace, &bin, &Control::new());
+            assert_eq!(outright.replaced.len(), names.len());
+        }
+
+        // A move takes the source away, so being as long and as old is
+        // not enough for it: it reads both, and replaces what differs.
+        let bin = lay();
+        let dated = |path: &Path, contents: &str| {
+            write(path, contents);
+            let file = File::options().write(true).open(path).unwrap();
+            let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+            file.set_modified(then).unwrap();
+        };
+        dated(&src.join("album/a.txt"), "same");
+        dated(&dst.join("album/a.txt"), "same");
+        dated(&src.join("album/b.txt"), "abcd");
+        dated(&dst.join("album/b.txt"), "wxyz");
+        std::os::unix::fs::symlink("a.txt", src.join("album/link")).unwrap();
+        std::os::unix::fs::symlink("a.txt", dst.join("album/link")).unwrap();
+        let moved = move_into_with(&sources, &dst, Clash::ReplaceUnlike, &bin, &Control::new());
+        assert!(moved.is_clean(), "{:?}", moved.failed);
+        assert!(!src.join("album").exists(), "all of it went");
+        assert_eq!(fs::read_to_string(dst.join("album/a.txt")).unwrap(), "same");
+        assert_eq!(fs::read_to_string(dst.join("album/b.txt")).unwrap(), "abcd");
+        let mut replaced = moved.replaced.clone();
+        replaced.sort();
+        assert_eq!(
+            replaced,
+            [
+                dst.join("album/b.txt"),
+                dst.join("album/deep/c.txt"),
+                dst.join("album/deep/d.txt"),
+            ]
+        );
+        assert_eq!(bin.holds().len(), 3);
+        // Undone, what was left where it was goes back with the rest.
+        let pair = |name: &str| (src.join("album").join(name), dst.join("album").join(name));
+        assert!(moved.moved.contains(&pair("a.txt")));
+        assert!(moved.moved.contains(&pair("link")));
+
+        // A copy takes nothing away, and goes by length and date alone.
+        let bin = lay();
+        dated(&src.join("album/b.txt"), "abcd");
+        dated(&dst.join("album/b.txt"), "wxyz");
+        let copied = copy_into_with(&sources, &dst, Clash::ReplaceUnlike, &bin, &Control::new());
+        assert!(copied.is_clean());
+        assert_eq!(fs::read_to_string(dst.join("album/b.txt")).unwrap(), "wxyz");
+        assert_eq!(copied.replaced.len(), names.len() - 1);
+        // Two seconds apart is as near as some drives keep a date; more
+        // than that is another file.
+        let late = File::options()
+            .write(true)
+            .open(dst.join("album/b.txt"))
+            .unwrap();
+        let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_403);
+        late.set_modified(then).unwrap();
+        let copied = copy_into_with(&sources, &dst, Clash::ReplaceUnlike, &bin, &Control::new());
+        assert_eq!(copied.replaced, [dst.join("album/b.txt")]);
+        assert_eq!(fs::read_to_string(dst.join("album/b.txt")).unwrap(), "abcd");
     }
 
     #[test]

@@ -113,6 +113,7 @@ fn clash_word(clash: Clash) -> &'static str {
         Clash::KeepBoth => "keep",
         Clash::Skip => "skip",
         Clash::Replace => "replace",
+        Clash::ReplaceUnlike => "replace-unlike",
     }
 }
 
@@ -323,6 +324,7 @@ impl Request {
             "keep" => Ok(Clash::KeepBoth),
             "skip" => Ok(Clash::Skip),
             "replace" => Ok(Clash::Replace),
+            "replace-unlike" => Ok(Clash::ReplaceUnlike),
             other => Err(format!("not understood: {other:?}")),
         };
         let missing = |what: &str| format!("the request names no {what}");
@@ -732,6 +734,13 @@ mod tests {
                 dest: PathBuf::from("/srv"),
                 clash: Clash::Replace,
                 begun: vec![(PathBuf::from("/a/thing"), odd.clone())],
+            },
+            // Going on with one that was replacing.
+            Request::Move {
+                sources: vec![PathBuf::from("/a/thing")],
+                dest: PathBuf::from("/srv"),
+                clash: Clash::ReplaceUnlike,
+                begun: Vec::new(),
             },
             Request::MoveBack(vec![
                 (odd.clone(), PathBuf::from("/home/ada/was here")),

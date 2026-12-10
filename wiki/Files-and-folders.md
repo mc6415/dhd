@@ -590,10 +590,12 @@ to put it away) and is kept until another operation leaves something undone.
   it is done, and undone as one. Pasting again instead makes a second copy beside the
   first, `Photos (1)`; and starting any other copy or move lets this one go. If going on
   fails again, or you stop it, `g f` goes on once more from where that got to.
-- **Not after "Replace".** A copy that was replacing what was there is not offered to be
-  gone on with: it would put in the trash, a second time, everything it had replaced
-  already. Paste again once there is room, and empty the trash first if that is where the
-  room went.
+- **After "Replace", what went across already is left alone.** Going on puts nothing in
+  the trash a second time: a file that is there with the length and the date of the one
+  coming is taken to be the one that went across the first time, and stays. That is how
+  it differs from pasting again with Replace, which replaces everything whatever it is.
+  A move reads both files through before it takes the one it came from away. Undo takes
+  the two tries back one at a time.
 - **A move takes nothing away until all of it is across.** What failed is still where it was.
 - **Permissions stay behind where the drive has none.** A stick or a card in FAT, and a phone,
   cannot be told who may read or run a file. The files go across all the same and get what

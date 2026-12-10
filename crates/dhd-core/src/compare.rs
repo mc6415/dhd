@@ -14,7 +14,7 @@ use crate::entry::Entry;
 
 /// How far apart two dates may be and still be the same. FAT keeps them to
 /// two seconds, so a file copied to a stick and back is that far out.
-const SLACK: Duration = Duration::from_secs(2);
+pub(crate) const SLACK: Duration = Duration::from_secs(2);
 
 /// What two folders do not have alike.
 #[derive(Debug, Default, PartialEq, Eq)]
