@@ -49,6 +49,7 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `set_letter` | Give this folder a letter to come back by | `m` then the letter | `ctrl+shift+m` then the letter |
 | `go_to_letter` | Go to the folder that has a letter | `'` then the letter | `ctrl+m` then the letter |
 | `jump` | Pick from the folders you have visited | `z` | `ctrl+g` |
+| `recent` | Pick from the files opened lately, and go to one | `g R` | `ctrl+alt+r` |
 | `find_file` | Find a file or folder under this one by typing part of its name | `f` | `ctrl+p` |
 | `find_in_files` | Search inside the files under this folder for some text | `g /` | `ctrl+shift+f` |
 

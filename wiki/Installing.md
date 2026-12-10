@@ -238,6 +238,7 @@ given with `--state-dir`). Each is a small text file and can be deleted at any t
 | `sorts` | the sort order chosen for a folder |
 | `views` | the folders switched to a grid, or to a list |
 | `open-with` | the applications last chosen in "open with" |
+| `recent-files` | the files opened from DHD, for the list of files opened lately |
 | `theme` | the theme picked in the theme picker |
 | `session` | the tabs and splits the last run closed with; written only with `restore_tabs = true` |
 | `file-manager-before` | written by `default-file-manager.sh`: who had folders before DHD |

@@ -25,6 +25,8 @@ pub enum Kind {
     Lines,
     /// Folders visited before, most frecent first.
     Jump,
+    /// Files opened lately, here or in the desktop's programs, newest first.
+    Recent,
     /// Where there is to go: drives and servers, or the places and
     /// bookmarks, or all of them.
     Devices,
@@ -136,6 +138,7 @@ impl Picker {
             Kind::Files => "Find a file under this folder",
             Kind::Lines => "Narrow down the lines found",
             Kind::Jump => "Jump to a folder you have visited",
+            Kind::Recent => "Go to a file opened lately",
             Kind::Devices => "Go to a drive or server",
             Kind::Themes => "Choose a theme",
             Kind::Apps => "Open with which application?",
@@ -154,6 +157,8 @@ impl Picker {
             (Kind::Lines, _, false) => "No matching line",
             (Kind::Jump, _, true) => "No folders visited yet",
             (Kind::Jump, _, false) => "No matching folder",
+            (Kind::Recent, _, true) => "Nothing has been opened lately",
+            (Kind::Recent, _, false) => "No matching file",
             (Kind::Devices, _, true) => "No places or drives",
             (Kind::Devices, _, false) => "No matching place or drive",
             (Kind::Themes, _, _) => "No matching theme",

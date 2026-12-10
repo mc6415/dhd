@@ -117,6 +117,7 @@ actions! {
     FindFile, "find_file", "Find file";
     FindInFiles, "find_in_files", "Search inside the files under this folder";
     Jump, "jump", "Jump to folder";
+    Recent, "recent", "Go to a file opened lately";
     CommandPalette, "command_palette", "Command palette";
     Themes, "themes", "Choose a theme";
     GoTrash, "go_trash", "Go to the trash";
@@ -397,6 +398,7 @@ impl Preset {
                 ("f", FindFile),
                 ("g /", FindInFiles),
                 ("z", Jump),
+                ("g R", Recent),
                 (":", CommandPalette),
                 ("esc", Cancel),
                 ("q", Quit),
@@ -487,6 +489,7 @@ impl Preset {
                 ("ctrl+p", FindFile),
                 ("ctrl+shift+f", FindInFiles),
                 ("ctrl+g", Jump),
+                ("ctrl+alt+r", Recent),
                 ("ctrl+shift+p", CommandPalette),
                 ("esc", Cancel),
                 ("ctrl+q", Quit),
@@ -721,8 +724,8 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "/", "=", "b", "c", "d", "e", "f", "g", "h", "i", "l", "m", "o", "p", "r", "s",
-                "t", "T", "X"
+                "/", "=", "b", "c", "d", "e", "f", "g", "h", "i", "l", "m", "o", "p", "r", "R",
+                "s", "t", "T", "X"
             ]
         );
         assert_eq!(after_g[7].1, Lookup::Action(Action::CursorTop));

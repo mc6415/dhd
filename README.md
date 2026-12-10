@@ -144,6 +144,7 @@ Press `:` for the command palette: it lists every action with its keys. The vim 
 | `, f` | show only the names that fit what you type (`*.jpg` works too); `esc` shows everything |
 | `f`, `g /` | find a file under this folder (fuzzy); search inside the files under it |
 | `z` | jump to a folder you have visited |
+| `g R` | go to a file opened lately, here or in another program |
 | `g l` or `ctrl+l` | go to a path you type (`tab` completes) |
 | `g h`, `g p`, `g d`, `g c` | home, a place or bookmark, a drive or server, connect to a server |
 | `b` | bookmark this folder, or remove its bookmark |

@@ -150,6 +150,8 @@ pub enum Message {
     PickerClose,
     /// The tree under this directory has been collected for the file finder.
     Walked(PathBuf, Arc<Walk>),
+    /// The files opened lately have been read, newest first.
+    RecentRead(Vec<crate::recent::Seen>),
     /// A search inside the files under a folder has finished.
     Grepped(PathBuf, u64, Arc<dhd_core::grep::Hits>),
     /// A preview has been worked out.
@@ -1757,6 +1759,10 @@ pub struct App {
     unthumbed_in: std::collections::HashSet<PathBuf>,
     /// The desktop's store of thumbnails.
     thumbs_dir: Option<PathBuf>,
+    /// The desktop's list of files opened lately, and the one kept here of
+    /// what was opened from here.
+    recent_desktop: Option<PathBuf>,
+    recent_own: Option<PathBuf>,
     /// Where the tabs open at the end of a run are kept for the next.
     session_file: Option<PathBuf>,
     pub(crate) status: Status,
@@ -2078,6 +2084,8 @@ impl App {
             thumbing: std::collections::HashSet::new(),
             unthumbed_in: std::collections::HashSet::new(),
             thumbs_dir: args.thumbs_dir.clone(),
+            recent_desktop: args.recent.clone(),
+            recent_own: args.state_dir.as_ref().map(|dir| dir.join("recent-files")),
             session_file,
             status,
             places,
@@ -3169,6 +3177,28 @@ impl App {
                 Task::none()
             }
             Message::PickerClose => self.dismiss_picker(),
+            Message::RecentRead(seen) => {
+                let home = home_dir();
+                let items = seen
+                    .into_iter()
+                    .map(|one| picker::Item {
+                        label: format::tilde(&one.path, home.as_deref()),
+                        detail: format::date(
+                            u64::try_from(one.when)
+                                .ok()
+                                .filter(|when| *when > 0)
+                                .map(|when| UNIX_EPOCH + Duration::from_secs(when)),
+                        ),
+                        target: Target::Reveal(one.path),
+                    })
+                    .collect();
+                self.picker = Some(Picker::new(
+                    picker::Kind::Recent,
+                    items,
+                    &mut self.fuzzy_paths,
+                ));
+                operation::focus(picker::INPUT_ID)
+            }
             Message::Walked(root, walked) => {
                 self.on_walked(root, &walked);
                 Task::none()
@@ -3887,6 +3917,7 @@ impl App {
         match open_externally(&path) {
             Ok(()) => {
                 self.status = Status::info(format!("Opened {name}"));
+                self.note_opened(&path);
                 let opened = dhd_plugin::Detail::Path(path);
                 self.tell("open", Told::Happened, vec![("opened", opened)])
             }
@@ -5068,6 +5099,7 @@ impl App {
         match started {
             Ok(()) => {
                 self.status = Status::info(format!("Started {name}"));
+                self.note_opened(&path);
                 let opened = dhd_plugin::Detail::Path(path);
                 let told = self.tell("open", Told::Happened, vec![("opened", opened)]);
                 Task::batch([refreshed, told])
@@ -6512,7 +6544,9 @@ impl App {
             | picker::Kind::Themes
             | picker::Kind::Apps
             | picker::Kind::Plugin => &mut self.fuzzy,
-            picker::Kind::Files | picker::Kind::Jump => &mut self.fuzzy_paths,
+            picker::Kind::Files | picker::Kind::Jump | picker::Kind::Recent => {
+                &mut self.fuzzy_paths
+            }
             picker::Kind::Lines => &mut self.fuzzy,
         }
     }
@@ -6675,6 +6709,41 @@ impl App {
         operation::focus(picker::INPUT_ID)
     }
 
+    /// Opens the list of files opened lately, newest first: those opened
+    /// from here and those the desktop's programs say they opened, less
+    /// what is no longer there. Read in the background, since finding out
+    /// what is still there can take a slow drive a while.
+    fn open_recent(&mut self) -> Task<Message> {
+        let (desktop, own) = (self.recent_desktop.clone(), self.recent_own.clone());
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let desktop = desktop
+                        .and_then(|file| std::fs::read_to_string(file).ok())
+                        .map(|text| crate::recent::from_desktop(&text))
+                        .unwrap_or_default();
+                    let own = own
+                        .map(|file| crate::recent::own(&file))
+                        .unwrap_or_default();
+                    crate::recent::newest(vec![own, desktop], RECENT_FILES, |path| {
+                        path.symlink_metadata().is_ok()
+                    })
+                })
+                .await
+                .unwrap_or_default()
+            },
+            Message::RecentRead,
+        )
+    }
+
+    /// Notes that a file was opened from here, for the list of files opened
+    /// lately. Not every program tells the desktop what it opens.
+    fn note_opened(&self, path: &Path) {
+        if let Some(file) = &self.recent_own {
+            let _ = crate::recent::note(file, path, now() as i64);
+        }
+    }
+
     /// Closes the picker and acts on the given row of matches.
     fn choose_from_picker(&mut self, position: usize) -> Task<Message> {
         let Some(picker) = self.picker.take() else {
@@ -6704,6 +6773,9 @@ impl App {
                 let mut told = Task::none();
                 if failed.is_none() {
                     self.remember_app(id);
+                    for file in &files {
+                        self.note_opened(file);
+                    }
                     if let Some(first) = files.first() {
                         told = self.tell(
                             "open",
@@ -7398,6 +7470,7 @@ impl App {
                 operation::focus(PROMPT_ID)
             }
             Action::Jump => self.open_jump(),
+            Action::Recent => self.open_recent(),
             Action::CommandPalette => self.open_commands(),
 
             Action::Cancel => {
@@ -9503,6 +9576,8 @@ fn desktop_icons(
 
 /// How many applications are remembered for each kind of file.
 const RECENT_APPS: usize = 3;
+/// How many files opened lately are listed.
+const RECENT_FILES: usize = 300;
 
 /// Reads what [`App::remember_app`] wrote.
 fn read_recent_apps(file: &Path) -> std::collections::HashMap<String, Vec<String>> {

@@ -19,6 +19,7 @@ mod outside;
 mod pick;
 mod picker;
 mod previewer;
+mod recent;
 mod style;
 mod theme_editor;
 mod view;
@@ -91,6 +92,8 @@ pub struct Args {
     pub cache_dir: Option<PathBuf>,
     /// The desktop's store of thumbnails, shared with its other programs.
     pub thumbs_dir: Option<PathBuf>,
+    /// The desktop's list of files opened lately, which its programs write.
+    pub recent: Option<PathBuf>,
     /// The GTK 4 stylesheet whose colours are followed (Matugen and the
     /// like write them there).
     pub gtk_css: Option<PathBuf>,
@@ -269,6 +272,7 @@ impl Args {
             state_dir: state_dir.or_else(|| dirs::state_dir().map(|dir| dir.join("dhd"))),
             cache_dir: dirs::cache_dir().map(|dir| dir.join("dhd")),
             thumbs_dir: dirs::cache_dir().map(|dir| dir.join("thumbnails")),
+            recent: dirs::data_dir().map(|dir| dir.join("recently-used.xbel")),
             gtk_css: dirs::config_dir().map(|dir| dir.join("gtk-4.0").join("gtk.css")),
             apps: dhd_core::apps::Sources::system(),
             icons: dhd_core::icontheme::Sources::system(),

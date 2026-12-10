@@ -191,6 +191,24 @@ the view does not count as a visit.
 
 The list is DHD's own, kept in `~/.local/state/dhd/frecency.tsv`.
 
+## Files opened lately
+
+`g R` (`ctrl+alt+r`) lists the files opened lately, the newest first, each with when. Type to
+narrow it; `enter` goes to the one chosen: its folder, with the cursor on it, ready to be
+opened again or copied somewhere.
+
+The list is two lists put together:
+
+- what the desktop's programs say they have opened, which is the "recent files" of your
+  other applications and file dialogs (`~/.local/share/recently-used.xbel`: GTK and KDE
+  programs both write it). DHD reads it and never writes it;
+- what you opened from DHD, which is kept apart in `~/.local/state/dhd/recent-files`, since
+  not every program tells the desktop: a video player or an editor in a terminal may not.
+  The last 200 are kept.
+
+A file that is no longer there is left out, and so is anything not on this machine's disks
+as a path: a document a program opened straight from a server.
+
 ## Bookmarks
 
 `b` (`ctrl+d`) bookmarks the folder you are in. It appears in the sidebar under "Bookmarks",

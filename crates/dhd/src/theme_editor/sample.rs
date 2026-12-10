@@ -169,6 +169,7 @@ impl Work {
             state_dir: Some(self.state.clone()),
             cache_dir: Some(self.root.join("cache")),
             thumbs_dir: Some(self.root.join("thumbnails")),
+            recent: None,
             gtk_css: None,
             // "Open with" is not part of the sample.
             apps: dhd_core::apps::Sources {

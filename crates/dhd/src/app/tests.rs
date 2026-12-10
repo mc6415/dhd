@@ -241,6 +241,8 @@ impl Harness {
             state_dir: Some(dir.path().join("state")),
             cache_dir: Some(dir.path().join("cache")),
             thumbs_dir: Some(dir.path().join("thumbnails")),
+            // Never the real desktop's list of what was opened.
+            recent: Some(dir.path().join("share/recently-used.xbel")),
             // Never the real desktop's colours: a file tests can write.
             gtk_css: Some(dir.path().join("gtk-4.0/gtk.css")),
             // Never the real desktop's applications: folders tests can fill.
@@ -310,6 +312,7 @@ impl Harness {
             state_dir: Some(self.state.clone()),
             cache_dir: Some(dir.join("cache")),
             thumbs_dir: Some(dir.join("thumbnails")),
+            recent: Some(dir.join("share/recently-used.xbel")),
             gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
             apps: dhd_core::apps::Sources {
                 data_dirs: vec![dir.join("share")],
@@ -3482,7 +3485,7 @@ fn a_prefix_key_shows_what_can_follow() {
     let hints = h.app.key_hints();
     assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
     assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
-    assert_eq!(hints.len(), 19);
+    assert_eq!(hints.len(), 20);
     let _ = h.app.view();
     // Finishing the binding, or leaving it, puts them away.
     h.keys("g");
@@ -6228,6 +6231,7 @@ fn a_see_through_theme_opens_a_see_through_window() {
         state_dir: Some(h.state.clone()),
         cache_dir: Some(dir.join("cache")),
         thumbs_dir: Some(dir.join("thumbnails")),
+        recent: Some(dir.join("share/recently-used.xbel")),
         gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
         apps: dhd_core::apps::Sources::default(),
         icons: dhd_core::icontheme::Sources::default(),
@@ -6350,6 +6354,7 @@ fn everything_wrong_with_the_config_is_said_at_once() {
         state_dir: Some(h.state.clone()),
         cache_dir: Some(dir.join("cache")),
         thumbs_dir: Some(dir.join("thumbnails")),
+        recent: Some(dir.join("share/recently-used.xbel")),
         gtk_css: Some(dir.join("gtk-4.0/gtk.css")),
         apps: dhd_core::apps::Sources::default(),
         icons: dhd_core::icontheme::Sources::default(),
@@ -9468,6 +9473,84 @@ fn two_lists_of_one_folder_read_at_different_times_do_not_have_it_added_up_for_e
 }
 
 #[test]
+fn files_opened_lately_are_listed_newest_first_and_gone_to() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    // Nothing opened from here, and the desktop has no list.
+    h.keys("g R");
+    assert_eq!(h.palette().kind, picker::Kind::Recent);
+    assert_eq!(h.palette().placeholder(), "Go to a file opened lately");
+    assert!(h.palette_titles().is_empty());
+    assert_eq!(h.palette().empty_text(), "Nothing has been opened lately");
+    h.keys("esc");
+
+    // What the desktop's programs say they opened: one file an hour ago,
+    // one a day ago, one that has since gone, and one on a server.
+    let ago = |seconds: i64| {
+        let then = chrono::Utc::now() - chrono::Duration::seconds(seconds);
+        then.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let share = h.config.parent().unwrap().join("share");
+    fs::create_dir_all(&share).unwrap();
+    fs::write(
+        share.join("recently-used.xbel"),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<xbel version="1.0">
+  <bookmark href="file://{root}/two.txt" modified="{day}" visited="{day}"/>
+  <bookmark href="file://{root}/alpha/inner.txt" modified="{hour}" visited="{hour}"/>
+  <bookmark href="file://{root}/gone.txt" modified="{hour}"/>
+  <bookmark href="sftp://server/home/report.txt" modified="{hour}"/>
+</xbel>
+"#,
+            root = root.display(),
+            day = ago(86_400),
+            hour = ago(3_600),
+        ),
+    )
+    .unwrap();
+    h.keys("g R");
+    let listed = |h: &Harness| -> Vec<String> {
+        let titles = h.palette_titles();
+        titles.iter().map(|title| title.to_string()).collect()
+    };
+    let shown = |name: &str| root.join(name).display().to_string();
+    assert_eq!(listed(&h), [shown("alpha/inner.txt"), shown("two.txt")]);
+    h.keys("esc");
+
+    // What is opened from here is the newest, whether or not the program
+    // it was opened in tells the desktop.
+    h.cursor_to("one.txt");
+    h.keys("l");
+    assert_eq!(h.app.status.text, "Opened one.txt");
+    h.keys("g R");
+    assert_eq!(
+        listed(&h),
+        [shown("one.txt"), shown("alpha/inner.txt"), shown("two.txt")]
+    );
+    let _ = h.app.view();
+
+    // Typing narrows it, and the one chosen is gone to: its folder, with
+    // the cursor on it.
+    h.send(Message::PickerInput("inner".into()));
+    assert_eq!(listed(&h), [shown("alpha/inner.txt")]);
+    h.send(Message::PickerSubmit);
+    assert!(h.app.picker.is_none());
+    assert_eq!(h.app.browser().cwd, root.join("alpha"));
+    assert_eq!(h.under_cursor(), "inner.txt");
+
+    // It is kept for the next run.
+    h.reopen();
+    h.keys("g R");
+    assert_eq!(listed(&h)[0], shown("one.txt"));
+    // The real desktop's list is never read: only the one given.
+    assert_eq!(
+        h.app.recent_desktop.as_deref(),
+        Some(share.join("recently-used.xbel").as_path())
+    );
+}
+
+#[test]
 fn the_two_panes_are_compared_and_what_differs_is_marked() {
     let mut h = Harness::new();
     let root = h.root.clone();
@@ -9666,6 +9749,29 @@ fn git_s_letters_are_shown_beside_the_entries() {
     assert_eq!(tag(&h, "alpha/inner.txt"), None);
     assert!(h.app.tags.is_empty());
     assert!(!h.app.status.is_error, "{}", h.app.status.text);
+}
+
+/// Draws the list of files opened lately, for looking at.
+#[test]
+#[ignore = "writes a picture to target/screenshots for looking at"]
+fn renders_the_files_opened_lately() {
+    let mut h = readme_scene("miller");
+    let entries = h.app.browser().entries.clone();
+    let share = h.config.parent().unwrap().join("share");
+    fs::create_dir_all(&share).unwrap();
+    let mut list = String::from("<xbel>\n");
+    for (index, entry) in entries.iter().filter(|entry| !entry.is_dir).enumerate() {
+        let then = chrono::Utc::now() - chrono::Duration::minutes(47 * (index as i64 + 1));
+        list.push_str(&format!(
+            "<bookmark href=\"file://{}\" visited=\"{}\"/>\n",
+            entry.path.display(),
+            then.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        ));
+    }
+    list.push_str("</xbel>\n");
+    fs::write(share.join("recently-used.xbel"), list).unwrap();
+    h.keys("g R");
+    shoot_sized(&h, "recent", README_WINDOW);
 }
 
 /// Draws a list with git's letters beside the entries, for looking at.
