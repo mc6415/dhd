@@ -3485,7 +3485,7 @@ fn a_prefix_key_shows_what_can_follow() {
     let hints = h.app.key_hints();
     assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
     assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
-    assert_eq!(hints.len(), 21);
+    assert_eq!(hints.len(), 22);
     let _ = h.app.view();
     // Finishing the binding, or leaving it, puts them away.
     h.keys("g");
@@ -5449,6 +5449,20 @@ fn files_are_dragged_out_and_dropped_in() {
         h.app.bin.list().unwrap().len() == 1,
         "only what was replaced"
     );
+
+    // Nor among the files opened lately, which are a list and no folder.
+    h.keys("g L");
+    h.send(drop(vec![elsewhere.join("dropped.txt")]));
+    assert!(
+        h.app
+            .status
+            .text
+            .starts_with("Nothing is put among the files opened lately"),
+        "{}",
+        h.app.status.text
+    );
+    let stands_for_it = h.app.recent_home.clone().unwrap();
+    assert_eq!(fs::read_dir(stands_for_it).unwrap().count(), 0);
 }
 
 #[test]
@@ -7327,6 +7341,7 @@ fn readme_scene(mode: &str) -> Harness {
         places += &place(name, &home.join(name));
     }
     places += &place("Root", Path::new("/"));
+    places += &place("Recent", &h.app.recent_home.clone().unwrap());
     places += &place("Trash", &h.app.bin.home());
     h.write_config(&format!(
         "[layout]\nmode = \"{mode}\"\npreview_width = 420\n\n[sidebar]\nplaces = [\n{places}]\n"
@@ -9491,6 +9506,243 @@ fn two_lists_of_one_folder_read_at_different_times_do_not_have_it_added_up_for_e
     assert_eq!(h.app.sizes[&root.join("alpha")].bytes, Some(5));
 }
 
+/// Writes the desktop's list of recent files for a test: each a path and
+/// how many seconds ago it was opened.
+fn desktop_opened(h: &Harness, opened: &[(PathBuf, i64)]) -> PathBuf {
+    let share = h.config.parent().unwrap().join("share");
+    fs::create_dir_all(&share).unwrap();
+    let mut text =
+        String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\">\n");
+    for (path, ago) in opened {
+        let then = chrono::Utc::now() - chrono::Duration::seconds(*ago);
+        let then = then.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        text.push_str(&format!(
+            "  <bookmark href=\"file://{}\" visited=\"{then}\"/>\n",
+            path.display()
+        ));
+    }
+    text.push_str("</xbel>\n");
+    let file = share.join("recently-used.xbel");
+    fs::write(&file, text).unwrap();
+    file
+}
+
+#[test]
+fn the_files_opened_lately_are_a_place_to_open_and_copy_from() {
+    const INTO: &str = "Nothing is put among the files opened lately: it is a list, not a folder";
+    const FROM: &str = "Nothing is changed from this list. Go to where the file is first";
+    const FOLDER: &str = "That needs a folder, and this is a list. Go to where a file is first";
+
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    // A place in the sidebar, before the trash.
+    let places: Vec<String> = h.app.places.iter().map(|p| p.name.clone()).collect();
+    assert_eq!(places[places.len() - 2..], ["Recent", "Trash"]);
+
+    // With nothing opened it is an empty list, and there is nowhere in it
+    // to go from.
+    h.keys("g L");
+    assert!(h.app.in_recent());
+    assert!(h.names().is_empty());
+    h.keys("h");
+    assert!(h.app.in_recent());
+    let _ = h.app.view();
+
+    // What the desktop's programs opened: two files of one name, another,
+    // a folder, and one that has since gone.
+    fs::write(root.join("beta/inner.txt"), "the other of the name").unwrap();
+    let desktop = desktop_opened(
+        &h,
+        &[
+            (root.join("two.txt"), 86_400),
+            (root.join("alpha/inner.txt"), 3_600),
+            (root.join("beta/inner.txt"), 7_200),
+            (root.join("gone.txt"), 60),
+            (root.join("alpha"), 3 * 86_400),
+        ],
+    );
+    h.keys("ctrl+r");
+    // Newest first, a folder where it comes, each under its own name.
+    assert_eq!(h.names(), ["inner.txt", "inner.txt", "two.txt", "alpha"]);
+    let paths = |h: &Harness| -> Vec<PathBuf> {
+        let entries = &h.app.browser().entries;
+        entries.iter().map(|entry| entry.path.clone()).collect()
+    };
+    assert_eq!(
+        paths(&h)[..2],
+        [root.join("alpha/inner.txt"), root.join("beta/inner.txt")]
+    );
+    // Dated by when it was opened, not by when it was changed.
+    let opened = h.app.browser().entries[2].modified.unwrap();
+    let ago = SystemTime::now().duration_since(opened).unwrap().as_secs();
+    assert!((86_395..86_410).contains(&ago), "{ago}");
+    let _ = h.app.view();
+    assert!(h.app.browser().parent.is_none(), "it is in no folder");
+
+    // Nothing is put here, and nothing is changed from here.
+    for keys in ["a", "A", "p", "P"] {
+        h.keys(keys);
+        assert_eq!(h.app.status.text, INTO, "{keys}");
+        assert!(h.app.prompt.is_none(), "{keys}");
+    }
+    for keys in ["r", "x"] {
+        h.keys(keys);
+        assert_eq!(h.app.status.text, FROM, "{keys}");
+        assert!(h.app.prompt.is_none() && h.app.yanked.is_none(), "{keys}");
+    }
+    for keys in ["g s", "b", "m"] {
+        h.keys(keys);
+        assert_eq!(h.app.status.text, FOLDER, "{keys}");
+        assert!(h.app.prompt.is_none(), "{keys}");
+    }
+    let state = h.app.recent_home.clone().unwrap();
+    assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
+
+    // It is copied from: the file itself, from where it is.
+    h.cursor_to("two.txt");
+    h.keys("y H");
+    assert_eq!(h.app.browser().cwd, root);
+    h.cursor_to("beta");
+    h.keys("l p");
+    assert_eq!(fs::read_to_string(root.join("beta/two.txt")).unwrap(), "2");
+    assert!(root.join("two.txt").exists());
+
+    // Deleting here only leaves it out of the list. The file is not
+    // touched, and nor is the desktop's list, which other programs read.
+    h.keys("g L");
+    h.cursor_to("two.txt");
+    h.keys("d");
+    assert_eq!(
+        h.app.status.text,
+        "two.txt is left out of this list. The file is where it was"
+    );
+    assert!(h.app.prompt.is_none(), "nothing is asked: nothing is lost");
+    assert_eq!(h.names(), ["inner.txt", "inner.txt", "alpha"]);
+    assert_eq!(fs::read_to_string(root.join("two.txt")).unwrap(), "2");
+    assert!(fs::read_to_string(&desktop).unwrap().contains("two.txt"));
+    // The list to pick from leaves it out too.
+    h.keys("g R");
+    assert!(
+        !h.palette_titles()
+            .iter()
+            .any(|title| title.ends_with("two.txt"))
+    );
+    h.keys("esc");
+    // Several at once, with the key for deleting for good as well.
+    h.keys("ctrl+a D");
+    assert_eq!(
+        h.app.status.text,
+        "3 items left out of this list. The files are where they were"
+    );
+    assert!(h.names().is_empty());
+    assert!(root.join("alpha/inner.txt").exists() && root.join("alpha").is_dir());
+
+    // Opened again, a file is back in the list, and the newest in it.
+    h.keys("H");
+    h.cursor_to("two.txt");
+    h.keys("l");
+    assert_eq!(h.app.status.text, "Opened two.txt");
+    desktop_opened(&h, &[(root.join("beta/inner.txt"), -5)]);
+    h.keys("g L");
+    assert_eq!(h.names(), ["inner.txt", "two.txt"]);
+
+    // Going up from a file goes to where it is.
+    h.keys("h");
+    assert_eq!(h.app.browser().cwd, root.join("beta"));
+    assert_eq!(h.under_cursor(), "inner.txt");
+    // And coming back, the list is where it was left.
+    h.keys("H");
+    assert!(h.app.in_recent());
+
+    // It has an order of its own, which it keeps, and which is no other
+    // folder's.
+    h.keys(", n");
+    assert_eq!(h.app.status.text, "Sorted by name, in this list");
+    assert_eq!(h.names(), ["inner.txt", "two.txt"]);
+    assert_eq!(h.app.sort_for(&root), (dhd_config::Sort::Name, false));
+    h.keys(", r");
+    assert_eq!(h.names(), ["two.txt", "inner.txt"]);
+    // Back in its usual one, there is nothing to remember of it.
+    h.keys(", m");
+    assert!(!h.app.folder_sorts.contains_key(&state));
+    assert_eq!(
+        h.app.status.text,
+        "Sorted by date, newest first, in this list"
+    );
+    assert_eq!(h.names(), ["inner.txt", "two.txt"]);
+
+    // The menu on a row offers what can be done here, and no more.
+    h.keys("g m");
+    let titles: Vec<String> = h
+        .app
+        .menu
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| match item {
+            MenuItem::Do { title, .. } => title.clone(),
+            _ => "-".to_string(),
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Open",
+            "Open with…",
+            "Go to where it is",
+            "-",
+            "Copy",
+            "Copy the path to the clipboard",
+            "-",
+            "Leave out of this list",
+            "-",
+            "Properties"
+        ]
+    );
+    h.keys("esc");
+
+    // What was left out stays left out the next time, and the place is
+    // come back to like any folder.
+    h.reopen();
+    h.keys("g L");
+    assert_eq!(h.names(), ["inner.txt", "two.txt"]);
+    assert_eq!(h.app.browser().entries[0].path, root.join("beta/inner.txt"));
+}
+
+#[test]
+fn another_program_s_dialog_opens_from_the_files_opened_lately_and_saves_nowhere_in_them() {
+    use crate::pick::{Kind, Pick};
+
+    // A file to open is chosen from the list, as the file it is.
+    let mut h = Harness::picking(Pick::new(Kind::File));
+    let root = h.root.clone();
+    desktop_opened(&h, &[(root.join("alpha/inner.txt"), 60)]);
+    h.keys("g L");
+    assert_eq!(h.names(), ["inner.txt"]);
+    h.keys("enter");
+    assert!(h.exited);
+    assert_eq!(h.chosen(), Some(vec![root.join("alpha/inner.txt")]));
+
+    // Nothing is saved into it: it is no folder.
+    let mut h = Harness::picking(Pick::new(Kind::Save));
+    desktop_opened(&h, &[(h.root.join("alpha/inner.txt"), 60)]);
+    h.keys("g L");
+    for keys in ["ctrl+enter", "enter"] {
+        h.keys(keys);
+        assert_eq!(
+            h.app.status.text,
+            "This is a list, not a folder: go to a folder to save in it"
+        );
+        assert!(h.app.prompt.is_none() && !h.exited);
+    }
+
+    // Nor is it chosen as a folder.
+    let mut h = Harness::picking(Pick::new(Kind::Folder));
+    h.keys("g L ctrl+enter");
+    assert!(h.app.status.is_error && !h.exited, "{}", h.app.status.text);
+}
+
 #[test]
 fn files_opened_lately_are_listed_newest_first_and_gone_to() {
     let mut h = Harness::new();
@@ -9939,6 +10191,23 @@ fn renders_the_files_opened_lately() {
     fs::write(share.join("recently-used.xbel"), list).unwrap();
     h.keys("g R");
     shoot_sized(&h, "recent", README_WINDOW);
+}
+
+/// Draws the files opened lately as the place they are, for looking at.
+#[test]
+#[ignore = "writes a picture to target/screenshots for looking at"]
+fn renders_the_place_of_the_files_opened_lately() {
+    let mut h = readme_scene("miller");
+    let entries = h.app.browser().entries.clone();
+    let opened: Vec<(PathBuf, i64)> = entries
+        .iter()
+        .filter(|entry| !entry.is_dir)
+        .enumerate()
+        .map(|(index, entry)| (entry.path.clone(), 47 * 60 * (index as i64 + 1)))
+        .collect();
+    desktop_opened(&h, &opened);
+    h.keys("g L j j");
+    shoot_sized(&h, "recent-place", README_WINDOW);
 }
 
 /// Draws a list with git's letters beside the entries, for looking at.

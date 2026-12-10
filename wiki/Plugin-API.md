@@ -304,7 +304,7 @@ The names:
 | | |
 | --- | --- |
 | Moving | `cursor_down` `cursor_up` `cursor_top` `cursor_bottom` `page_down` `page_up` |
-| Going places | `open` `open_with` `open_folder_with` `parent_dir` `go_home` `go_to` `back` `forward` `devices` `places` `bookmark` `set_letter` `go_to_letter` `go_trash` `jump` `find_file` `find_in_files` `connect` `eject` `terminal` |
+| Going places | `open` `open_with` `open_folder_with` `parent_dir` `go_home` `go_to` `back` `forward` `devices` `places` `bookmark` `set_letter` `go_to_letter` `go_trash` `go_recent` `jump` `find_file` `find_in_files` `connect` `eject` `terminal` |
 | Marking and the clipboard | `toggle_mark` `mark_all` `invert_marks` `mark_pattern` `yank` `cut` `paste` `paste_link` `copy_path` `copy_name` |
 | Changing files | `trash` `delete` `restore` `empty_trash` `undo` `redo` `rename` `new_dir` `new_file` `extract` `extract_to` `compress` |
 | The view | `toggle_hidden` `toggle_preview` `sort_name` `sort_size` `sort_modified` `sort_reverse` `refresh` `search` `search_next` `search_prev` `filter` `themes` `menu` `properties` `command_palette` |

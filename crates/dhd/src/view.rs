@@ -2024,6 +2024,10 @@ impl App {
                 // The trash is a place of its own, wherever it is kept.
                 steps.clear();
                 steps.push(("Trash".to_string(), path.clone()));
+            } else if self.is_recent(&path) {
+                // And so are the files opened lately.
+                steps.clear();
+                steps.push(("Recent".to_string(), path.clone()));
             } else {
                 let name = match component {
                     std::path::Component::RootDir => "/".to_string(),
@@ -2150,6 +2154,10 @@ impl App {
         for (index, tab) in self.tabs.iter().enumerate() {
             let active = index == self.active;
             let mut title = tab.browser().title();
+            // Not the name of the folder that stands for them.
+            if self.is_recent(&tab.browser().cwd) {
+                title = "Recent".to_string();
+            }
             if tab.is_split() {
                 title.push_str(" ⫽");
             }
@@ -2300,6 +2308,17 @@ impl App {
             if binned.when.is_some() {
                 facts.push(format!("trashed {}", format::date(binned.when)));
             }
+        }
+        // Among the files opened lately, where the one under the cursor is:
+        // two of a name are told apart by it.
+        if self.in_recent()
+            && let Some(entry) = browser.current()
+        {
+            let folder = entry.path.parent().unwrap_or(&entry.path);
+            facts.push(format!(
+                "in {}",
+                format::tilde(folder, crate::app::home_dir().as_deref())
+            ));
         }
         facts.push(format::count(browser.entries.len(), "item"));
         if !browser.marked.is_empty() {
@@ -2663,6 +2682,12 @@ impl App {
         // The column sorted by carries an arrow, and a click on a title
         // sorts by it.
         let (sorted_by, reversed) = self.sort_for(&browser.cwd);
+        // Among the files opened lately the date is of the opening.
+        let dated = if self.is_recent(&browser.cwd) {
+            "Opened"
+        } else {
+            "Modified"
+        };
         let files: [Node<'_>; 1] = [("files", &[])];
         let title = |name: &'static str, sort: dhd_config::Sort| {
             let sorted = sorted_by == sort;
@@ -2705,7 +2730,7 @@ impl App {
                     dhd_config::Sort::Size
                 ),
                 click(
-                    title("Modified", dhd_config::Sort::Modified).into(),
+                    title(dated, dhd_config::Sort::Modified).into(),
                     dhd_config::Sort::Modified
                 ),
             ]
@@ -2730,7 +2755,7 @@ impl App {
         }
         if columns.date {
             titles = titles.push(click(
-                title("Modified", dhd_config::Sort::Modified)
+                title(dated, dhd_config::Sort::Modified)
                     .width(self.date_column())
                     .into(),
                 dhd_config::Sort::Modified,
@@ -3299,7 +3324,14 @@ impl App {
         {
             facts.push(("Picture", format!("{width} × {height}")));
         }
-        facts.push(("Modified", format::date(entry.modified)));
+        // Among the files opened lately, what is listed is when it was
+        // opened: when it was changed is in its properties.
+        let dated = if self.in_recent() {
+            "Opened"
+        } else {
+            "Modified"
+        };
+        facts.push((dated, format::date(entry.modified)));
         facts.push((
             "Mode",
             format::permissions(entry.mode, entry.is_dir, entry.is_symlink),

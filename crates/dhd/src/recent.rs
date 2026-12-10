@@ -2,7 +2,7 @@
 //! opened (`recently-used.xbel`, which GTK and KDE programs both write),
 //! and those opened from here, which not every program notes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -136,8 +136,13 @@ pub fn note(file: &Path, path: &Path, now: i64) -> std::io::Result<()> {
         },
     );
     seen.truncate(KEPT);
+    write(file, &seen)
+}
+
+/// Writes a list as [`own`] reads one.
+fn write(file: &Path, seen: &[Seen]) -> std::io::Result<()> {
     let mut text = Vec::new();
-    for one in &seen {
+    for one in seen {
         text.extend_from_slice(one.when.to_string().as_bytes());
         text.push(b'\t');
         text.extend_from_slice(one.path.as_os_str().as_bytes());
@@ -147,6 +152,72 @@ pub fn note(file: &Path, path: &Path, now: i64) -> std::io::Result<()> {
         fs::create_dir_all(folder)?;
     }
     fs::write(file, text)
+}
+
+/// How many files asked to be forgotten are kept note of. One that drops
+/// off the end comes back only if the desktop still lists it, which by
+/// then it seldom does.
+const FORGOTTEN: usize = 1000;
+
+/// Notes in `file` that these are to be left out of the files opened
+/// lately, as of now. The desktop's own list is not written to: it is the
+/// other programs', and they go on showing what they showed. One that is
+/// opened again after this is listed again.
+pub fn forget(file: &Path, paths: &[PathBuf], now: i64) -> std::io::Result<()> {
+    let mut noted = own(file);
+    noted.retain(|before| !paths.contains(&before.path));
+    let whole = |path: &&PathBuf| !path.as_os_str().as_bytes().contains(&b'\n');
+    for path in paths.iter().filter(whole) {
+        noted.insert(
+            0,
+            Seen {
+                path: path.clone(),
+                when: now,
+            },
+        );
+    }
+    noted.truncate(FORGOTTEN);
+    write(file, &noted)
+}
+
+/// Takes back what [`forget`] noted of this file, which has been opened
+/// again from here.
+pub fn recall(file: &Path, path: &Path) -> std::io::Result<()> {
+    let mut noted = own(file);
+    let before = noted.len();
+    noted.retain(|one| one.path != path);
+    if noted.len() == before {
+        return Ok(());
+    }
+    write(file, &noted)
+}
+
+/// The files opened lately, from the desktop's list and from the list of
+/// those opened from here, newest first, without what was asked to be
+/// forgotten since it was last opened and without what is gone.
+pub fn read(
+    desktop: Option<&Path>,
+    own_file: Option<&Path>,
+    forgotten: Option<&Path>,
+    most: usize,
+) -> Vec<Seen> {
+    let desktop = desktop
+        .and_then(|file| fs::read_to_string(file).ok())
+        .map(|text| from_desktop(&text))
+        .unwrap_or_default();
+    let here = own_file.map(own).unwrap_or_default();
+    let forgotten: HashMap<PathBuf, i64> = forgotten
+        .map(own)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|one| (one.path, one.when))
+        .collect();
+    let mut all = newest(vec![here, desktop], usize::MAX, |path| {
+        path.symlink_metadata().is_ok()
+    });
+    all.retain(|one| forgotten.get(&one.path).is_none_or(|at| one.when > *at));
+    all.truncate(most);
+    all
 }
 
 /// Several lists as one: newest first, each file once, by when it was last
@@ -252,6 +323,57 @@ mod tests {
             seen(&format!("/b/{}", KEPT + 19), 1000 + KEPT as i64 + 19)
         );
         assert!(!kept.contains(&seen("/a/one.txt", 400)));
+    }
+
+    #[test]
+    fn what_is_forgotten_is_left_out_until_it_is_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(at(name), name).unwrap();
+        }
+        let (desktop, here, forgotten) = (at("desktop.xbel"), at("recent-files"), at("forgotten"));
+        fs::write(
+            &desktop,
+            format!(
+                r#"<xbel><bookmark href="file://{}" visited="1970-01-01T00:01:40Z"/></xbel>"#,
+                at("a.txt").display()
+            ),
+        )
+        .unwrap();
+        note(&here, &at("b.txt"), 200).unwrap();
+        note(&here, &at("c.txt"), 300).unwrap();
+        note(&here, &at("gone.txt"), 400).unwrap();
+        let listed = || -> Vec<PathBuf> {
+            let all = read(Some(&desktop), Some(&here), Some(&forgotten), 10);
+            all.into_iter().map(|one| one.path).collect()
+        };
+        assert_eq!(listed(), [at("c.txt"), at("b.txt"), at("a.txt")]);
+
+        // One of the desktop's and one of ours are forgotten. Neither list
+        // is changed: they are only left out.
+        forget(&forgotten, &[at("a.txt"), at("c.txt")], 500).unwrap();
+        assert_eq!(listed(), [at("b.txt")]);
+        assert!(fs::read_to_string(&desktop).unwrap().contains("a.txt"));
+        assert_eq!(own(&here).len(), 3);
+
+        // Opened again since, by another program or from here, it is back.
+        note(&here, &at("c.txt"), 600).unwrap();
+        assert_eq!(listed(), [at("c.txt"), at("b.txt")]);
+        // Opened from here in the very second it was forgotten, too.
+        forget(&forgotten, &[at("b.txt")], 700).unwrap();
+        note(&here, &at("b.txt"), 700).unwrap();
+        assert_eq!(listed(), [at("c.txt")]);
+        recall(&forgotten, &at("b.txt")).unwrap();
+        assert_eq!(listed(), [at("b.txt"), at("c.txt")]);
+        // Nothing to take back is nothing done.
+        recall(&forgotten, &at("never.txt")).unwrap();
+        recall(&at("no-such-file"), &at("b.txt")).unwrap();
+        assert!(!at("no-such-file").exists());
+
+        // Only so many, and with no list of what is forgotten, all.
+        assert_eq!(read(Some(&desktop), Some(&here), None, 2).len(), 2);
+        assert_eq!(read(None, None, None, 10), []);
     }
 
     #[test]

@@ -207,7 +207,7 @@ preset = "vim"
 # cursor_left cursor_right left_or_parent right_or_open
 # open open_with open_folder_with parent_dir go_home go_to devices places
 # bookmark set_letter go_to_letter terminal eject connect choose next_filter
-# go_trash restore empty_trash menu properties checksum
+# go_trash go_recent restore empty_trash menu properties checksum
 # back forward toggle_mark mark_all invert_marks mark_pattern
 # yank cut paste paste_link copy_path copy_name trash delete undo redo rename
 # new_dir new_file extract extract_to extract_trash compress

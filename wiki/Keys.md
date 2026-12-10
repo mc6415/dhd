@@ -45,6 +45,7 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `connect` | Connect to a server by its address | `g c` | `ctrl+k` |
 | `eject` | Unmount or eject the drive this folder is on | `g e` | `ctrl+shift+u` |
 | `go_trash` | Go to the trash | `g b` | `ctrl+shift+b` |
+| `go_recent` | Go to the files opened lately, as a list to work from | `g L` | `ctrl+shift+h` |
 | `bookmark` | Bookmark this folder, or remove its bookmark | `b` | `ctrl+d` |
 | `set_letter` | Give this folder a letter to come back by | `m` then the letter | `ctrl+shift+m` then the letter |
 | `go_to_letter` | Go to the folder that has a letter | `'` then the letter | `ctrl+m` then the letter |

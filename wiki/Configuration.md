@@ -153,7 +153,7 @@ preview_width = 420
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `places` | list of tables | not set | The places at the top of the sidebar, in order. Not set, they are Home, the desktop's usual folders that exist (Desktop, Documents, Downloads, Music, Pictures, Videos), the root and the trash. |
+| `places` | list of tables | not set | The places at the top of the sidebar, in order. Not set, they are Home, the desktop's usual folders that exist (Desktop, Documents, Downloads, Music, Pictures, Videos), the root, the files opened lately ("Recent") and the trash. |
 
 Each place has a `path`, and may have a `name`. `~` stands for the home folder. A place without
 a name is listed under its folder's.
@@ -167,7 +167,8 @@ places = [
 ]
 ```
 
-A list written here is taken as written: the trash is not added to it. Bookmarked folders are
+A list written here is taken as written: the trash and Recent are not added to it (`g b`
+and `g L` still go to them). Bookmarked folders are
 listed under the places either way, and so are places that plugins add.
 
 ## `[keymap]`

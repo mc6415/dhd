@@ -207,7 +207,7 @@ template that writes the first; the steps are at the top of that file.
 - Replacements for DHD's own icons go in `~/.config/dhd/icons/<name>.svg`, where the name is
   one of: `folder`, `file`, `image`, `audio`, `video`, `archive`, `code`, `text`, `check`,
   `home`, `desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`, `drive`,
-  `network`, `trash`, `eject`, `back`, `forward`, `up`, `minimize`, `maximize`, `close`. They
+  `network`, `trash`, `recent`, `eject`, `back`, `forward`, `up`, `minimize`, `maximize`, `close`. They
   are read once, so restart DHD after adding or changing one. See [Icons](Icons.md).
 
 ### A plugin has an error

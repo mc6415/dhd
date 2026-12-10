@@ -121,6 +121,7 @@ actions! {
     CommandPalette, "command_palette", "Command palette";
     Themes, "themes", "Choose a theme";
     GoTrash, "go_trash", "Go to the trash";
+    GoRecent, "go_recent", "Go to the files opened lately";
     Restore, "restore", "Put back from the trash";
     EmptyTrash, "empty_trash", "Empty the trash";
     Menu, "menu", "Menu for this item";
@@ -334,6 +335,7 @@ impl Preset {
                 ("b", Bookmark),
                 ("g e", Eject),
                 ("g b", GoTrash),
+                ("g L", GoRecent),
                 ("R", Restore),
                 ("g X", EmptyTrash),
                 ("g m", Menu),
@@ -428,6 +430,7 @@ impl Preset {
                 ("ctrl+d", Bookmark),
                 ("ctrl+shift+u", Eject),
                 ("ctrl+shift+b", GoTrash),
+                ("ctrl+shift+h", GoRecent),
                 ("ctrl+shift+r", Restore),
                 ("ctrl+shift+delete", EmptyTrash),
                 ("shift+f10", Menu),
@@ -727,8 +730,8 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "#", "/", "=", "b", "c", "d", "e", "f", "g", "h", "i", "l", "m", "o", "p", "r",
-                "R", "s", "t", "T", "X"
+                "#", "/", "=", "b", "c", "d", "e", "f", "g", "h", "i", "l", "L", "m", "o", "p",
+                "r", "R", "s", "t", "T", "X"
             ]
         );
         assert_eq!(after_g[8].1, Lookup::Action(Action::CursorTop));

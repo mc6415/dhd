@@ -209,6 +209,28 @@ The list is two lists put together:
 A file that is no longer there is left out, and so is anything not on this machine's disks
 as a path: a document a program opened straight from a server.
 
+### "Recent" in the sidebar
+
+The same files are a place: **Recent** in the sidebar, above the trash, or `g L`
+(`ctrl+shift+h`). There they are a list like a folder's, the newest first, to move about in,
+filter, preview, mark and look at as a grid. The date beside each is when it was opened, and
+the status bar says which folder the one under the cursor is in, which tells two files of
+one name apart.
+
+It is a list and not a folder, and the files are where they are:
+
+- `enter` opens one. `h` or `backspace` goes to where it is, with the cursor on it.
+- `y` copies it, to paste somewhere else. So do "open with", the path, properties and the
+  checksum: they are all of the file itself.
+- **`d` leaves it out of the list, and does nothing to the file.** Nothing is asked, since
+  nothing is lost. It is back in the list the next time it is opened. Only DHD leaves it
+  out: your other programs' own lists of recent files are not changed.
+- Nothing is renamed, cut, pasted or made here. Go to where the file is for that.
+- `, n` and the other sort keys put it in another order, which it keeps; `, m` is back to
+  newest first.
+
+When another program asks DHD for a file to open, Recent is there to choose from too.
+
 ## Bookmarks
 
 `b` (`ctrl+d`) bookmarks the folder you are in. It appears in the sidebar under "Bookmarks",

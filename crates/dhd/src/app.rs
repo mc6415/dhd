@@ -1909,6 +1909,13 @@ pub struct App {
     /// what was opened from here.
     recent_desktop: Option<PathBuf>,
     recent_own: Option<PathBuf>,
+    /// Where it is noted which of the files opened lately were asked to be
+    /// left out.
+    recent_forgotten: Option<PathBuf>,
+    /// The folder that stands for the files opened lately, as a place to
+    /// go to: one of DHD's own, empty, and never written to. What is
+    /// listed there is read from the lists of what was opened.
+    recent_home: Option<PathBuf>,
     /// Where the tabs open at the end of a run are kept for the next.
     session_file: Option<PathBuf>,
     pub(crate) status: Status,
@@ -2086,7 +2093,17 @@ impl App {
         let recent_apps_file = args.state_dir.as_ref().map(|dir| dir.join("open-with"));
         let letters_file = args.state_dir.as_ref().map(|dir| dir.join("letters"));
         let bin = the_bin(args.state_dir.as_deref());
-        let places = places_for(&config.sidebar, &plugins, &bin.home());
+        let recent_home = args.state_dir.as_ref().map(|dir| dir.join("recent"));
+        if let Some(folder) = &recent_home {
+            // There to be gone to and come back from, like any folder.
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let places = places_for(
+            &config.sidebar,
+            &plugins,
+            &bin.home(),
+            recent_home.as_deref(),
+        );
         let place_groups = groups_for(&plugins);
 
         // One tab for each directory named on the command line.
@@ -2232,6 +2249,11 @@ impl App {
             thumbs_dir: args.thumbs_dir.clone(),
             recent_desktop: args.recent.clone(),
             recent_own: args.state_dir.as_ref().map(|dir| dir.join("recent-files")),
+            recent_forgotten: args
+                .state_dir
+                .as_ref()
+                .map(|dir| dir.join("recent-forgotten")),
+            recent_home,
             session_file,
             status,
             places,
@@ -4388,7 +4410,8 @@ impl App {
         };
         // They may be dropped back on the window: on a folder in a list,
         // or on the other pane. Not from the trash, which is put back from.
-        let within = !pane.cwd.starts_with(self.bin.home());
+        // Nor from the files opened lately, which are only copied from.
+        let within = !pane.cwd.starts_with(self.bin.home()) && !self.is_recent(&pane.cwd);
         self.dragging = Some((pane.cwd.clone(), paths.clone()));
         self.begin_drag(paths, within);
     }
@@ -4451,6 +4474,7 @@ impl App {
             }
             let dragging = self.dragging.as_ref().filter(|_| own);
             let refused = folder.starts_with(self.bin.home())
+                || self.is_recent(&folder)
                 || dragging.is_some_and(|(from, paths)| {
                     *from == folder || paths.iter().any(|path| folder.starts_with(path))
                 });
@@ -4463,7 +4487,7 @@ impl App {
         }
         let id = self.pane_at(at.x).unwrap_or(self.browser().id);
         let pane = self.tab().panes.iter().find(|pane| pane.id == id)?;
-        if pane.cwd.starts_with(self.bin.home()) {
+        if pane.cwd.starts_with(self.bin.home()) || self.is_recent(&pane.cwd) {
             return None;
         }
         let dragging = self.dragging.as_ref().filter(|_| own);
@@ -4502,6 +4526,11 @@ impl App {
             .panes
             .iter()
             .any(|pane| pane.id == onto && pane.cwd.starts_with(self.bin.home()));
+        let into_recent = self
+            .tab()
+            .panes
+            .iter()
+            .any(|pane| pane.id == onto && self.is_recent(&pane.cwd));
         self.drop_over = None;
         self.drop_place = None;
         if own {
@@ -4516,6 +4545,8 @@ impl App {
             if into_trash {
                 self.status =
                     Status::info("Nothing is dropped into the trash. Use trash on it instead");
+            } else if into_recent {
+                self.status = Status::info(INTO_RECENT);
             }
             return Task::none();
         };
@@ -4680,6 +4711,27 @@ impl App {
                 self.menu_action(Action::CopyPath),
             ];
         }
+        if self.in_recent() {
+            let mut items = vec![self.menu_action(Action::Open)];
+            if !entry.is_dir && self.pick.is_none() {
+                items.push(self.menu_item("Open with…", Action::OpenWith));
+            }
+            items.extend([
+                self.menu_item("Go to where it is", Action::ParentDir),
+                MenuItem::Line,
+                self.menu_item("Copy", Action::Yank),
+                self.menu_action(Action::CopyPath),
+                MenuItem::Line,
+                self.menu_item("Leave out of this list", Action::Trash),
+            ]);
+            if self.pick.is_none() {
+                items.extend([
+                    MenuItem::Line,
+                    self.menu_item("Properties", Action::Properties),
+                ]);
+            }
+            return items;
+        }
         let picking = self.pick.is_some();
         let mut items = vec![self.menu_action(Action::Open)];
         if entry.is_dir && !several && !picking {
@@ -4784,6 +4836,9 @@ impl App {
                 self.menu_action(Action::Refresh),
             ];
         }
+        if self.in_recent() {
+            return vec![self.menu_action(Action::Refresh)];
+        }
         if self.browser().within.is_some() {
             return vec![
                 self.menu_item("Leave the archive", Action::ParentDir),
@@ -4882,7 +4937,7 @@ impl App {
         if path == self.bin.home() {
             items.push(MenuItem::Line);
             items.push(self.menu_action(Action::EmptyTrash));
-        } else {
+        } else if !self.is_recent(path) {
             items.push(MenuItem::Line);
             items.push(plain("Properties", MenuDo::Properties(path.to_path_buf())));
         }
@@ -5166,6 +5221,63 @@ impl App {
     /// Where the trash is listed from.
     pub(crate) fn trash_home(&self) -> PathBuf {
         self.bin.home()
+    }
+
+    /// Whether the list in front is that of the files opened lately.
+    pub(crate) fn in_recent(&self) -> bool {
+        self.is_recent(&self.browser().cwd)
+    }
+
+    /// Whether this is the folder that stands for the files opened lately.
+    pub(crate) fn is_recent(&self, folder: &Path) -> bool {
+        self.recent_home.as_deref() == Some(folder)
+    }
+
+    /// Leaves what is under the cursor, or what is marked, out of the
+    /// files opened lately. The files themselves are not touched, and
+    /// one that is opened again is listed again.
+    fn forget_recent(&mut self) -> Task<Message> {
+        let paths = self.browser().targets();
+        let Some(file) = self.recent_forgotten.clone().filter(|_| !paths.is_empty()) else {
+            return Task::none();
+        };
+        // As of now, or of when the last of them was opened should the
+        // clock have been put back since.
+        let opened = self
+            .browser()
+            .entries
+            .iter()
+            .filter(|entry| paths.contains(&entry.path))
+            .filter_map(|entry| entry.modified?.duration_since(UNIX_EPOCH).ok())
+            .map(|since| since.as_secs())
+            .max();
+        let at = now().max(opened.unwrap_or(0));
+        self.browser_mut().marked.clear();
+        self.status = match crate::recent::forget(&file, &paths, at as i64) {
+            Ok(()) => Status::info(match paths.as_slice() {
+                [one] => format!(
+                    "{} is left out of this list. The file is where it was",
+                    bookmark_name(one)
+                ),
+                many => format!(
+                    "{} left out of this list. The files are where they were",
+                    count(many.len(), "item")
+                ),
+            }),
+            Err(error) => Status::error(format!("That could not be noted: {error}")),
+        };
+        self.refresh()
+    }
+
+    /// Goes to where the file under the cursor is, with the cursor on it.
+    fn reveal_current(&mut self) -> Task<Message> {
+        let Some(path) = self.browser().current().map(|entry| entry.path.clone()) else {
+            return Task::none();
+        };
+        match path.parent() {
+            Some(folder) => self.list(folder.to_path_buf(), Focus::Path(path), History::Push),
+            None => Task::none(),
+        }
     }
 
     /// Where something listed in the trash was, and when it went there.
@@ -5792,7 +5904,12 @@ impl App {
         }
         // What the plugins as they were put in the window goes with them,
         // and the ones there now are told where they are.
-        self.places = places_for(&self.config.sidebar, &self.plugins, &self.bin.home());
+        self.places = places_for(
+            &self.config.sidebar,
+            &self.plugins,
+            &self.bin.home(),
+            self.recent_home.as_deref(),
+        );
         self.place_groups = groups_for(&self.plugins);
         self.segments.clear();
         self.tags.clear();
@@ -6088,6 +6205,11 @@ impl App {
     /// Its own order where it has been given one, else the one for all.
     pub(crate) fn sort_for(&self, folder: &Path) -> (dhd_config::Sort, bool) {
         let everywhere = (self.sort, self.sort_reverse);
+        // The files opened lately have an order of their own, the newest
+        // first, whatever the folders are in; and keep one given them.
+        if self.is_recent(folder) {
+            return self.folder_sorts.get(folder).copied().unwrap_or(LATELY);
+        }
         match self.config.general.sort_scope {
             SortScope::Folder => self.folder_sorts.get(folder).copied().unwrap_or(everywhere),
             SortScope::Everywhere => everywhere,
@@ -6096,20 +6218,26 @@ impl App {
 
     /// Sorts the folder in front, or every folder, as the config has it.
     fn set_sort(&mut self, sort: dhd_config::Sort, reverse: bool) -> Task<Message> {
+        let lately = self.in_recent();
         match self.config.general.sort_scope {
-            SortScope::Folder => {
+            SortScope::Everywhere if !lately => {
+                self.sort = sort;
+                self.sort_reverse = reverse;
+            }
+            _ => {
                 let cwd = self.browser().cwd.clone();
+                let usual = if lately {
+                    LATELY
+                } else {
+                    (self.sort, self.sort_reverse)
+                };
                 // Back to the usual order, a folder needs no remembering.
-                if (sort, reverse) == (self.sort, self.sort_reverse) {
+                if (sort, reverse) == usual {
                     self.folder_sorts.remove(&cwd);
                 } else {
                     self.folder_sorts.insert(cwd, (sort, reverse));
                 }
                 self.save_sorts();
-            }
-            SortScope::Everywhere => {
-                self.sort = sort;
-                self.sort_reverse = reverse;
             }
         }
         self.sorted()
@@ -6389,6 +6517,7 @@ impl App {
             (Sort::Modified, false) => "Sorted by date, oldest first",
         };
         self.status = Status::info(match self.config.general.sort_scope {
+            _ if self.in_recent() => format!("{how}, in this list"),
             SortScope::Folder => format!("{how}, in this folder"),
             SortScope::Everywhere => how.to_string(),
         });
@@ -6881,19 +7010,16 @@ impl App {
         // into it and not taken for keys of the file list.
         self.picker = Some(Picker::loading(picker::Kind::Recent));
         let (desktop, own) = (self.recent_desktop.clone(), self.recent_own.clone());
+        let forgotten = self.recent_forgotten.clone();
         let read = Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let desktop = desktop
-                        .and_then(|file| std::fs::read_to_string(file).ok())
-                        .map(|text| crate::recent::from_desktop(&text))
-                        .unwrap_or_default();
-                    let own = own
-                        .map(|file| crate::recent::own(&file))
-                        .unwrap_or_default();
-                    crate::recent::newest(vec![own, desktop], RECENT_FILES, |path| {
-                        path.symlink_metadata().is_ok()
-                    })
+                    crate::recent::read(
+                        desktop.as_deref(),
+                        own.as_deref(),
+                        forgotten.as_deref(),
+                        RECENT_FILES,
+                    )
                 })
                 .await
                 .unwrap_or_default()
@@ -6908,6 +7034,10 @@ impl App {
     fn note_opened(&self, path: &Path) {
         if let Some(file) = &self.recent_own {
             let _ = crate::recent::note(file, path, now() as i64);
+        }
+        // Asked to be left out before, it is wanted again.
+        if let Some(file) = &self.recent_forgotten {
+            let _ = crate::recent::recall(file, path);
         }
     }
 
@@ -7030,6 +7160,44 @@ impl App {
             if let Some(why) = refused {
                 self.status = Status::info(why);
                 return Task::none();
+            }
+        }
+        // The files opened lately are a list to open from, copy from and go
+        // from. The files are where they are: nothing is put here, and
+        // nothing is renamed, moved or deleted from here.
+        if self.in_recent() {
+            let refused = match action {
+                Action::Paste
+                | Action::PasteLink
+                | Action::NewDir
+                | Action::NewFile
+                | Action::Extract
+                | Action::ExtractTo
+                | Action::ExtractTrash
+                | Action::Compress => Some(INTO_RECENT),
+                Action::Rename | Action::Cut => {
+                    Some("Nothing is changed from this list. Go to where the file is first")
+                }
+                Action::OpenFolderWith
+                | Action::Terminal
+                | Action::FindFile
+                | Action::FindInFiles
+                | Action::Bookmark
+                | Action::SetLetter => {
+                    Some("That needs a folder, and this is a list. Go to where a file is first")
+                }
+                _ => None,
+            };
+            if let Some(why) = refused {
+                self.status = Status::info(why);
+                return Task::none();
+            }
+            match action {
+                // Leaving the list out of it is all that deleting means.
+                Action::Trash | Action::Delete => return self.forget_recent(),
+                // What a file here is in, is where it is.
+                Action::ParentDir => return self.reveal_current(),
+                _ => {}
             }
         }
         // An archive is looked into and copied out of; nothing in it is
@@ -7377,6 +7545,13 @@ impl App {
                 Task::none()
             }
             Action::GoTrash => self.list(self.bin.home(), Focus::Top, History::Push),
+            Action::GoRecent => match self.recent_home.clone() {
+                Some(home) => self.list(home, Focus::Top, History::Push),
+                None => {
+                    self.status = Status::info("No list of the files opened lately is kept");
+                    Task::none()
+                }
+            },
             Action::Restore => {
                 if !self.in_trash() {
                     self.status = Status::info("Only what is in the trash can be put back");
@@ -7949,6 +8124,11 @@ impl App {
             return self.ask_save_name(None);
         }
         let folders = kind.folders();
+        if folders && self.in_recent() && self.browser().marked.is_empty() {
+            self.status =
+                Status::error("This is a list, not a folder: go into a folder to choose it");
+            return Task::none();
+        }
         let (one, many) = if folders {
             ("folder", "folders")
         } else {
@@ -7987,6 +8167,11 @@ impl App {
     /// Asks for the name to save under, offering `name` or the one from
     /// before.
     fn ask_save_name(&mut self, name: Option<String>) -> Task<Message> {
+        if self.in_recent() {
+            self.status =
+                Status::error("This is a list, not a folder: go to a folder to save in it");
+            return Task::none();
+        }
         let Some(pick) = &mut self.pick else {
             return Task::none();
         };
@@ -8407,7 +8592,9 @@ impl App {
                 dhd_config::Sort::Modified => SortKey::Modified,
             },
             reverse,
-            dirs_first: self.config.general.dirs_first,
+            // The files opened lately are in the order they were opened
+            // in, a folder among them where it comes.
+            dirs_first: self.config.general.dirs_first && !self.is_recent(folder),
         }
     }
 
@@ -8438,11 +8625,26 @@ impl App {
         // The trash lists what is in every drive's trash, under the names
         // the things had.
         let (bin, binned) = (self.bin.clone(), self.binned.clone());
+        // And the files opened lately are listed from where they are.
+        let recent = self.is_recent(&path).then(|| {
+            (
+                self.recent_desktop.clone(),
+                self.recent_own.clone(),
+                self.recent_forgotten.clone(),
+            )
+        });
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     if path == bin.home() {
                         list_bin(bin.as_ref(), &options, &binned)
+                    } else if let Some((desktop, own, forgotten)) = recent {
+                        Ok(list_recent(
+                            desktop.as_deref(),
+                            own.as_deref(),
+                            forgotten.as_deref(),
+                            &options,
+                        ))
                     } else {
                         dhd_core::list_dir(&path, &options)
                     }
@@ -8597,7 +8799,8 @@ impl App {
         let mut tasks = vec![self.reveal_cursor(listing.browser), self.load_thumbs()];
         // Somewhere inside an archive is not a folder to come back to
         // from the list of folders visited.
-        if arrived && !within {
+        // Nor are the files opened lately, which are a place already.
+        if arrived && !within && !self.is_recent(&listing.path) {
             tasks.push(self.record_visit(&listing.path));
         }
         tasks.push(self.peek_parent(listing.browser));
@@ -8626,6 +8829,9 @@ impl App {
         self.config.general.folder_sizes
             // What is in the trash is listed from the trash's own notes.
             && !folder.starts_with(self.bin.home())
+            // A folder among the files opened lately is there to be gone
+            // to, and is added up once it is.
+            && !self.is_recent(folder)
             && !self.unsized_in.contains(folder)
     }
 
@@ -8757,9 +8963,16 @@ impl App {
             .browser_by_id(id)
             .and_then(|browser| browser.cwd.parent().map(Path::to_path_buf));
         let options = self.list_options(parent_of.as_deref().unwrap_or(Path::new("/")));
+        let recent = self.recent_home.clone();
         let Some(browser) = self.browser_by_id(id) else {
             return Task::none();
         };
+        // The files opened lately are in no folder: what holds the folder
+        // that stands for them is DHD's own business.
+        if recent.as_deref() == Some(browser.cwd.as_path()) {
+            browser.parent = None;
+            return Task::none();
+        }
         let Some(parent) = browser.cwd.parent().map(Path::to_path_buf) else {
             browser.parent = None;
             return Task::none();
@@ -8984,7 +9197,12 @@ impl App {
             self.show_hidden = config.general.show_hidden;
         }
         if config.sidebar != self.config.sidebar {
-            self.places = places_for(&config.sidebar, &self.plugins, &self.bin.home());
+            self.places = places_for(
+                &config.sidebar,
+                &self.plugins,
+                &self.bin.home(),
+                self.recent_home.as_deref(),
+            );
         }
         // So does a size of icon chosen for the grid: a new size in the
         // config is a new start, and the one remembered is let go of.
@@ -9322,11 +9540,19 @@ fn places_for(
     sidebar: &dhd_config::Sidebar,
     plugins: &dhd_plugin::Host,
     trash: &Path,
+    recent: Option<&Path>,
 ) -> Vec<Place> {
     let mut places = config_places(sidebar);
-    // The usual places end with the trash. A list written in the config is
-    // taken as written: the trash is a place like any other to add to it.
+    // The usual places end with the files opened lately and the trash. A
+    // list written in the config is taken as written: these are places
+    // like any other to add to it.
     if sidebar.places.is_none() {
+        if let Some(recent) = recent {
+            places.push(Place {
+                name: "Recent".to_string(),
+                path: recent.to_path_buf(),
+            });
+        }
         places.push(Place {
             name: "Trash".to_string(),
             path: trash.to_path_buf(),
@@ -9868,6 +10094,41 @@ fn list_bin(
     }
     Ok(entries)
 }
+
+/// The files opened lately, as a list: each where it is, under its own
+/// name, and dated by when it was last opened, which is what the list is
+/// in order of. What the file itself is dated is in its properties.
+fn list_recent(
+    desktop: Option<&Path>,
+    own: Option<&Path>,
+    forgotten: Option<&Path>,
+    options: &ListOptions,
+) -> Vec<Entry> {
+    let seen = crate::recent::read(desktop, own, forgotten, RECENT_FILES);
+    let mut entries: Vec<Entry> = seen
+        .into_iter()
+        .filter_map(|seen| {
+            let mut entry = Entry::from_path(&seen.path).ok()?;
+            // Hidden or not, it was opened and is shown.
+            entry.hidden = false;
+            entry.modified = u64::try_from(seen.when)
+                .ok()
+                .filter(|when| *when > 0)
+                .map(|when| UNIX_EPOCH + Duration::from_secs(when));
+            Some(entry)
+        })
+        .collect();
+    dhd_core::listing::sort_entries(&mut entries, options);
+    entries
+}
+
+/// The order the files opened lately are in unless another is asked for:
+/// by when, the newest first.
+const LATELY: (dhd_config::Sort, bool) = (dhd_config::Sort::Modified, true);
+
+/// What is said when something would be put among the files opened lately.
+const INTO_RECENT: &str =
+    "Nothing is put among the files opened lately: it is a list, not a folder";
 
 /// The command that has a terminal run another, and wait for enter once
 /// it ends: a program that prints and exits would otherwise be gone

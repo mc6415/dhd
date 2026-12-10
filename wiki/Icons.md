@@ -34,6 +34,7 @@ There are 26, each with a name:
 | `phone` | a phone or a camera among the drives |
 | `network` | a server |
 | `trash` | Trash |
+| `recent` | Recent, the files opened lately |
 | `eject` | the eject button beside a drive |
 | `back`, `forward`, `up` | the arrows in the header |
 | `minimize`, `maximize`, `close` | the window's buttons |
