@@ -481,11 +481,15 @@ enum Op {
         dest: PathBuf,
         /// What to do where a name is taken.
         clash: ops::Clash,
+        /// Copies begun before and left part-made, to be gone on with
+        /// where they are: none, but for going on.
+        begun: Begun,
     },
     Move {
         sources: Vec<PathBuf>,
         dest: PathBuf,
         clash: ops::Clash,
+        begun: Begun,
     },
     /// Makes links to `sources` in `dest`.
     Link {
@@ -618,16 +622,42 @@ type Begun = Vec<(PathBuf, PathBuf)>;
 /// those whose copy was begun and left part-made, to be gone on with
 /// where they are.
 fn refused_of(report: &ops::Report) -> Option<(Vec<PathBuf>, Begun)> {
-    let denied = denied(report);
-    let begun: Vec<(PathBuf, PathBuf)> = report
+    again_of(report, elevated::is_denied)
+}
+
+/// What of a copy or a move failed for a reason that may pass: no room
+/// left, the drive pulled out, the server gone quiet. Not what was refused
+/// for want of permission, which is the administrator's, nor what can
+/// never be (a link on a drive with none, a name that is taken).
+fn unfinished_of(report: &ops::Report) -> Option<(Vec<PathBuf>, Begun)> {
+    again_of(report, |error| {
+        matches!(error, dhd_core::Error::Io { .. }) && !elevated::is_denied(error)
+    })
+}
+
+/// What failed in such a way, as what would be tried again: the sources
+/// to begin on, and those whose copy was begun and left part-made, to be
+/// gone on with where they are.
+fn again_of(
+    report: &ops::Report,
+    such: impl Fn(&dhd_core::Error) -> bool,
+) -> Option<(Vec<PathBuf>, Begun)> {
+    let failed: Vec<&PathBuf> = report
+        .failed
+        .iter()
+        .filter(|(_, error)| such(error))
+        .map(|(path, _)| path)
+        .collect();
+    let begun: Begun = report
         .begun
         .iter()
-        .filter(|(source, _)| denied.contains(source))
+        .filter(|(source, _)| failed.contains(&source))
         .cloned()
         .collect();
-    let sources: Vec<PathBuf> = denied
+    let sources: Vec<PathBuf> = failed
         .into_iter()
-        .filter(|source| !begun.iter().any(|(begun, _)| begun == source))
+        .filter(|source| !begun.iter().any(|(begun, _)| begun == *source))
+        .cloned()
         .collect();
     (!sources.is_empty() || !begun.is_empty()).then_some((sources, begun))
 }
@@ -943,6 +973,9 @@ pub struct OpDone {
     /// All that it failed on or left out, where there was anything: the
     /// status bar has room for the first only. Boxed, being rare.
     account: Option<Box<Account>>,
+    /// What of a copy or a move failed for a reason that may pass (no
+    /// room, the drive gone), as what would go on with it.
+    unfinished: Option<Box<Request>>,
 }
 
 /// All that an operation failed on or left out, to be read at leisure.
@@ -994,6 +1027,12 @@ impl OpDone {
     /// Notes what of the operation was refused for want of permission.
     fn refusing(mut self, refused: Option<Request>) -> Self {
         self.refused = refused;
+        self
+    }
+
+    /// Notes what of the operation could be gone on with.
+    fn unfinished(mut self, unfinished: Option<Request>) -> Self {
+        self.unfinished = unfinished.map(Box::new);
         self
     }
 
@@ -1084,10 +1123,10 @@ impl Op {
     /// How many paths it works through.
     fn total(&self) -> usize {
         match self {
-            Op::Copy { sources, .. }
-            | Op::Move { sources, .. }
-            | Op::Link { sources, .. }
-            | Op::CopyOut { sources, .. } => sources.len(),
+            Op::Copy { sources, begun, .. } | Op::Move { sources, begun, .. } => {
+                sources.len() + begun.len()
+            }
+            Op::Link { sources, .. } | Op::CopyOut { sources, .. } => sources.len(),
             Op::Trash(paths)
             | Op::Delete(paths)
             | Op::Extract(paths)
@@ -1111,6 +1150,7 @@ impl Op {
                 job: 0,
                 message: said_of(verb, &report),
                 account: account_of(verb, &report).map(Box::new),
+                unfinished: None,
                 // What was left out is no failure of the copy, but it is
                 // not to be missed either.
                 is_error: !report.is_clean() || !report.left_out.is_empty(),
@@ -1139,6 +1179,7 @@ impl Op {
                 refused: None,
                 rest: None,
                 account: None,
+                unfinished: None,
             },
             Err(error) => OpDone {
                 job: 0,
@@ -1152,6 +1193,7 @@ impl Op {
                 refused: None,
                 rest: None,
                 account: None,
+                unfinished: None,
             },
         };
         // What a single thing made is taken back by binning it.
@@ -1192,6 +1234,7 @@ impl Op {
                         refused: None,
                         rest: None,
                         account: None,
+                        unfinished: None,
                     }
                     .undoable(
                         if folder { "new folder" } else { "new file" },
@@ -1213,42 +1256,59 @@ impl Op {
                 sources,
                 dest,
                 clash,
+                begun,
             } => {
-                let report = ops::copy_into_with(&sources, &dest, clash, bin, control);
+                // What was begun before is gone on with where it is, and
+                // the rest is copied as for the first time.
+                let mut report = ops::finish_copies(&begun, control);
+                if !report.cancelled && !sources.is_empty() {
+                    report.absorb(ops::copy_into_with(&sources, &dest, clash, bin, control));
+                }
                 // Only what the copy made: a folder it was merged into
                 // was there before and stays.
                 let undo = Undo::Discard(report.made.clone());
                 let (replaced, left) = (report.replaced.len(), report.skipped.len());
-                let refused = refused_of(&report).map(|(sources, begun)| Request::Copy {
+                let request = |(sources, begun)| Request::Copy {
                     sources,
                     dest: dest.clone(),
                     clash,
                     begun,
-                });
+                };
+                let refused = refused_of(&report).map(request);
+                let unfinished = unfinished_of(&report).map(request);
                 batch("Copied", report, false)
                     .with_clashes(clash, replaced, left)
                     .undoable("copy", Some(undo))
                     .refusing(refused)
+                    .unfinished(unfinished)
             }
             Op::Move {
-                sources,
+                mut sources,
                 dest,
                 clash,
+                begun,
             } => {
-                let report = ops::move_into_with(&sources, &dest, clash, bin, control);
+                let mut report = ops::finish_moves(&begun, control);
+                if !report.cancelled && !sources.is_empty() {
+                    report.absorb(ops::move_into_with(&sources, &dest, clash, bin, control));
+                }
                 let undo = Undo::of_moves(&report);
                 let (replaced, left) = (report.replaced.len(), report.skipped.len());
-                let refused = refused_of(&report).map(|(sources, begun)| Request::Move {
+                let request = |(sources, begun)| Request::Move {
                     sources,
                     dest: dest.clone(),
                     clash,
                     begun,
-                });
+                };
+                let refused = refused_of(&report).map(request);
+                let unfinished = unfinished_of(&report).map(request);
                 let mut done = batch("Moved", report, true)
                     .with_clashes(clash, replaced, left)
                     .undoable("move", undo)
-                    .refusing(refused);
+                    .refusing(refused)
+                    .unfinished(unfinished);
                 if done.consumed_cut {
+                    sources.extend(begun.into_iter().map(|(source, _)| source));
                     done.cut_sources = sources;
                 }
                 done
@@ -1517,6 +1577,7 @@ impl Op {
                     refused: None,
                     rest: rest.map(|rest| Box::new((what, rest))),
                     account: account_of(&format!("{did} the {what}"), &report).map(Box::new),
+                    unfinished: None,
                 }
             }
         }
@@ -1682,6 +1743,9 @@ pub struct App {
     /// The programs plugins have running, and the last few that ended,
     /// oldest first.
     pub(crate) errands: Vec<Errand>,
+    /// What the last copy or move to fail for a reason that may pass did
+    /// not finish, as what would go on with it.
+    pub(crate) unfinished: Option<Request>,
     /// The one whose output is on show, by the window's number for it.
     pub(crate) reading: Option<u64>,
     /// The number the last of them was given.
@@ -1988,6 +2052,7 @@ impl App {
             hover: None,
             segments: std::collections::BTreeMap::new(),
             errands: Vec::new(),
+            unfinished: None,
             reading: None,
             errand_ids: 0,
             event_cwd: None,
@@ -2680,6 +2745,7 @@ impl App {
                 // status bar names the first, and says where the rest is
                 // when there is more.
                 let mut said = done.message;
+                let mut keys = Vec::new();
                 if let Some(account) = done.account {
                     let more = account
                         .text
@@ -2688,9 +2754,20 @@ impl App {
                     if more.count() > 1
                         && let Some(key) = self.keymap.keys_for(Action::Results).first()
                     {
-                        said.push_str(&format!(" ({key} lists them all)"));
+                        keys.push(format!("{key} lists them all"));
                     }
                     self.keep_account(*account);
+                }
+                // What failed for a reason that may pass can be gone on
+                // with, once it has.
+                if let Some(request) = done.unfinished {
+                    if let Some(key) = self.keymap.keys_for(Action::GoOn).first() {
+                        keys.push(format!("{key} goes on with it"));
+                    }
+                    self.unfinished = Some(*request);
+                }
+                if !keys.is_empty() {
+                    said.push_str(&format!(" ({})", keys.join(", ")));
                 }
                 self.status = Status {
                     text: said,
@@ -4869,12 +4946,14 @@ impl App {
                 sources,
                 dest,
                 clash,
+                begun: Vec::new(),
             }
         } else {
             Op::Copy {
                 sources,
                 dest,
                 clash,
+                begun: Vec::new(),
             }
         })
     }
@@ -5125,6 +5204,39 @@ impl App {
             &account.text,
             account.failed,
         ));
+    }
+
+    /// Goes on with what the last copy or move did not finish: what was
+    /// begun is filled in where it is, and what never began is begun.
+    fn go_on(&mut self) -> Task<Message> {
+        match self.unfinished.take() {
+            Some(Request::Copy {
+                sources,
+                dest,
+                clash,
+                begun,
+            }) => self.spawn(Op::Copy {
+                sources,
+                dest,
+                clash,
+                begun,
+            }),
+            Some(Request::Move {
+                sources,
+                dest,
+                clash,
+                begun,
+            }) => self.spawn(Op::Move {
+                sources,
+                dest,
+                clash,
+                begun,
+            }),
+            _ => {
+                self.status = Status::info("No copy or move is waiting to be gone on with");
+                Task::none()
+            }
+        }
     }
 
     /// Puts on show all that the last operation to leave anything undone
@@ -6654,6 +6766,7 @@ impl App {
             | Action::RightOrOpen => Task::none(),
             Action::ToggleGrid => self.toggle_grid(),
             Action::Results => self.read_account(),
+            Action::GoOn => self.go_on(),
             Action::ToggleProgress => {
                 if self.jobs.is_empty() && !self.errands.iter().any(Errand::running) {
                     self.status = Status::info("Nothing is running");
@@ -7818,6 +7931,11 @@ impl App {
         self.last_job_id += 1;
         let id = self.last_job_id;
         let control = Arc::new(Control::new());
+        // A new copy or move is what there is to go on with from now: the
+        // one before is let go.
+        if matches!(op, Op::Copy { .. } | Op::Move { .. }) {
+            self.unfinished = None;
+        }
         self.jobs.push(Job {
             id,
             verb: op.verb(),
@@ -7850,6 +7968,7 @@ impl App {
                     refused: None,
                     rest: None,
                     account: None,
+                    unfinished: None,
                 })
             },
             Message::OpDone,

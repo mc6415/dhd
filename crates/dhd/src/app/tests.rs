@@ -1782,6 +1782,7 @@ fn a_stopped_copy_reports_what_it_did() {
         sources: vec![source],
         dest: dir.path().to_path_buf(),
         clash: ops::Clash::KeepBoth,
+        begun: Vec::new(),
     }
     .run(&control, &bin);
     assert_eq!(done.message, "Stopped before anything was done");
@@ -1791,6 +1792,7 @@ fn a_stopped_copy_reports_what_it_did() {
         sources: vec![dir.path().join("a.txt")],
         dest: dir.path().join("elsewhere"),
         clash: ops::Clash::KeepBoth,
+        begun: Vec::new(),
     }
     .run(&control, &bin);
     assert!(
@@ -3425,7 +3427,7 @@ fn a_prefix_key_shows_what_can_follow() {
     let hints = h.app.key_hints();
     assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
     assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
-    assert_eq!(hints.len(), 17);
+    assert_eq!(hints.len(), 18);
     let _ = h.app.view();
     // Finishing the binding, or leaving it, puts them away.
     h.keys("g");
@@ -8272,6 +8274,7 @@ fn finish(h: &mut Harness, job: u64, message: &str, is_error: bool) {
         refused: None,
         rest: None,
         account: None,
+        unfinished: None,
     }));
 }
 
@@ -9562,6 +9565,126 @@ fn all_that_an_operation_failed_on_or_left_out_can_be_read() {
          \n\
          Left part-made, to be looked at (1):\n  /stick/big\n"
     );
+}
+
+#[test]
+fn a_copy_that_could_not_finish_can_be_gone_on_with() {
+    use dhd_core::Error;
+    use dhd_core::elevated::Request;
+
+    let mut h = Harness::new();
+    h.keys("g f");
+    assert_eq!(
+        h.app.status.text,
+        "No copy or move is waiting to be gone on with"
+    );
+
+    // One of two things is not there when it comes to be copied, as it
+    // would not be were its drive pulled out: the other goes, and the
+    // status bar says how to go on.
+    let task = h.app.spawn(Op::Copy {
+        sources: vec![h.root.join("late.txt"), h.root.join("two.txt")],
+        dest: h.root.join("beta"),
+        clash: ops::Clash::KeepBoth,
+        begun: Vec::new(),
+    });
+    h.pump(task);
+    assert!(h.app.status.is_error, "{}", h.app.status.text);
+    let said = h.app.status.text.clone();
+    assert!(said.starts_with("Copied 1 item, 1 failed: "), "{said}");
+    assert!(said.ends_with(" (g f goes on with it)"), "{said}");
+    assert!(h.app.prompt.is_none(), "no administrator is offered for it");
+    // Once it is back, the same key copies what did not go, and that
+    // only.
+    fs::write(h.root.join("late.txt"), "late").unwrap();
+    h.keys("g f");
+    assert_eq!(h.app.status.text, "Copied 1 item");
+    assert_eq!(
+        fs::read_to_string(h.root.join("beta/late.txt")).unwrap(),
+        "late"
+    );
+    assert!(!h.root.join("beta/two (1).txt").exists());
+    // And there is then nothing more to go on with.
+    h.keys("g f");
+    assert_eq!(
+        h.app.status.text,
+        "No copy or move is waiting to be gone on with"
+    );
+    // It is undone as the copy it is.
+    h.keys("u");
+    assert!(!h.root.join("beta/late.txt").exists());
+    assert!(h.root.join("beta/two.txt").exists());
+
+    // A folder left part-made is filled in where it is, and no second
+    // copy is made beside it.
+    let part = h.root.join("beta/alpha");
+    fs::create_dir(&part).unwrap();
+    fs::write(h.root.join("alpha/more.txt"), "more").unwrap();
+    h.app.unfinished = Some(Request::Copy {
+        sources: Vec::new(),
+        dest: h.root.join("beta"),
+        clash: ops::Clash::KeepBoth,
+        begun: vec![(h.root.join("alpha"), part.clone())],
+    });
+    h.keys("g f");
+    assert_eq!(h.app.status.text, "Copied 1 item");
+    assert_eq!(fs::read_to_string(part.join("inner.txt")).unwrap(), "inner");
+    assert_eq!(fs::read_to_string(part.join("more.txt")).unwrap(), "more");
+    assert!(!h.root.join("beta/alpha (1)").exists());
+    h.keys("u");
+    assert!(!part.exists());
+
+    // Another copy begun lets the one before go.
+    h.app.unfinished = Some(Request::Copy {
+        sources: vec![h.root.join("two.txt")],
+        dest: h.root.join("beta"),
+        clash: ops::Clash::KeepBoth,
+        begun: Vec::new(),
+    });
+    h.cursor_to("three.tar.gz");
+    h.keys("y p");
+    assert!(h.app.unfinished.is_none());
+
+    // What is worth going on with: what failed for a reason that may
+    // pass. Not what was refused for want of permission, which is the
+    // administrator's, nor what can never be.
+    let io = |kind: std::io::ErrorKind| Error::Io {
+        path: PathBuf::from("/to/it"),
+        source: kind.into(),
+    };
+    let mut report = ops::Report::default();
+    for (name, error) in [
+        ("full", io(std::io::ErrorKind::StorageFull)),
+        ("part", io(std::io::ErrorKind::StorageFull)),
+        ("shut", io(std::io::ErrorKind::PermissionDenied)),
+        (
+            "link",
+            Error::Unkept {
+                path: PathBuf::from("/to/link"),
+                what: "a link",
+            },
+        ),
+        ("there", Error::AlreadyExists(PathBuf::from("/to/there"))),
+    ] {
+        report
+            .failed
+            .push((PathBuf::from("/from").join(name), error));
+    }
+    report
+        .begun
+        .push((PathBuf::from("/from/part"), PathBuf::from("/to/part")));
+    assert_eq!(
+        unfinished_of(&report),
+        Some((
+            vec![PathBuf::from("/from/full")],
+            vec![(PathBuf::from("/from/part"), PathBuf::from("/to/part"))]
+        ))
+    );
+    assert_eq!(
+        refused_of(&report),
+        Some((vec![PathBuf::from("/from/shut")], Vec::new()))
+    );
+    assert_eq!(unfinished_of(&ops::Report::default()), None);
 }
 
 #[test]

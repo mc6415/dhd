@@ -544,8 +544,12 @@ to put it away) and is kept until another operation leaves something undone.
 
 - **A file is all there or not there.** One that was part-written when it went wrong is taken
   away again, so nothing under a file's name is ever less than the file.
-- **A folder is left as far as it got**, every file in it whole. Pasting again makes a second
-  copy beside it, `Photos (1)`: delete the part, or the whole, as you like.
+- **A folder is left as far as it got**, every file in it whole.
+- **`g f` (`ctrl+alt+g`) goes on with it**, once there is room again or the drive is back:
+  what is there already is left as it is, what is missing is added, and what never began is
+  begun. The status bar says so when there is something to go on with. It is one copy when
+  it is done, and undone as one. Pasting again instead makes a second copy beside the
+  first, `Photos (1)`; and starting any other copy or move lets this one go.
 - **A move takes nothing away until all of it is across.** What failed is still where it was.
 - **Permissions stay behind where the drive has none.** A stick or a card in FAT, and a phone,
   cannot be told who may read or run a file. The files go across all the same and get what
