@@ -66,17 +66,20 @@ pub fn search(
         let Ok(read) = fs::read_dir(root.join(&relative_dir)) else {
             continue;
         };
-        let mut children: Vec<(String, fs::FileType)> = read
+        // A name need not be text: it is kept as it is, and put in order
+        // by how it reads.
+        let mut children: Vec<(String, std::ffi::OsString, fs::FileType)> = read
             .filter_map(|item| item.ok())
             .filter_map(|item| {
-                let name = item.file_name().to_str()?.to_string();
+                let name = item.file_name();
                 let kind = item.file_type().ok()?;
-                (show_hidden || !name.starts_with('.')).then_some((name, kind))
+                let reads = name.to_string_lossy().into_owned();
+                (show_hidden || !reads.starts_with('.')).then_some((reads, name, kind))
             })
             .collect();
         children.sort_by(|a, b| natural_cmp(&a.0, &b.0));
 
-        for (name, kind) in children {
+        for (_, name, kind) in children {
             if control.is_cancelled() {
                 found.truncated = true;
                 return found;
@@ -181,6 +184,24 @@ mod tests {
         // The file that is not text was passed over; the hidden one not
         // looked at.
         assert_eq!((hits.files, hits.truncated), (4, false));
+    }
+
+    #[test]
+    fn a_file_whose_name_is_not_text_is_searched_too() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(OsStr::from_bytes(b"\xff-old"));
+        fs::create_dir(&folder).unwrap();
+        let odd = OsStr::from_bytes(b"caf\xe9.txt");
+        fs::write(folder.join(odd), "a gate here\n").unwrap();
+
+        let hits = search(dir.path(), "gate", false, 100, &Control::new());
+        assert_eq!(hits.hits.len(), 1);
+        assert_eq!(hits.hits[0].line, 1);
+        // Under the name it has, byte for byte, so that it can be opened.
+        assert!(dir.path().join(&hits.hits[0].path).is_file());
     }
 
     #[test]

@@ -557,7 +557,7 @@ fn fill(
             let item = item.map_err(|e| Error::io(source, e))?;
             let (from, to) = (item.path(), dest.join(item.file_name()));
             let filled = fill(&from, &to, way, control, left.as_deref_mut());
-            leaving_out(filled, from, left.as_deref_mut())?;
+            leaving_out(filled, from, left.as_deref_mut(), control)?;
         }
         // As the copy would have left it, had it got to the end.
         keep_permissions(dest, &meta)?;
@@ -618,7 +618,7 @@ fn merge(
                 Way::Copy => Some(&mut report.left_out),
                 Way::Move => None,
             };
-            leaving_out(merged, from, left)?;
+            leaving_out(merged, from, left, control)?;
         }
         // Everything in it has gone across, so it is empty and goes too.
         if way == Way::Move {
@@ -762,6 +762,12 @@ pub fn create_file(parent: &Path, name: &str) -> Result<PathBuf> {
     create(parent, name, false).map(|created| created.path)
 }
 
+/// How long a name may be, in bytes, on the file systems of Linux.
+const LONGEST_NAME: usize = 255;
+/// How much after the last dot is still taken for an extension, dot and
+/// all, when a name is numbered.
+const LONGEST_EXTENSION: usize = 32;
+
 /// A path in `dest_dir` that does not exist yet: `name` itself, or
 /// `stem (1).ext`, `stem (2).ext` and so on.
 ///
@@ -778,17 +784,27 @@ pub fn unique_destination(dest_dir: &Path, name: impl AsRef<OsStr>) -> PathBuf {
     }
 
     // Split on the last dot, but treat a leading dot (".bashrc") as part of
-    // the stem.
+    // the stem. What follows a dot far from the end is no extension, and
+    // is not kept at the cost of the name.
     let bytes = name.as_bytes();
     let (stem, extension) = match bytes.iter().rposition(|byte| *byte == b'.') {
-        Some(dot) if dot > 0 => bytes.split_at(dot),
+        Some(dot) if dot > 0 && bytes.len() - dot <= LONGEST_EXTENSION => bytes.split_at(dot),
         _ => (bytes, &[][..]),
     };
 
     (1u32..)
         .map(|n| {
-            let mut numbered = stem.to_vec();
-            numbered.extend_from_slice(format!(" ({n})").as_bytes());
+            let number = format!(" ({n})");
+            // A name as long as names may be has no room for a number:
+            // the end of it gives way, and not through a character.
+            let mut room = LONGEST_NAME
+                .saturating_sub(number.len() + extension.len())
+                .min(stem.len());
+            while room > 0 && room < stem.len() && stem[room] & 0xC0 == 0x80 {
+                room -= 1;
+            }
+            let mut numbered = stem[..room].to_vec();
+            numbered.extend_from_slice(number.as_bytes());
             numbered.extend_from_slice(extension);
             dest_dir.join(OsString::from_vec(numbered))
         })
@@ -880,14 +896,33 @@ fn copy_tidily(
 /// passed over, and what is beside it goes on: one link does not keep a
 /// folder of photos off a stick. Anything else that went wrong still
 /// stops the folder.
-fn leaving_out(went: Result<()>, from: PathBuf, left: Option<&mut Left>) -> Result<()> {
+fn leaving_out(
+    went: Result<()>,
+    from: PathBuf,
+    left: Option<&mut Left>,
+    control: &Control,
+) -> Result<()> {
     match (went, left) {
         (Err(error), Some(left)) if error.is_for_good() => {
+            // It was counted in what there was to do, and is done with.
+            control.bytes.fetch_add(weight_of(&from), Ordering::Relaxed);
             left.push((from, error));
             Ok(())
         }
         (went, _) => went,
     }
+}
+
+/// What copying all of this would have written.
+fn weight_of(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return file_weight(&meta);
+    }
+    let inside = fs::read_dir(path).into_iter().flatten().flatten();
+    inside.map(|item| weight_of(&item.path())).sum()
 }
 
 /// What failing to make something at `dest` comes to. Some refusals are
@@ -975,7 +1010,7 @@ fn copy_recursive(
             let item = item.map_err(|e| Error::io(source, e))?;
             let (from, to) = (item.path(), dest.join(item.file_name()));
             let copied = copy_recursive(&from, &to, control, left.as_deref_mut());
-            leaving_out(copied, from, left.as_deref_mut())?;
+            leaving_out(copied, from, left.as_deref_mut(), control)?;
         }
         control.before_writing(dest)?;
         keep_permissions(dest, &meta)?;
@@ -1611,6 +1646,57 @@ mod tests {
             unique_destination(dir.path(), ".bashrc"),
             dir.path().join(".bashrc (1)")
         );
+    }
+
+    #[test]
+    fn a_name_as_long_as_names_may_be_still_gets_a_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let numbered = |name: &str| {
+            write(&dir.path().join(name), "first");
+            let report = copy_into(&[dir.path().join(name)], dir.path(), &Control::new());
+            assert!(report.is_clean(), "{:?}", report.failed);
+            let copy = report.done[0]
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert_eq!(fs::read_to_string(&report.done[0]).unwrap(), "first");
+            copy
+        };
+        // The end of the name gives way to the number, and the extension
+        // stays.
+        let long = "n".repeat(251) + ".txt";
+        assert_eq!(numbered(&long), "n".repeat(247) + " (1).txt");
+        assert_eq!(numbered(&long), "n".repeat(247) + " (2).txt");
+        // Not through a character: é is two bytes, and 125 of them with
+        // the extension leave one byte of room, which is not enough for
+        // half of one.
+        let wide = "é".repeat(125) + ".txt";
+        assert_eq!(numbered(&wide), "é".repeat(123) + " (1).txt");
+        // With no extension, and with a dot too far from the end to be one.
+        let plain = "p".repeat(255);
+        assert_eq!(numbered(&plain), "p".repeat(251) + " (1)");
+        let dotted = format!("v1.{}", "d".repeat(252));
+        assert_eq!(numbered(&dotted), format!("v1.{} (1)", "d".repeat(248)));
+        // A name with room to spare is numbered as it ever was.
+        assert_eq!(numbered("short.tar.gz"), "short.tar (1).gz");
+    }
+
+    #[test]
+    fn what_is_left_out_is_counted_as_done_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        fs::create_dir_all(&dst).unwrap();
+        let thing = part_unkeepable(&src);
+        write(&thing.join("deep/no/big.bin"), &"b".repeat(4096));
+
+        let control = Control::refusing(&UNKEEPABLE);
+        let report = copy_into(std::slice::from_ref(&thing), &dst, &control);
+        assert_eq!(report.left_out.len(), 3);
+        // The bar comes to its end, though not all of it was written.
+        assert!(control.bytes_total().is_some_and(|total| total > 4096));
+        assert_eq!(Some(control.bytes_done()), control.bytes_total());
     }
 
     #[test]

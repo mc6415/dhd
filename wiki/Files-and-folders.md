@@ -55,7 +55,9 @@ The status bar shows what is waiting: "2 yanked" ("2 copied" in the conventional
 you like, and paste there. A copy can be pasted as many times as you want. A cut is used up
 once everything has moved.
 
-Pasting a copy into the folder it came from makes a duplicate, named `report (1).pdf`.
+Pasting a copy into the folder it came from makes a duplicate, named `report (1).pdf`. A
+name already as long as a name may be (255 bytes) gives up its end to the number, and keeps
+its extension.
 
 A file with gaps in it, as the image of a disk has, is copied gaps and all: the copy takes no
 more room than the file does, however long the file says it is.

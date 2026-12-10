@@ -34,17 +34,20 @@ pub fn walk(root: &Path, show_hidden: bool, limit: usize) -> Walk {
         let Ok(read) = fs::read_dir(root.join(&relative_dir)) else {
             continue;
         };
-        let mut children: Vec<(String, bool)> = read
+        // A name need not be text. It is kept as it is, so that what is
+        // found can be opened, and put in order by how it reads.
+        let mut children: Vec<(String, std::ffi::OsString, bool)> = read
             .filter_map(|item| item.ok())
             .filter_map(|item| {
-                let name = item.file_name().to_str()?.to_string();
+                let name = item.file_name();
                 let is_dir = item.file_type().ok()?.is_dir();
-                (show_hidden || !name.starts_with('.')).then_some((name, is_dir))
+                let reads = name.to_string_lossy().into_owned();
+                (show_hidden || !reads.starts_with('.')).then_some((reads, name, is_dir))
             })
             .collect();
         children.sort_by(|a, b| natural_cmp(&a.0, &b.0));
 
-        for (name, is_dir) in children {
+        for (_, name, is_dir) in children {
             if found.entries.len() >= limit {
                 found.truncated = true;
                 return found;
@@ -98,6 +101,29 @@ mod tests {
         assert!(!found.truncated);
         assert!(found.entries[1].is_dir);
         assert!(!found.entries[0].is_dir);
+    }
+
+    #[test]
+    fn a_name_that_is_not_text_is_found_and_kept_as_it_is() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tree();
+        let odd = OsStr::from_bytes(b"caf\xe9.txt");
+        fs::write(dir.path().join("src").join(odd), "").unwrap();
+        fs::create_dir(dir.path().join(OsStr::from_bytes(b"\xff-old"))).unwrap();
+
+        let found = walk(dir.path(), false, 1000);
+        let file = Path::new("src").join(odd);
+        assert!(found.entries.iter().any(|found| found.path == file));
+        assert!(
+            found
+                .entries
+                .iter()
+                .any(|found| found.is_dir && found.path.as_os_str().as_bytes() == b"\xff-old")
+        );
+        // What was found is there under the name it was found by.
+        assert!(dir.path().join(&file).is_file());
     }
 
     #[test]
