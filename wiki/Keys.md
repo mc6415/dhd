@@ -95,6 +95,7 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `extract_trash` | Extract an archive beside itself, then move the archive to the trash | `ctrl+e` | `alt+shift+e` |
 | `compress` | Pack what is marked into an archive | `E` | `ctrl+shift+e` |
 | `properties` | Properties: size, dates, owner, and who may do what | `g i` | `alt+enter` |
+| `checksum` | SHA-256 of what is marked or under the cursor: work it out, or check it against one you paste | `g #` | `ctrl+alt+h` |
 
 ## Opening
 

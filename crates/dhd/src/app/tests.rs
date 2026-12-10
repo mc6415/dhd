@@ -3485,7 +3485,7 @@ fn a_prefix_key_shows_what_can_follow() {
     let hints = h.app.key_hints();
     assert!(hints.contains(&("g".to_string(), "Go to first item".to_string())));
     assert!(hints.contains(&("h".to_string(), "Go to home folder".to_string())));
-    assert_eq!(hints.len(), 20);
+    assert_eq!(hints.len(), 21);
     let _ = h.app.view();
     // Finishing the binding, or leaving it, puts them away.
     h.keys("g");
@@ -5228,6 +5228,7 @@ fn a_right_click_brings_up_a_menu_for_what_was_clicked() {
             "Move to trash",
             "Delete permanently",
             "-",
+            "SHA-256…",
             "Properties"
         ]
     );
@@ -5246,7 +5247,7 @@ fn a_right_click_brings_up_a_menu_for_what_was_clicked() {
     h.keys("j j");
     assert_eq!(h.app.menu.as_ref().unwrap().cursor, 3);
     h.keys("k k k");
-    assert_eq!(h.app.menu.as_ref().unwrap().cursor, 14);
+    assert_eq!(h.app.menu.as_ref().unwrap().cursor, 15);
     assert_eq!(h.under_cursor(), "one.txt");
     // Any other key, or a click elsewhere, puts it away and does nothing.
     h.keys("x");
@@ -6682,7 +6683,7 @@ fn plugin_commands_are_offered_in_the_menu_of_what_they_are_for() {
         .position(|title| title == "Shout its name")
         .unwrap();
     assert_eq!(titles[at - 1], "-");
-    assert_eq!(&titles[at + 2..], ["-", "Properties"]);
+    assert_eq!(&titles[at + 2..], ["-", "SHA-256…", "Properties"]);
     let menu = h.app.menu.as_ref().unwrap();
     assert!(
         matches!(&menu.items[at], MenuItem::Do { keys, .. } if keys == "g !"),
@@ -9548,6 +9549,114 @@ fn files_opened_lately_are_listed_newest_first_and_gone_to() {
         h.app.recent_desktop.as_deref(),
         Some(share.join("recently-used.xbel").as_path())
     );
+}
+
+#[test]
+fn a_checksum_is_worked_out_or_checked_against_one_given() {
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    fs::write(root.join("one.txt"), "abc").unwrap();
+    fs::write(root.join("two.txt"), "").unwrap();
+    h.keys("ctrl+r");
+
+    // Nothing given to check against: it is worked out, said, and put
+    // where it can be read and copied.
+    h.cursor_to("one.txt");
+    h.keys("g #");
+    assert!(matches!(h.app.prompt, Some(Prompt::Checksum { .. })));
+    let _ = h.app.view();
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.status.text, format!("SHA-256 of one.txt: {ABC}"));
+    assert!(!h.app.status.is_error);
+    let id = h.app.reading.expect("the checksum is on show");
+    assert_eq!(h.errand(id).title, "SHA-256");
+    assert_eq!(h.errand(id).state(), "1 file");
+    assert_eq!(h.errand(id).text, format!("{ABC}  one.txt\n"));
+    let _ = h.app.view();
+    h.keys("esc");
+    assert_eq!(h.app.reading, None);
+    assert!(h.app.jobs.is_empty());
+
+    // Several, with a folder among them: a line each as `sha256sum`
+    // writes them, and what has none said after.
+    h.cursor_to("alpha");
+    h.keys("space");
+    h.cursor_to("one.txt");
+    h.keys("space");
+    h.cursor_to("two.txt");
+    h.keys("space");
+    h.keys("g #");
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.status.text, "SHA-256 of 2 files worked out");
+    assert!(h.app.status.is_error, "the folder has none, which is said");
+    let id = h.app.reading.unwrap();
+    assert_eq!(h.errand(id).state(), "2 files, 1 not read");
+    let text = h.errand(id).text.clone();
+    assert!(
+        text.starts_with(&format!(
+            "{ABC}  one.txt\n{EMPTY}  two.txt\n\nCould not be read (1):\n"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("a folder has no checksum"), "{text}");
+    h.keys("esc");
+    h.keys("esc");
+
+    // Checked against the one a page gives, however it is pasted.
+    h.cursor_to("one.txt");
+    h.keys("g #");
+    h.send(Message::PromptInput(format!(
+        " {}  one.txt ",
+        ABC.to_uppercase()
+    )));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.app.status.text, "one.txt matches the checksum");
+    assert!(!h.app.status.is_error);
+    assert_eq!(h.app.reading, None, "the answer is all there is to say");
+
+    // One that is not the file's is said plainly, with what the file's is.
+    h.keys("g #");
+    h.send(Message::PromptInput(EMPTY.into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(
+        h.app.status.text,
+        format!("one.txt does NOT match the checksum: its SHA-256 is {ABC}")
+    );
+    assert!(h.app.status.is_error);
+    // It can be read afterwards all the same.
+    h.keys("g r");
+    let id = h.app.reading.unwrap();
+    assert!(
+        h.errand(id)
+            .text
+            .starts_with(&format!("Checked against:\n{EMPTY}\n"))
+    );
+    h.keys("esc");
+
+    // Of several, the one that matches is named.
+    h.keys("ctrl+a");
+    h.keys("g #");
+    h.send(Message::PromptInput(EMPTY.into()));
+    h.send(Message::PromptSubmit);
+    assert!(
+        h.app
+            .status
+            .text
+            .starts_with("two.txt matches the checksum; the other "),
+        "{}",
+        h.app.status.text
+    );
+    h.keys("esc");
+
+    // What is no checksum is not checked against.
+    h.cursor_to("one.txt");
+    h.keys("g #");
+    h.send(Message::PromptInput("abc123".into()));
+    h.send(Message::PromptSubmit);
+    assert!(h.app.status.text.starts_with("That is not a SHA-256"));
+    assert!(h.app.status.is_error && h.app.jobs.is_empty());
 }
 
 #[test]

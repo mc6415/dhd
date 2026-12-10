@@ -427,6 +427,12 @@ pub enum Prompt {
     MarkPattern {
         input: String,
     },
+    /// Typing or pasting the SHA-256 that `paths` are to be checked
+    /// against, or nothing, to be shown what theirs are.
+    Checksum {
+        paths: Vec<PathBuf>,
+        input: String,
+    },
     /// Typing the folder to unpack `archives` into.
     ExtractTo {
         archives: Vec<PathBuf>,
@@ -570,6 +576,12 @@ enum Op {
     /// Something that was refused, done as the administrator by the
     /// helper that polkit starts.
     AsAdmin(Request),
+    /// Works out the SHA-256 of files, and checks them against the one
+    /// given, if one is.
+    Checksum {
+        paths: Vec<PathBuf>,
+        against: Option<String>,
+    },
 }
 
 /// What came of an operation on several things, in a line.
@@ -638,6 +650,7 @@ fn account_of(verb: &str, report: &ops::Report) -> Option<Account> {
         note,
         text,
         failed: failed > 0,
+        show: false,
     })
 }
 
@@ -1027,6 +1040,90 @@ pub(crate) struct Account {
     note: String,
     text: String,
     failed: bool,
+    /// Put on show as soon as it is there: it is what was asked for.
+    show: bool,
+}
+
+/// What came of working out checksums: what the status bar says, whether
+/// that is bad news, and all of it to be read.
+fn summed(sums: &dhd_core::checksum::Sums, against: Option<&str>) -> (String, bool, Account) {
+    let home = home_dir();
+    let name = |path: &Path| bookmark_name(path);
+    let mut text = String::new();
+    for (path, sum) in &sums.done {
+        // As `sha256sum` writes it, so that it can be kept and checked.
+        text.push_str(&format!("{sum}  {}\n", name(path)));
+    }
+    if !sums.failed.is_empty() {
+        text.push_str(&format!("\nCould not be read ({}):\n", sums.failed.len()));
+        for (path, error) in &sums.failed {
+            text.push_str(&format!(
+                "  {}\n      {error}\n",
+                format::tilde(path, home.as_deref())
+            ));
+        }
+    }
+    let count = |n: usize| {
+        if n == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{n} files")
+        }
+    };
+    let (said, bad) = match (against, sums.done.as_slice(), sums.failed.first()) {
+        _ if sums.cancelled => (
+            "Stopped before the checksums were worked out".to_string(),
+            true,
+        ),
+        (_, [], Some((_, error))) => (format!("No checksum: {error}"), true),
+        (_, [], None) => ("Nothing to work a checksum out of".to_string(), true),
+        (Some(wanted), done, _) => match done.iter().find(|(_, sum)| sum == wanted) {
+            Some((path, _)) if done.len() == 1 => {
+                (format!("{} matches the checksum", name(path)), false)
+            }
+            Some((path, _)) => (
+                format!(
+                    "{} matches the checksum; the other {} do not",
+                    name(path),
+                    done.len() - 1
+                ),
+                false,
+            ),
+            None if done.len() == 1 => (
+                format!(
+                    "{} does NOT match the checksum: its SHA-256 is {}",
+                    name(&done[0].0),
+                    done[0].1
+                ),
+                true,
+            ),
+            None => (
+                format!("None of the {} matches the checksum", count(done.len())),
+                true,
+            ),
+        },
+        (None, [(path, sum)], _) => (format!("SHA-256 of {}: {sum}", name(path)), false),
+        (None, done, _) => (
+            format!("SHA-256 of {} worked out", count(done.len())),
+            false,
+        ),
+    };
+    let mut note = count(sums.done.len());
+    if !sums.failed.is_empty() {
+        note.push_str(&format!(", {} not read", sums.failed.len()));
+    }
+    if let Some(wanted) = against {
+        text = format!("Checked against:\n{wanted}\n\n{said}\n\n{text}");
+    }
+    let account = Account {
+        title: "SHA-256".to_string(),
+        note,
+        text,
+        failed: bad,
+        // Asked only whether it matches, the answer is in the status bar.
+        show: against.is_none() && !sums.done.is_empty(),
+    };
+    (said, bad || !sums.failed.is_empty(), account)
 }
 
 /// What an operation was, which decides where its way back is kept.
@@ -1107,6 +1204,7 @@ impl Op {
             Op::Compress { .. } => "Compressing",
             Op::Undo { redo: false, .. } => "Undoing",
             Op::Undo { redo: true, .. } => "Redoing",
+            Op::Checksum { .. } => "Checking",
         }
     }
 
@@ -1143,8 +1241,8 @@ impl Op {
             Op::ExtractTo { folder, .. } => vec![folder.clone()],
             Op::Compress { archive, .. } => vec![archive.clone()],
             Op::NewDir { parent, .. } | Op::NewFile { parent, .. } => vec![parent.clone()],
-            // Names change, sizes do not.
-            Op::Rename { .. } | Op::BulkRename(_) => Vec::new(),
+            // Names change, sizes do not; and reading changes nothing.
+            Op::Rename { .. } | Op::BulkRename(_) | Op::Checksum { .. } => Vec::new(),
             Op::AsAdmin(Request::Copy { sources, dest, .. })
             | Op::AsAdmin(Request::Move { sources, dest, .. }) => sources
                 .iter()
@@ -1181,6 +1279,7 @@ impl Op {
             Op::Rename { .. } | Op::NewDir { .. } | Op::NewFile { .. } | Op::Compress { .. } => 1,
             Op::Undo { step, .. } => step.len(),
             Op::AsAdmin(request) => request.total(),
+            Op::Checksum { paths, .. } => paths.len(),
         }
     }
 
@@ -1364,6 +1463,24 @@ impl Op {
                 batch("Copied", report, false)
                     .with_clashes(clash, replaced, left)
                     .undoable("copy", Some(undo))
+            }
+            Op::Checksum { paths, against } => {
+                let sums = dhd_core::checksum::of(&paths, control);
+                let (message, is_error, account) = summed(&sums, against.as_deref());
+                OpDone {
+                    job: 0,
+                    message,
+                    is_error,
+                    focus: None,
+                    consumed_cut: false,
+                    cut_sources: Vec::new(),
+                    undo: None,
+                    turn: Turn::Fresh,
+                    refused: None,
+                    rest: None,
+                    account: (!sums.cancelled).then(|| Box::new(account)),
+                    unfinished: None,
+                }
             }
             Op::Link { sources, dest } => {
                 let report = ops::link_into(&sources, &dest, control);
@@ -2814,6 +2931,7 @@ impl App {
                 // when there is more.
                 let mut said = done.message;
                 let mut keys = Vec::new();
+                let mut shown = false;
                 if let Some(account) = done.account {
                     let more = account
                         .text
@@ -2824,6 +2942,7 @@ impl App {
                     {
                         keys.push(format!("{key} lists them all"));
                     }
+                    shown = account.show;
                     self.keep_account(*account);
                 }
                 // What failed for a reason that may pass can be gone on
@@ -2867,6 +2986,10 @@ impl App {
                 tasks.push(told);
                 tasks.extend(notice);
                 tasks.push(self.measure_sizes());
+                // What was asked for to be read is put where it can be.
+                if shown && self.prompt.is_none() && self.picker.is_none() {
+                    tasks.push(self.read_account());
+                }
                 Task::batch(tasks)
             }
             Message::Fetched { name, fetched } => match fetched {
@@ -3069,6 +3192,7 @@ impl App {
                     | Prompt::Connect { input }
                     | Prompt::GoTo { input }
                     | Prompt::MarkPattern { input }
+                    | Prompt::Checksum { input, .. }
                     | Prompt::NameBookmark { input, .. }
                     | Prompt::FindInFiles { input }
                     | Prompt::ExtractTo { input, .. }
@@ -4571,6 +4695,9 @@ impl App {
             items.extend(offered);
         }
         items.push(MenuItem::Line);
+        if !picking {
+            items.push(self.menu_item("SHA-256…", Action::Checksum));
+        }
         items.push(self.menu_item("Properties", Action::Properties));
         items
     }
@@ -7407,6 +7534,19 @@ impl App {
                 }
                 Task::batch([self.layout_changed(), self.sync_preview()])
             }
+            Action::Checksum => {
+                let paths = self.browser().targets();
+                if paths.is_empty() {
+                    self.status = Status::info("Nothing here to work a checksum out of");
+                    return Task::none();
+                }
+                self.status = Status::default();
+                self.prompt = Some(Prompt::Checksum {
+                    paths,
+                    input: String::new(),
+                });
+                operation::focus(PROMPT_ID)
+            }
             Action::Properties => {
                 // What is marked, or under the cursor; in an empty folder,
                 // the folder itself.
@@ -7601,6 +7741,23 @@ impl App {
                     ));
                 }
                 Task::none()
+            }
+            Some(Prompt::Checksum { paths, input }) => {
+                // Nothing typed: shown what they are. Something: checked
+                // against it, if it is a checksum at all.
+                let against = match input.trim() {
+                    "" => None,
+                    typed => match dhd_core::checksum::wanted(typed) {
+                        Some(wanted) => Some(wanted),
+                        None => {
+                            self.status = Status::error(
+                                "That is not a SHA-256: one is 64 letters and digits, 0 to 9 and a to f",
+                            );
+                            return Task::none();
+                        }
+                    },
+                };
+                self.spawn(Op::Checksum { paths, against })
             }
             Some(Prompt::MarkPattern { input }) => {
                 let typed = input.trim();

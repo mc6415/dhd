@@ -125,6 +125,7 @@ actions! {
     EmptyTrash, "empty_trash", "Empty the trash";
     Menu, "menu", "Menu for this item";
     Properties, "properties", "Properties: size, dates, who may do what";
+    Checksum, "checksum", "SHA-256: work it out, or check it against one you have";
     ToggleProgress, "toggle_progress", "Show or hide the panel of running operations";
     Results, "results", "Show all that the last operation failed on or left out";
     GoOn, "go_on", "Go on with what the last copy or move did not finish";
@@ -393,6 +394,7 @@ impl Preset {
                 ("w", ToggleSplit),
                 ("tab", SwitchPane),
                 ("g =", Compare),
+                ("g #", Checksum),
                 ("ctrl+c", Stop),
                 ("ctrl+z", Pause),
                 ("f", FindFile),
@@ -484,6 +486,7 @@ impl Preset {
                 ("f6", ToggleSplit),
                 ("tab", SwitchPane),
                 ("ctrl+alt+m", Compare),
+                ("ctrl+alt+h", Checksum),
                 ("shift+esc", Stop),
                 ("ctrl+alt+p", Pause),
                 ("ctrl+p", FindFile),
@@ -724,11 +727,11 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "/", "=", "b", "c", "d", "e", "f", "g", "h", "i", "l", "m", "o", "p", "r", "R",
-                "s", "t", "T", "X"
+                "#", "/", "=", "b", "c", "d", "e", "f", "g", "h", "i", "l", "m", "o", "p", "r",
+                "R", "s", "t", "T", "X"
             ]
         );
-        assert_eq!(after_g[7].1, Lookup::Action(Action::CursorTop));
+        assert_eq!(after_g[8].1, Lookup::Action(Action::CursorTop));
         assert!(keymap.continuations(&seq("g g")).is_empty());
         assert!(keymap.continuations(&seq("j")).is_empty());
         // With nothing pressed, everything can follow.

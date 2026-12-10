@@ -2201,6 +2201,9 @@ impl App {
             Some(Prompt::Connect { input }) => self.text_prompt("Connect to:", input),
             Some(Prompt::GoTo { input }) => self.text_prompt("Go to:", input),
             Some(Prompt::MarkPattern { input }) => self.text_prompt("Mark names like:", input),
+            Some(Prompt::Checksum { input, .. }) => {
+                self.text_prompt("SHA-256 to check against (none: work it out):", input)
+            }
             Some(Prompt::FindInFiles { input }) => self.text_prompt("Find in files:", input),
             Some(Prompt::ExtractTo { input, .. }) => self.text_prompt("Extract to:", input),
             Some(Prompt::SaveAs { input }) => self.text_prompt("Save as:", input),

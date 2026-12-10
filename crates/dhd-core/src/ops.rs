@@ -63,6 +63,11 @@ impl Control {
         self.bytes.store(bytes, Ordering::Relaxed);
     }
 
+    /// Adds to how many bytes have been written, or read.
+    pub(crate) fn add_bytes(&self, bytes: u64) {
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
     /// Sets how many bytes there are to write in all, for a share of the
     /// whole to be shown.
     pub fn set_total(&self, bytes: u64) {

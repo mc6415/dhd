@@ -403,6 +403,24 @@ dialog and nothing changes.
 There is no changing the owner or the group, and a folder's switches change the folder alone,
 not what is inside it.
 
+## Checksums
+
+`g #` (`ctrl+alt+h`, or "SHA-256…" in the right-click menu) asks for a SHA-256 to check
+against, for what is marked or under the cursor.
+
+- **Paste the one the download page gives** and press `enter`: the status bar says
+  "ubuntu.iso matches the checksum", or that it does NOT, with what the file's is. It may be
+  pasted as pages and `sha256sum` print it: in capitals, with spaces about it, with the
+  file's name after it.
+- **Press `enter` with nothing typed** and the checksum is worked out and shown, a line for
+  each file as `sha256sum` writes them (`y` copies it, `esc` puts it away, `g r` brings it
+  back).
+- With several files marked and a checksum pasted, the one that matches is named.
+
+A big file takes as long as reading it does: it is a job like any other, with a bar, and it
+can be [paused](#pausing) and [stopped](#stopping). A folder has no checksum; mark the files
+in it.
+
 ## As administrator
 
 Some folders are not yours to change: `/etc`, `/usr`, another person's home. A paste, a new

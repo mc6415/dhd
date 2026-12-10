@@ -6,6 +6,7 @@
 pub mod apps;
 pub mod archive;
 pub mod bulk;
+pub mod checksum;
 pub mod compare;
 pub mod devices;
 pub mod elevated;
