@@ -3019,6 +3019,7 @@ impl App {
                     .iter()
                     .map(|browser| (browser.id, browser.cwd.clone()))
                     .collect();
+                let front = self.browser().id;
                 let mut tasks: Vec<Task<Message>> = panes
                     .into_iter()
                     .map(|(id, cwd)| {
@@ -3028,7 +3029,20 @@ impl App {
                             .filter(|path| path.parent() == Some(&cwd))
                         {
                             Some(path) => {
-                                self.list_in(id, cwd, Focus::Path(path.clone()), History::Unchanged)
+                                let listed = self.list_in(
+                                    id,
+                                    cwd,
+                                    Focus::Path(path.clone()),
+                                    History::Unchanged,
+                                );
+                                // Read again with the cursor put on what
+                                // was made, it is read again all the same:
+                                // the plugins hear of it as of any other.
+                                if id == front {
+                                    Task::batch([listed, self.tell_of_reading()])
+                                } else {
+                                    listed
+                                }
                             }
                             None => self.refresh_in(id),
                         }

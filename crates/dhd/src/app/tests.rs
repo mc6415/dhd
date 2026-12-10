@@ -8633,6 +8633,11 @@ fn the_administrator_replaces_and_finishes_what_was_begun() {
         fs::read_to_string(locked.join("one.txt")).unwrap(),
         "the old one"
     );
+    let Some(Prompt::Admin { request, .. }) = &h.app.prompt else {
+        unreachable!()
+    };
+    let said = crate::view::admin_warning(request);
+    assert!(said.ends_with("it is gone for good."), "{said}");
     let _ = h.app.view();
     h.keys("enter");
     assert_eq!(
@@ -10161,6 +10166,21 @@ fn git_s_letters_are_shown_beside_the_entries() {
     h.send(Message::PluginEvent(Told::Read(cwd), Ok(Vec::new())));
     assert_eq!(asked(&stand_ins), before + 1);
     assert!(!h.app.read_being_told && !h.app.read_again);
+
+    // A file made here is something for git to have a letter for: the
+    // plugin is asked again without the folder being read again by hand.
+    let before = asked(&stand_ins);
+    fs::write(
+        stand_ins.join("status"),
+        "?? alpha/inner.txt\0?? alpha/fresh.txt\0",
+    )
+    .unwrap();
+    h.keys("a");
+    h.send(Message::PromptInput("fresh.txt".into()));
+    h.send(Message::PromptSubmit);
+    assert_eq!(h.under_cursor(), "fresh.txt");
+    assert_eq!(asked(&stand_ins), before + 1);
+    assert_eq!(tag(&h, "alpha/fresh.txt").as_deref(), Some("?"));
 
     // Out of a repository there is nothing to show.
     fs::write(stand_ins.join("no-repository"), "").unwrap();

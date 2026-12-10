@@ -184,29 +184,9 @@ impl App {
                 layers = layers.push(self.run_overlay(path, runnable));
             }
             (None, Some(Prompt::Admin { request, .. })) => {
-                use dhd_core::elevated::Request;
-                use dhd_core::ops::Clash;
-                let mut about = "You are not allowed to do this here. Your desktop will ask \
-                                 for the administrator's password, and this one thing will be \
-                                 done. What it makes belongs to the administrator."
-                    .to_string();
-                if matches!(
-                    request,
-                    Request::Copy {
-                        clash: Clash::Replace,
-                        ..
-                    } | Request::Move {
-                        clash: Clash::Replace,
-                        ..
-                    }
-                ) {
-                    about.push_str(
-                        " What it replaces is not put in the trash: it is gone for good.",
-                    );
-                }
                 layers = layers.push(self.question(
                     "Do it as administrator?".to_string(),
-                    about,
+                    admin_warning(request),
                     crate::app::describe(request),
                     vec![
                         ("No", "n", Message::AdminAnswer(false)),
@@ -3464,6 +3444,31 @@ impl App {
 
 /// The states a part is in when it has one or none: `when(sorted,
 /// &["sorted"])`.
+/// What is said before something is done as administrator. A request to
+/// replace says that what goes is gone, whichever way it replaces: one
+/// that is gone on with replaces only what is unlike, and that is as lost.
+pub(crate) fn admin_warning(request: &dhd_core::elevated::Request) -> String {
+    use dhd_core::elevated::Request;
+    use dhd_core::ops::Clash;
+    let mut about = "You are not allowed to do this here. Your desktop will ask for the \
+                     administrator's password, and this one thing will be done. What it makes \
+                     belongs to the administrator."
+        .to_string();
+    if matches!(
+        request,
+        Request::Copy {
+            clash: Clash::Replace | Clash::ReplaceUnlike,
+            ..
+        } | Request::Move {
+            clash: Clash::Replace | Clash::ReplaceUnlike,
+            ..
+        }
+    ) {
+        about.push_str(" What it replaces is not put in the trash: it is gone for good.");
+    }
+    about
+}
+
 fn when<'a>(on: bool, states: &'a [&'a str]) -> &'a [&'a str] {
     if on { states } else { &[] }
 }
