@@ -501,7 +501,7 @@ fn move_back(pairs: &[(PathBuf, PathBuf)], control: &Control) -> Report {
     }
 
     for (at, now, before) in waiting {
-        if control.is_cancelled() {
+        if control.stopped() {
             report.cancelled = true;
             // What waits under a spare name goes back to where it was found.
             if at != *now {

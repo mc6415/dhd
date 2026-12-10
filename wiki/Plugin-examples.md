@@ -233,6 +233,8 @@ dhd.on("refresh", show)
   `git` you are running yourself.
 - `-z` ends each line with a nought, not a new line, and leaves odd names as they are. After
   something renamed comes what it was called before, which is passed over.
+- In a folder git knows nothing of, git names the folder and says nothing of what is in
+  it. Everything in it is given the folder's `?`.
 - The letters are of the folder in front. With two panes, the other pane's go when you turn
   away from it and come back when you turn to it.
 - `local git = "git"` at the top is where to put a whole path, if git is not where DHD

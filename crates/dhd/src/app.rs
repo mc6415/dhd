@@ -675,6 +675,22 @@ fn unfinished_of(report: &ops::Report) -> Option<(Vec<PathBuf>, Begun)> {
     })
 }
 
+/// A going-on that was stopped: what it had still to go on with, it has
+/// still. Nothing of `sources` was come to, since what was begun is gone
+/// on with first.
+fn stopped_of(report: &ops::Report, sources: &[PathBuf]) -> Option<(Vec<PathBuf>, Begun)> {
+    (report.cancelled && report.failed.is_empty() && !report.begun.is_empty())
+        .then(|| (sources.to_vec(), report.begun.clone()))
+}
+
+/// Whether a copy or a move that could not finish is offered to be gone on
+/// with. Not one that replaces what is there: going on would put every
+/// file it had already replaced in the bin a second time, and copy it
+/// again, with the bin taking up the room that ran out.
+fn can_go_on(clash: ops::Clash) -> bool {
+    clash != ops::Clash::Replace
+}
+
 /// What failed in such a way, as what would be tried again: the sources
 /// to begin on, and those whose copy was begun and left part-made, to be
 /// gone on with where they are.
@@ -1077,31 +1093,47 @@ fn summed(sums: &dhd_core::checksum::Sums, against: Option<&str>) -> (String, bo
         ),
         (_, [], Some((_, error))) => (format!("No checksum: {error}"), true),
         (_, [], None) => ("Nothing to work a checksum out of".to_string(), true),
-        (Some(wanted), done, _) => match done.iter().find(|(_, sum)| sum == wanted) {
-            Some((path, _)) if done.len() == 1 => {
-                (format!("{} matches the checksum", name(path)), false)
+        (Some(wanted), done, _) => {
+            let matching: Vec<&Path> = done
+                .iter()
+                .filter(|(_, sum)| sum == wanted)
+                .map(|(path, _)| path.as_path())
+                .collect();
+            match (matching.as_slice(), done.len()) {
+                ([], 1) => (
+                    format!(
+                        "{} does NOT match the checksum: its SHA-256 is {}",
+                        name(&done[0].0),
+                        done[0].1
+                    ),
+                    true,
+                ),
+                ([], all) => (
+                    format!("None of the {} matches the checksum", count(all)),
+                    true,
+                ),
+                ([one], 1) => (format!("{} matches the checksum", name(one)), false),
+                ([one], 2) => (
+                    format!("{} matches the checksum; the other does not", name(one)),
+                    false,
+                ),
+                ([one], all) => (
+                    format!(
+                        "{} matches the checksum; the other {} do not",
+                        name(one),
+                        all - 1
+                    ),
+                    false,
+                ),
+                (some, all) if some.len() == all => {
+                    (format!("All {all} files match the checksum"), false)
+                }
+                (some, all) => (
+                    format!("{} of the {all} files match the checksum", some.len()),
+                    false,
+                ),
             }
-            Some((path, _)) => (
-                format!(
-                    "{} matches the checksum; the other {} do not",
-                    name(path),
-                    done.len() - 1
-                ),
-                false,
-            ),
-            None if done.len() == 1 => (
-                format!(
-                    "{} does NOT match the checksum: its SHA-256 is {}",
-                    name(&done[0].0),
-                    done[0].1
-                ),
-                true,
-            ),
-            None => (
-                format!("None of the {} matches the checksum", count(done.len())),
-                true,
-            ),
-        },
+        }
         (None, [(path, sum)], _) => (format!("SHA-256 of {}: {sum}", name(path)), false),
         (None, done, _) => (
             format!("SHA-256 of {} worked out", count(done.len())),
@@ -1414,7 +1446,10 @@ impl Op {
                     begun,
                 };
                 let refused = refused_of(&report).map(request);
-                let unfinished = unfinished_of(&report).map(request);
+                let unfinished = unfinished_of(&report)
+                    .or_else(|| stopped_of(&report, &sources))
+                    .filter(|_| can_go_on(clash))
+                    .map(request);
                 batch("Copied", report, false)
                     .with_clashes(clash, replaced, left)
                     .undoable("copy", Some(undo))
@@ -1440,7 +1475,10 @@ impl Op {
                     begun,
                 };
                 let refused = refused_of(&report).map(request);
-                let unfinished = unfinished_of(&report).map(request);
+                let unfinished = unfinished_of(&report)
+                    .or_else(|| stopped_of(&report, &sources))
+                    .filter(|_| can_go_on(clash))
+                    .map(request);
                 let mut done = batch("Moved", report, true)
                     .with_clashes(clash, replaced, left)
                     .undoable("move", undo)
@@ -3302,6 +3340,14 @@ impl App {
             }
             Message::PickerClose => self.dismiss_picker(),
             Message::RecentRead(seen) => {
+                // Put away since, or something else asked for: let be.
+                let waiting = self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.kind == picker::Kind::Recent && picker.loading);
+                if !waiting {
+                    return Task::none();
+                }
                 let home = home_dir();
                 let items = seen
                     .into_iter()
@@ -3316,12 +3362,11 @@ impl App {
                         target: Target::Reveal(one.path),
                     })
                     .collect();
-                self.picker = Some(Picker::new(
-                    picker::Kind::Recent,
-                    items,
-                    &mut self.fuzzy_paths,
-                ));
-                operation::focus(picker::INPUT_ID)
+                if let Some(picker) = &mut self.picker {
+                    // What was typed while it was read narrows it already.
+                    picker.set_items(items, false, &mut self.fuzzy_paths);
+                }
+                Task::none()
             }
             Message::Walked(root, walked) => {
                 self.on_walked(root, &walked);
@@ -6841,8 +6886,11 @@ impl App {
     /// what is no longer there. Read in the background, since finding out
     /// what is still there can take a slow drive a while.
     fn open_recent(&mut self) -> Task<Message> {
+        // On show at once, empty, so that what is typed meanwhile is typed
+        // into it and not taken for keys of the file list.
+        self.picker = Some(Picker::loading(picker::Kind::Recent));
         let (desktop, own) = (self.recent_desktop.clone(), self.recent_own.clone());
-        Task::perform(
+        let read = Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     let desktop = desktop
@@ -6860,7 +6908,8 @@ impl App {
                 .unwrap_or_default()
             },
             Message::RecentRead,
-        )
+        );
+        Task::batch([operation::focus(picker::INPUT_ID), read])
     }
 
     /// Notes that a file was opened from here, for the list of files opened
@@ -7516,7 +7565,10 @@ impl App {
                         size.stale = true;
                     }
                 }
-                self.refresh()
+                // The other pane too: showing the same folder, it would
+                // otherwise go on showing it as it was.
+                let ids: Vec<BrowserId> = self.tab().panes.iter().map(|pane| pane.id).collect();
+                Task::batch(ids.into_iter().map(|id| self.refresh_in(id)))
             }
             // For this run: the config's list of panes is what it starts
             // with, and what saving the config goes back to.
@@ -8591,24 +8643,22 @@ impl App {
     fn next_to_size(&self) -> Option<(PathBuf, Option<SystemTime>)> {
         let tab = self.tab();
         let front = tab.browser();
+        let mut listed = std::collections::HashSet::new();
         std::iter::once(front)
             .chain(tab.panes.iter().filter(|browser| browser.id != front.id))
             .filter(|browser| self.sizes_wanted_in(&browser.cwd))
             .flat_map(|browser| browser.entries.iter())
             // A link to a folder is not followed.
             .filter(|entry| entry.is_dir && !entry.is_symlink)
+            // Two lists of one folder, one read before the other, give two
+            // dates for what is in it. The list in front has the say:
+            // were each to have its own, it would be added up as of the
+            // one, then as of the other, and so on without end.
+            .filter(|entry| listed.insert(entry.path.as_path()))
             .find(|entry| {
-                self.sizes.get(&entry.path).is_none_or(|known| {
-                    known.stale
-                        || match (known.modified, entry.modified) {
-                            // Two lists of one folder, one read before the
-                            // other, give two dates for what is in it: added
-                            // up as of the later, it is not added up again
-                            // for the earlier, and then again for the later.
-                            (Some(known), Some(listed)) => known < listed,
-                            (known, listed) => known != listed,
-                        }
-                })
+                self.sizes
+                    .get(&entry.path)
+                    .is_none_or(|known| known.stale || known.modified != entry.modified)
             })
             .map(|entry| (entry.path.clone(), entry.modified))
     }

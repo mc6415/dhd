@@ -9443,34 +9443,52 @@ fn two_lists_of_one_folder_read_at_different_times_do_not_have_it_added_up_for_e
     h.keys("w");
     assert_eq!(h.app.sizes[&root.join("alpha")].bytes, Some(5));
 
-    // Something is put into a folder, which gives the folder a new date,
-    // and only the pane with the keyboard is read again: the other still
-    // has the old date for it. Each wanting it added up as of its own
-    // date, it was added up without end.
+    // Something is put into a folder, which gives the folder a new date.
+    // Asked to look again, both panes do, and have the same date for it.
     std::thread::sleep(Duration::from_millis(20));
     fs::write(root.join("alpha/more.txt"), "more").unwrap();
     h.keys("ctrl+r");
     let (front, back) = (h.app.tab().focus, 1 - h.app.tab().focus);
     let dated = |h: &Harness, pane: usize| {
         let entries = &h.app.tab().panes[pane].entries;
-        entries
-            .iter()
-            .find(|entry| entry.name == "alpha")
-            .unwrap()
-            .modified
+        let alpha = entries.iter().find(|entry| entry.name == "alpha");
+        alpha.unwrap().modified
     };
-    assert_ne!(dated(&h, front), dated(&h, back));
+    assert_eq!(dated(&h, front), dated(&h, back));
     assert_eq!(h.app.sizes[&root.join("alpha")].bytes, Some(9));
-    assert!(h.app.sizing.is_none());
 
-    // From the pane that is behind, nothing is added up again either.
+    // Should one pane fall behind all the same and have an older date for
+    // it, the list in front has the say. Each wanting it added up as of
+    // its own date, it was added up without end.
+    let newer = dated(&h, front);
+    let older = newer.map(|date| date - Duration::from_secs(60));
+    let tab = h.app.active;
+    for entry in &mut h.app.tabs[tab].panes[back].entries {
+        if entry.name == "alpha" {
+            entry.modified = older;
+        }
+    }
+    h.send(Message::Watch);
+    assert!(h.app.sizing.is_none());
+    assert_eq!(h.app.sizes[&root.join("alpha")].modified, newer);
+
+    // With the pane that is behind in front, it is added up once more, as
+    // of that pane's date, and that is the end of it.
     h.keys("tab");
     h.send(Message::Watch);
+    assert!(h.app.sizing.is_none());
     assert_eq!(h.app.sizes[&root.join("alpha")].bytes, Some(9));
-    assert_eq!(
-        h.app.sizes[&root.join("alpha")].modified,
-        dated(&h, back).max(dated(&h, front))
-    );
+    assert_eq!(h.app.sizes[&root.join("alpha")].modified, older);
+
+    // A date that goes back is a change like any other: a folder put back
+    // from a copy of it has the copy's date, and its own size.
+    fs::remove_file(root.join("alpha/more.txt")).unwrap();
+    let alpha = fs::File::open(root.join("alpha")).unwrap();
+    alpha
+        .set_modified(SystemTime::now() - Duration::from_secs(86_400))
+        .unwrap();
+    h.keys("ctrl+r");
+    assert_eq!(h.app.sizes[&root.join("alpha")].bytes, Some(5));
 }
 
 #[test]
@@ -9649,6 +9667,38 @@ fn a_checksum_is_worked_out_or_checked_against_one_given() {
         h.app.status.text
     );
     h.keys("esc");
+    // Two that are the same both match, and it is not said that one does
+    // not.
+    fs::write(root.join("alpha/again.txt"), "inner").unwrap();
+    let sums = dhd_core::checksum::of(
+        &[
+            root.join("alpha/inner.txt"),
+            root.join("alpha/again.txt"),
+            root.join("one.txt"),
+        ],
+        &Control::new(),
+    );
+    let inner = sums.done[0].1.clone();
+    assert_eq!(
+        summed(&sums, Some(&inner)).0,
+        "2 of the 3 files match the checksum"
+    );
+    let twins = dhd_core::checksum::Sums {
+        done: sums.done[..2].to_vec(),
+        ..Default::default()
+    };
+    assert_eq!(
+        summed(&twins, Some(&inner)).0,
+        "All 2 files match the checksum"
+    );
+    let pair = dhd_core::checksum::Sums {
+        done: sums.done[1..].to_vec(),
+        ..Default::default()
+    };
+    assert_eq!(
+        summed(&pair, Some(&inner)).0,
+        "again.txt matches the checksum; the other does not"
+    );
 
     // What is no checksum is not checked against.
     h.cursor_to("one.txt");
@@ -9834,6 +9884,14 @@ fn git_s_letters_are_shown_beside_the_entries() {
     );
     assert_eq!(tag(&h, "alpha/inner.txt").as_deref(), Some("? big"));
     h.app.tags.remove("zz");
+
+    // In a folder git knows nothing of, git names the folder and nothing
+    // in it: everything here has the folder's letter.
+    fs::write(stand_ins.join("status"), "?? alpha/\0").unwrap();
+    h.keys("ctrl+r");
+    assert_eq!(tag(&h, "alpha/inner.txt").as_deref(), Some("?"));
+    fs::write(stand_ins.join("status"), "?? alpha/inner.txt\0").unwrap();
+    h.keys("ctrl+r");
 
     // Read again and again while the plugin is still at the first, it is
     // asked once more when that is done, and not once for each.
@@ -10158,6 +10216,40 @@ fn a_copy_that_could_not_finish_can_be_gone_on_with() {
     assert!(!h.root.join("beta/alpha (1)").exists());
     h.keys("u");
     assert!(!part.exists());
+
+    // A going-on that was stopped has still what it had to go on with.
+    let stopped = ops::Report {
+        cancelled: true,
+        begun: vec![(h.root.join("alpha"), part.clone())],
+        ..Default::default()
+    };
+    assert_eq!(
+        stopped_of(&stopped, &[h.root.join("two.txt")]),
+        Some((vec![h.root.join("two.txt")], stopped.begun.clone()))
+    );
+    // A copy stopped the first time has not: stopped is stopped.
+    let plain = ops::Report {
+        cancelled: true,
+        ..Default::default()
+    };
+    assert_eq!(stopped_of(&plain, &[h.root.join("two.txt")]), None);
+
+    // A copy that replaces what is there is not offered to be gone on
+    // with: that would bin again what it had replaced already.
+    let task = h.app.spawn(Op::Copy {
+        sources: vec![h.root.join("never.txt")],
+        dest: h.root.join("beta"),
+        clash: ops::Clash::Replace,
+        begun: Vec::new(),
+    });
+    h.pump(task);
+    assert!(h.app.status.is_error);
+    assert!(
+        !h.app.status.text.contains("goes on with it"),
+        "{}",
+        h.app.status.text
+    );
+    assert!(h.app.unfinished.is_none());
 
     // Another copy begun lets the one before go.
     h.app.unfinished = Some(Request::Copy {

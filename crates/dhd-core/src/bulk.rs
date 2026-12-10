@@ -228,7 +228,7 @@ pub fn apply(plan: &[Planned], control: &Control) -> Report {
     let mut parked = 0;
 
     while !pending.is_empty() {
-        if control.is_cancelled() {
+        if control.stopped() {
             report.cancelled = true;
             break;
         }

@@ -74,6 +74,15 @@ local function show(ctx)
                     found[key][letter(staged, unstaged)] = true
                 end
             end
+            if path:sub(-1) == "/" and prefix:sub(1, #path) == path then
+                -- A folder git says one thing of, all of it ("new/",
+                -- not yet known), and the folder in front is it or is
+                -- inside it: so that is said of everything here.
+                for _, entry in ipairs(dhd.list(ctx.cwd) or {}) do
+                    found[entry.path] = found[entry.path] or {}
+                    found[entry.path][letter(staged, unstaged)] = true
+                end
+            end
         end
     end
 

@@ -540,9 +540,14 @@ pub fn finish_moves(begun: &[(PathBuf, PathBuf)], control: &Control) -> Report {
 
 fn finish(begun: &[(PathBuf, PathBuf)], way: Way, control: &Control) -> Report {
     let mut report = Report::default();
-    for (source, dest) in begun {
+    // What is still part-made at the end is still begun: going on once
+    // more goes on with it where it is, and starts no second copy beside.
+    let part_made = |pair: &&(PathBuf, PathBuf)| fs::symlink_metadata(&pair.1).is_ok();
+    for (index, (source, dest)) in begun.iter().enumerate() {
         if control.stopped() {
             report.cancelled = true;
+            let rest = begun[index..].iter().filter(part_made);
+            report.begun.extend(rest.cloned());
             break;
         }
         control.set_doing(source);
@@ -562,9 +567,16 @@ fn finish(begun: &[(PathBuf, PathBuf)], way: Way, control: &Control) -> Report {
             }
             Err(Error::Cancelled) => {
                 report.cancelled = true;
+                let rest = begun[index..].iter().filter(part_made);
+                report.begun.extend(rest.cloned());
                 break;
             }
-            Err(error) => report.failed.push((source.clone(), error)),
+            Err(error) => {
+                report.failed.push((source.clone(), error));
+                report
+                    .begun
+                    .extend(Some(&begun[index]).filter(part_made).cloned());
+            }
         }
         control.item_done();
     }
@@ -3540,6 +3552,75 @@ mod tests {
             Vec::<PathBuf>::new()
         );
         assert_eq!(unlike(&copy, &thing), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn going_on_that_fails_or_is_stopped_again_still_knows_what_was_begun() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        let make = |name: &str| {
+            let thing = src.join(name);
+            fs::create_dir_all(thing.join("deep")).unwrap();
+            for file in ["a.txt", "b.txt", "deep/c.txt", "deep/d.txt"] {
+                write(&thing.join(file), file);
+            }
+            // As far as each got the first time.
+            fs::create_dir_all(dst.join(name)).unwrap();
+            write(&dst.join(name).join("a.txt"), "a.txt");
+            (thing, dst.join(name))
+        };
+        let begun = [make("one"), make("two")];
+
+        for way in [Way::Copy, Way::Move] {
+            // The disk full again at each place in turn: whatever is still
+            // part-made is still begun, so that going on a third time goes
+            // on with it and makes no "one (1)" beside it.
+            for at in 1..40 {
+                let _ = fs::remove_dir_all(&src);
+                let _ = fs::remove_dir_all(&dst);
+                let begun = [make("one"), make("two")];
+                let control = Control::failing_at(at);
+                let report = finish(&begun, way, &control);
+                if !control.has_failed() {
+                    assert!(report.is_clean() && report.begun.is_empty());
+                    break;
+                }
+                let failed: Vec<&PathBuf> = report.failed.iter().map(|(path, _)| path).collect();
+                let again: Vec<&PathBuf> = report.begun.iter().map(|(from, _)| from).collect();
+                assert_eq!(again, failed, "{way:?} failing at {at}");
+                // And a third time, with room, it is all there, once.
+                let third = finish(&report.begun, way, &Control::new());
+                assert!(third.is_clean(), "{way:?} at {at}: {:?}", third.failed);
+                let mut there: Vec<_> = fs::read_dir(&dst)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                there.sort();
+                assert_eq!(there, ["one", "two"], "{way:?} failing at {at}");
+                for (_, copy) in &begun {
+                    let last = fs::read_to_string(copy.join("deep/d.txt")).unwrap();
+                    assert_eq!(last, "deep/d.txt");
+                }
+            }
+
+            // Stopped at each place in turn: the one it was on and those
+            // it had not come to are all still to be gone on with.
+            for at in 1..40 {
+                let _ = fs::remove_dir_all(&src);
+                let _ = fs::remove_dir_all(&dst);
+                let begun = [make("one"), make("two")];
+                let report = finish(&begun, way, &Control::stopping_at(at));
+                if !report.cancelled {
+                    break;
+                }
+                let done = report.done.len();
+                assert_eq!(report.begun, begun[done..], "{way:?} stopped at {at}");
+                let again = finish(&report.begun, way, &Control::new());
+                assert!(again.is_clean(), "{way:?} at {at}: {:?}", again.failed);
+                assert_eq!(again.done.len(), 2 - done);
+            }
+        }
+        let _ = begun;
     }
 
     #[test]

@@ -28,7 +28,23 @@ pub struct Sums {
 
 /// The SHA-256 of one file, counting what is read into `control`.
 pub fn sha256(path: &Path, control: &Control) -> Result<String> {
-    let mut file = File::open(path).map_err(|error| Error::io(path, error))?;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Never a pipe, which would be waited on for as long as nobody writes
+    // to it, with no stopping it: asked first, and opened so as not to
+    // wait should it have become one since.
+    let meta = std::fs::metadata(path).map_err(|error| Error::io(path, error))?;
+    if !meta.is_file() {
+        return Err(Error::Tool(format!(
+            "{}: only a file has a checksum",
+            path.display()
+        )));
+    }
+    let mut file = File::options()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)
+        .map_err(|error| Error::io(path, error))?;
     let mut hasher = Sha256::new();
     let mut piece = vec![0u8; PIECE];
     loop {
@@ -111,6 +127,31 @@ mod tests {
         // Longer than is read at once: a million and a bit of the letter a.
         fs::write(root.join("long"), vec![b'a'; 1_000_000]).unwrap();
         fs::create_dir(root.join("folder")).unwrap();
+        // A pipe nobody writes to: opened as a file is, it would be waited
+        // on for good.
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            root.join("pipe"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let pipe = root.join("pipe");
+        std::thread::spawn(move || {
+            let _ = tell.send(of(&[pipe], &Control::new()));
+        });
+        let piped = told
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("it waited on a pipe");
+        assert!(piped.done.is_empty());
+        assert!(
+            piped.failed[0]
+                .1
+                .to_string()
+                .contains("only a file has a checksum")
+        );
 
         let control = Control::new();
         let paths = [
