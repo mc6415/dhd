@@ -3199,6 +3199,10 @@ impl App {
         ]
         .spacing(SIDE_PADDING)
         .align_y(Alignment::Center);
+        // What a plugin has to say of it, in a few letters: "M" from git.
+        if let Some(tag) = self.tag_of(&entry.path) {
+            line = line.push(self.words(&inside("tag"), tag));
+        }
         if columns.size {
             line = line.push(
                 self.words(&inside("size"), size)

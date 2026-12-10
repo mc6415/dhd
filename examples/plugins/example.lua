@@ -33,9 +33,12 @@
 --       being shown and no others; {} clears the marks
 --   dhd.on("cd", function(ctx) ... end)       be told when the folder in front
 --       changes; see git-branch.lua. Also "hover" (the cursor is on another
---       entry), "open" (a file was opened: ctx.opened, ctx.with) and "done"
---       (a file operation finished: ctx.message, ctx.failed)
+--       entry), "open" (a file was opened: ctx.opened, ctx.with), "done"
+--       (a file operation finished: ctx.message, ctx.failed) and "refresh"
+--       (the folder in front was read again)
 --   dhd.segment(name, text)                   text in the status bar; nil removes
+--   dhd.tag(name, { [path] = "M", ... })      a few letters beside these entries,
+--       in place of all under this name before; nil removes. See git-status.lua
 --   dhd.place { name, path, group }           a folder in the sidebar ("~" is
 --       home): with your places, or under a heading of its own with `group`
 --   dhd.exec { "prog", "arg", cwd = ..., timeout = 5 }

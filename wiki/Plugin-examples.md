@@ -16,6 +16,7 @@ cp examples/plugins/git-branch.lua ~/.config/dhd/plugins/
 | `terminal.lua` | a terminal in the folder being shown, on `g S` | start a program and not wait for it |
 | `templates.lua` | a new file from a template, on `g n` | ask the user two questions in a row |
 | `git-branch.lua` | the git branch in the status bar | act without being asked, on an event |
+| `git-status.lua` | git's letter beside each entry: `M`, `A`, `?` | put letters of your own on the rows, and keep them up to date |
 | `claude.lua` | a question to Claude about the folder being shown, on `g a` | leave a program running and show what it says as it comes |
 
 ## example.lua
@@ -190,6 +191,54 @@ end)
 - Outside a git repository `git` fails, `branch` stays empty, and `dhd.segment("git", nil)`
   takes the text away. Without that the last repository's branch would stay up.
 - If you have gone on to another folder before `git` answers, DHD drops the result.
+
+## git-status.lua
+
+Shows what git says of each entry beside its name, as `git status` and most editors do:
+
+| Letter | The entry is |
+| --- | --- |
+| `M` | changed |
+| `A` | added, and not yet committed |
+| `D` | deleted (seen on a folder that had it) |
+| `R` | renamed |
+| `U` | changed on both sides of a merge, and not settled |
+| `?` | not known to git |
+
+A folder gets the letter of what is in it; with several, the first of `U M A D R ?` that any
+of them has. Entries git ignores, and ones with nothing to say of them, get none.
+
+The heart of it:
+
+```lua
+local function show(ctx)
+    …
+    local status = run("status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", ".")
+    …
+    dhd.tag("git", tags)        -- tags[path] = "M"
+end
+
+dhd.on("cd", show)
+dhd.on("refresh", show)
+```
+
+- `dhd.tag("git", tags)` replaces all the letters shown under `"git"`, so there is nothing
+  to clear up from the folder before. Outside a repository it is `dhd.tag("git", nil)`.
+- `cd` says them when you arrive; `refresh` says them again when the folder is read again:
+  after a file operation, when something is added or taken away, or on `ctrl+r` (`f5`).
+- **A change inside a file does not have the folder read again**, so a file you have just
+  saved in an editor keeps its old letter until then. Neither does a commit made in a
+  terminal. Press `ctrl+r`.
+- Git is run with `--no-optional-locks`: it only looks, and never gets in the way of a
+  `git` you are running yourself.
+- `-z` ends each line with a nought, not a new line, and leaves odd names as they are. After
+  something renamed comes what it was called before, which is passed over.
+- The letters are of the folder in front. With two panes, the other pane's go when you turn
+  away from it and come back when you turn to it.
+- `local git = "git"` at the top is where to put a whole path, if git is not where DHD
+  looks for programs.
+
+Goes well with `git-branch.lua`: the branch in the status bar, the letters on the rows.
 
 ## claude.lua
 

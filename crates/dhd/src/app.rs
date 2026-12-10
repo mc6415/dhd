@@ -335,6 +335,8 @@ pub enum Told {
     Arrived(PathBuf),
     /// The cursor came to rest on this entry.
     Hovered(Option<PathBuf>),
+    /// This folder, in front, was read again.
+    Read(PathBuf),
     /// Something that has happened and stays happened.
     Happened,
 }
@@ -1740,6 +1742,9 @@ pub struct App {
     pub(crate) hover: Option<Hover>,
     /// What plugins have put in the status bar, by the names they gave.
     pub(crate) segments: std::collections::BTreeMap<String, String>,
+    /// The letters plugins have put beside entries, by the names they gave
+    /// and then by the entry.
+    pub(crate) tags: std::collections::BTreeMap<String, std::collections::HashMap<PathBuf, String>>,
     /// The programs plugins have running, and the last few that ended,
     /// oldest first.
     pub(crate) errands: Vec<Errand>,
@@ -1756,6 +1761,10 @@ pub struct App {
     event_hovered: Option<Option<PathBuf>>,
     /// They have not answered that yet.
     hover_being_told: bool,
+    /// Plugins are being told of the folder in front having been read
+    /// again, and whether it has been read once more since they were.
+    read_being_told: bool,
+    read_again: bool,
     /// Where the desktop lists its applications.
     apps: dhd_core::apps::Sources,
     /// Where the desktop keeps its icon themes.
@@ -2051,6 +2060,7 @@ impl App {
             server_at: None,
             hover: None,
             segments: std::collections::BTreeMap::new(),
+            tags: std::collections::BTreeMap::new(),
             errands: Vec::new(),
             unfinished: None,
             reading: None,
@@ -2058,6 +2068,8 @@ impl App {
             event_cwd: None,
             event_hovered: None,
             hover_being_told: false,
+            read_being_told: false,
+            read_again: false,
             free_space: std::collections::HashMap::new(),
             apps: args.apps.clone(),
             icon_sources: args.icons.clone(),
@@ -2488,18 +2500,30 @@ impl App {
                         self.hover_being_told = false;
                         hovered != self.browser().current().map(|entry| entry.path.clone())
                     }
+                    Told::Read(cwd) => {
+                        self.read_being_told = false;
+                        cwd != self.browser().cwd
+                    }
                     Told::Happened => false,
                 };
+                // Read once more while they were at it: what they made of
+                // it may be out of date already.
+                let again = if std::mem::take(&mut self.read_again) {
+                    self.tell_of_reading()
+                } else {
+                    Task::none()
+                };
                 if stale {
-                    return Task::none();
+                    return again;
                 }
-                match heard {
+                let asked = match heard {
                     Ok(effects) => self.apply(effects),
                     Err(message) => {
                         self.status = Status::error(message);
                         Task::none()
                     }
-                }
+                };
+                Task::batch([asked, again])
             }
             Message::Resized(size) => {
                 self.window_width = size.width;
@@ -5466,6 +5490,13 @@ impl App {
                         None => self.segments.remove(&name),
                     };
                 }
+                Effect::Tags { name, tags } => {
+                    if tags.is_empty() {
+                        self.tags.remove(&name);
+                    } else {
+                        self.tags.insert(name, tags.into_iter().collect());
+                    }
+                }
                 Effect::Prompt { id, title, default } => {
                     self.picker = None;
                     self.prompt = Some(Prompt::Plugin {
@@ -5533,9 +5564,12 @@ impl App {
         self.places = places_for(&self.config.sidebar, &self.plugins, &self.bin.home());
         self.place_groups = groups_for(&self.plugins);
         self.segments.clear();
+        self.tags.clear();
         self.event_cwd = None;
         self.event_hovered = None;
         self.hover_being_told = false;
+        self.read_being_told = false;
+        self.read_again = false;
         // A question from the plugins as they were has no one to answer to.
         if matches!(self.prompt, Some(Prompt::Plugin { .. })) {
             self.prompt = None;
@@ -8080,7 +8114,39 @@ impl App {
             return Task::none();
         };
         let (cwd, focus) = (browser.cwd.clone(), browser.keep_focus());
-        self.list_in(id, cwd, focus, History::Unchanged)
+        // The plugins hear of the folder in front being read again: what
+        // they show of it may want working out again too.
+        let told = if self.browser().id == id {
+            self.tell_of_reading()
+        } else {
+            Task::none()
+        };
+        Task::batch([self.list_in(id, cwd, focus, History::Unchanged), told])
+    }
+
+    /// Tells the plugins that listen for it that the folder in front has
+    /// been read again. One at a time: a folder that something is writing
+    /// to is read again and again, and a plugin slower than that is told
+    /// once more when it is done, not once for every time.
+    fn tell_of_reading(&mut self) -> Task<Message> {
+        if !self.plugins.listens("refresh") {
+            return Task::none();
+        }
+        if self.read_being_told {
+            self.read_again = true;
+            return Task::none();
+        }
+        self.read_being_told = true;
+        let cwd = self.browser().cwd.clone();
+        self.tell("refresh", Told::Read(cwd), Vec::new())
+    }
+
+    /// The letters plugins have put beside this entry, those of each name
+    /// in the order of the names.
+    pub(crate) fn tag_of(&self, path: &Path) -> Option<String> {
+        let mut letters = self.tags.values().filter_map(|tags| tags.get(path));
+        let first = letters.next()?;
+        Some(letters.fold(first.clone(), |all, more| format!("{all} {more}")))
     }
 
     /// Relists every file list, including those in background tabs.

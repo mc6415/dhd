@@ -9375,6 +9375,135 @@ fn claude_has_questions_ready_made_and_leads_to_what_it_names() {
     }
 }
 
+/// Puts `git-status.lua` among the plugins with a stand-in for git, which
+/// says what the files beside it hold. Gives back where those are.
+fn git_status_plugin(h: &mut Harness) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = h.config.parent().unwrap().to_path_buf();
+    let stand_ins = dir.join("stand-ins");
+    fs::create_dir_all(&stand_ins).unwrap();
+    let git = stand_ins.join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+echo "$* cwd=$PWD" >> "$dir/git.txt"
+[ -e "$dir/no-repository" ] && { echo "fatal: not a git repository" >&2; exit 128; }
+case "$*" in
+    *rev-parse*) cat "$dir/prefix" ;;
+    *status*) cat "$dir/status" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(stand_ins.join("prefix"), "\n").unwrap();
+    // As `git status --porcelain -z` gives it: each ends in a nought, and
+    // after something renamed comes what it was called.
+    fs::write(
+        stand_ins.join("status"),
+        " M one.txt\0?? two.txt\0A  alpha/new.txt\0 M alpha/inner.txt\0\
+         R  beta/now.txt\0beta/was.txt\0UU three.tar.gz\0 T .hidden\0",
+    )
+    .unwrap();
+
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
+    let source = fs::read_to_string(examples.join("git-status.lua")).unwrap();
+    // Git itself is never run: if the plugin's text has changed so that it
+    // would be, the test stops here.
+    let from = "local git = \"git\"\n";
+    assert_eq!(source.matches(from).count(), 1);
+    let source = source.replace(from, &format!("local git = {git:?}\n"));
+    h.write_plugin("git-status.lua", &source);
+    assert_eq!(h.app.status.text, "Plugins reloaded");
+    stand_ins
+}
+
+#[test]
+fn git_s_letters_are_shown_beside_the_entries() {
+    let mut h = Harness::new();
+    let stand_ins = git_status_plugin(&mut h);
+    let root = h.root.clone();
+    let tag = |h: &Harness, name: &str| h.app.tag_of(&root.join(name));
+
+    // Loaded, it is told where the window is, and each entry gets the
+    // letter of what git says of it: a folder, that of what is in it.
+    assert_eq!(tag(&h, "one.txt").as_deref(), Some("M"));
+    assert_eq!(tag(&h, "two.txt").as_deref(), Some("?"));
+    assert_eq!(tag(&h, "alpha").as_deref(), Some("M"));
+    assert_eq!(tag(&h, "beta").as_deref(), Some("R"));
+    assert_eq!(tag(&h, "three.tar.gz").as_deref(), Some("U"));
+    assert_eq!(tag(&h, ".hidden").as_deref(), Some("M"));
+    let asked = fs::read_to_string(stand_ins.join("git.txt")).unwrap();
+    assert!(
+        asked.contains("--no-optional-locks status --porcelain=v1 -z"),
+        "{asked}"
+    );
+    let _ = h.app.view();
+
+    // In another folder the letters are that folder's, and no others.
+    fs::write(stand_ins.join("prefix"), "alpha/\n").unwrap();
+    h.cursor_to("alpha");
+    h.keys("l");
+    assert_eq!(tag(&h, "alpha/inner.txt").as_deref(), Some("M"));
+    assert_eq!(tag(&h, "one.txt"), None);
+    let _ = h.app.view();
+
+    // Read again, the folder has what git says now.
+    fs::write(stand_ins.join("status"), "?? alpha/inner.txt\0").unwrap();
+    h.keys("ctrl+r");
+    assert_eq!(tag(&h, "alpha/inner.txt").as_deref(), Some("?"));
+    // What another plugin has to say of the same entry is beside it.
+    h.app.tags.insert(
+        "zz".to_string(),
+        [(root.join("alpha/inner.txt"), "big".to_string())].into(),
+    );
+    assert_eq!(tag(&h, "alpha/inner.txt").as_deref(), Some("? big"));
+    h.app.tags.remove("zz");
+
+    // Read again and again while the plugin is still at the first, it is
+    // asked once more when that is done, and not once for each.
+    let asked = |stand_ins: &Path| {
+        let said = fs::read_to_string(stand_ins.join("git.txt")).unwrap();
+        said.lines().filter(|line| line.contains("status")).count()
+    };
+    let before = asked(&stand_ins);
+    h.app.read_being_told = true;
+    h.keys("ctrl+r");
+    h.keys("ctrl+r");
+    h.keys("ctrl+r");
+    assert_eq!(asked(&stand_ins), before);
+    let cwd = h.app.browser().cwd.clone();
+    h.send(Message::PluginEvent(Told::Read(cwd), Ok(Vec::new())));
+    assert_eq!(asked(&stand_ins), before + 1);
+    assert!(!h.app.read_being_told && !h.app.read_again);
+
+    // Out of a repository there is nothing to show.
+    fs::write(stand_ins.join("no-repository"), "").unwrap();
+    h.keys("ctrl+r");
+    assert_eq!(tag(&h, "alpha/inner.txt"), None);
+    assert!(h.app.tags.is_empty());
+    assert!(!h.app.status.is_error, "{}", h.app.status.text);
+}
+
+/// Draws a list with git's letters beside the entries, for looking at.
+#[test]
+#[ignore = "writes a picture to target/screenshots for looking at"]
+fn renders_rows_with_letters_from_a_plugin() {
+    let mut h = readme_scene("miller");
+    git_status_plugin(&mut h);
+    let entries = h.app.browser().entries.clone();
+    let tags = h.app.tags.entry("git".to_string()).or_default();
+    for (index, entry) in entries.iter().enumerate() {
+        if index % 3 != 2 {
+            let letter = ["M", "?", "A", "U"][index % 4];
+            tags.insert(entry.path.clone(), letter.to_string());
+        }
+    }
+    shoot_sized(&h, "tags", README_WINDOW);
+}
+
 /// Draws what a plugin's program has to say, without opening a window, for
 /// looking at. Run with
 ///

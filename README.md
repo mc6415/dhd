@@ -355,10 +355,11 @@ A plugin can leave a program running, too: a build, a sync, anything that takes 
 is listed with the file operations that are running, it can be stopped, and what it prints
 can be read as it comes (`dhd.job`).
 
-`examples/plugins/` has five to copy: `example.lua` (copy a name, a database previewer, and the
+`examples/plugins/` has six to copy: `example.lua` (copy a name, a database previewer, and the
 whole API in a comment), `terminal.lua` (a terminal here, as a plugin: DHD has its own on
 `g s`), `templates.lua` (a new file from `~/Templates`, on `g n`), `git-branch.lua` (the git
-branch in the status bar) and `claude.lua`: press `g a`, ask
+branch in the status bar), `git-status.lua` (git's `M`, `A` and `?` beside the entries) and
+`claude.lua`: press `g a`, ask
 [Claude Code](https://claude.com/claude-code) a question about the folder being shown, and
 read the answer as it is written. It may read the folder and nothing more, and it is only
 there if you copy it in;

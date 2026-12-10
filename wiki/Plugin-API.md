@@ -10,7 +10,7 @@ The API is small and may still change while DHD settles.
 | | |
 | --- | --- |
 | **Set up, while the plugin loads** | [`dhd.command`](#dhdcommand), [`dhd.previewer`](#dhdpreviewer), [`dhd.on`](#dhdon), [`dhd.place`](#dhdplace) |
-| **Ask DHD to do something** | [`dhd.notify`](#dhdnotify-dhderror), [`dhd.error`](#dhdnotify-dhderror), [`dhd.cd`](#dhdcd), [`dhd.reveal`](#dhdreveal), [`dhd.open`](#dhdopen), [`dhd.run`](#dhdrun), [`dhd.clipboard`](#dhdclipboard), [`dhd.mark`](#dhdmark), [`dhd.segment`](#dhdsegment) |
+| **Ask DHD to do something** | [`dhd.notify`](#dhdnotify-dhderror), [`dhd.error`](#dhdnotify-dhderror), [`dhd.cd`](#dhdcd), [`dhd.reveal`](#dhdreveal), [`dhd.open`](#dhdopen), [`dhd.run`](#dhdrun), [`dhd.clipboard`](#dhdclipboard), [`dhd.mark`](#dhdmark), [`dhd.segment`](#dhdsegment), [`dhd.tag`](#dhdtag) |
 | **Ask the user** | [`dhd.prompt`](#dhdprompt), [`dhd.pick`](#dhdpick) |
 | **Look and run** | [`dhd.list`](#dhdlist), [`dhd.exec`](#dhdexec), [`dhd.spawn`](#dhdspawn), [`dhd.json.decode`](#dhdjsondecode) |
 | **Leave a program running** | [`dhd.job`](#dhdjob), [`dhd.stop`](#dhdstop), [`dhd.show`](#dhdshow), [`dhd.output`](#dhdoutput), [`dhd.keys`](#dhdkeys) |
@@ -175,7 +175,7 @@ dropped.
 dhd.on(event, function(ctx) … end)
 ```
 
-Calls the function whenever the event happens. There are four events:
+Calls the function whenever the event happens. There are five events:
 
 | Event | When | Added to `ctx` |
 | --- | --- | --- |
@@ -183,8 +183,9 @@ Calls the function whenever the event happens. There are four events:
 | `"hover"` | the cursor came to rest on another entry | |
 | `"open"` | a file was opened | `ctx.opened`: the file. `ctx.with`: the application's name, when one was chosen with "open with"; otherwise `nil` |
 | `"done"` | a file operation finished | `ctx.message`: what the status bar says of it. `ctx.failed`: `true` if anything went wrong |
+| `"refresh"` | the folder in front was read again: something was added to it or taken from it, a file operation finished, or `refresh` was asked for | |
 
-Any other name is an error that lists the four.
+Any other name is an error that lists the five.
 
 ```lua
 dhd.on("done", function(ctx)
@@ -356,6 +357,41 @@ their names.
 dhd.segment("git", "branch main")
 dhd.segment("git", nil)
 ```
+
+### dhd.tag
+
+```lua
+dhd.tag(name, { [path] = letters, … })
+```
+
+Shows a few letters beside these entries, between the name and the size, wherever they are
+listed. They take the place of everything shown under this name before, so each call says
+all there is to say. With `nil` or an empty table, takes them away.
+
+- The name is of your choosing, as with `dhd.segment`. Two plugins with names of their own
+  do not get in each other's way: an entry both have something to say of shows both, in the
+  order of the names.
+- At most four letters are shown; the rest are cut off. Blank ones show nothing.
+- A path that is not whole is taken from the folder the plugin was called in.
+- The colour is the theme's: [`.files .row .tag`](Theme-reference.md#file-list).
+- A [grid](Getting-around.md#the-grid)'s cells have no room for them and show none.
+
+```lua
+-- A star beside every file over a mebibyte.
+dhd.on("cd", function(ctx)
+    local big = {}
+    for _, entry in ipairs(dhd.list(ctx.cwd) or {}) do
+        if not entry.is_dir and entry.size > 1024 * 1024 then
+            big[entry.path] = "*"
+        end
+    end
+    dhd.tag("big", big)
+end)
+```
+
+Tags are not kept for you from one folder to the next: say them again on `cd`, and on
+`refresh` if they can go out of date. [`git-status.lua`](Plugin-examples.md#git-statuslua)
+does both.
 
 ---
 

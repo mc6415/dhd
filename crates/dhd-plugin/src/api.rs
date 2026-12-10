@@ -17,6 +17,8 @@ use crate::{
 
 /// How long `dhd.exec` waits for a program unless told otherwise.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many letters of a tag given with `dhd.tag` are shown beside a row.
+const TAG_LETTERS: usize = 4;
 
 fn fail<T>(message: impl std::fmt::Display) -> mlua::Result<T> {
     Err(mlua::Error::runtime(message))
@@ -48,6 +50,32 @@ pub fn install(lua: &Lua, dir: &Path, deadline: &Deadline) -> mlua::Result<()> {
                 .map(|text| text.to_string_lossy())
                 .filter(|text| !text.trim().is_empty());
             effect(lua, Effect::Segment { name, text })
+        })?,
+    )?;
+    dhd.set(
+        "tag",
+        lua.create_function(|lua, (name, tags): (String, Option<Table>)| {
+            let mut tagged = Vec::new();
+            let tags = match tags {
+                Some(tags) => tags,
+                None => lua.create_table()?,
+            };
+            for pair in tags.pairs::<mlua::LuaString, mlua::Value>() {
+                let (path, text) = pair?;
+                let text = match text {
+                    mlua::Value::String(text) => text.to_string_lossy(),
+                    mlua::Value::Integer(number) => number.to_string(),
+                    _ => return fail("dhd.tag: what is shown beside a path is a string"),
+                };
+                // A row has room for a few letters and no more.
+                let text: String = text.trim().chars().take(TAG_LETTERS).collect();
+                if !text.is_empty() {
+                    tagged.push((resolve(lua, &path), text));
+                }
+            }
+            // In an order that does not change from one run to the next.
+            tagged.sort();
+            effect(lua, Effect::Tags { name, tags: tagged })
         })?,
     )?;
     // Asked with a function for the answer, a question returns at once.

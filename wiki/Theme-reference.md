@@ -179,6 +179,7 @@ icon: only `color` and the font properties do anything on them, and DHD says so 
 | `.files .row .name` | | | Its name |
 | `.files .row .size` | | | Its size |
 | `.files .row .date` | | | Its date |
+| `.files .row .tag` | | | The letters a plugin put beside it with [`dhd.tag`](Plugin-API.md#dhdtag), such as git's `M` |
 | `.files .row .match` | yes | | Behind the part of a name that matches the search |
 | `.parent` | yes | | The parent folder's column in the `miller` layout |
 | `.parent .row` | yes | `hover`, `current`, `folder` | One entry of it. `current` is the folder you are in |

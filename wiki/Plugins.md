@@ -179,14 +179,33 @@ end)
 | `hover` | the cursor came to rest on another entry | |
 | `open` | a file was opened | `ctx.opened`, and `ctx.with` when an application was chosen for it |
 | `done` | a file operation finished | `ctx.message`, `ctx.failed` |
+| `refresh` | the folder in front was read again: something was added to it or taken from it, an operation finished, or you asked for `refresh` | |
 
 Handlers run in the background, so a slow one delays its own result and nothing else. Two
 things follow from that:
 
 - `hover` is told one at a time. Hold `j` down and the handler is called for where the cursor
   is when the last call comes back, not for every row passed.
-- If you have moved on by the time a `cd` or `hover` handler finishes, what it asked for is
-  thrown away. A branch name worked out for the last folder never lands on this one.
+- `refresh` is told one at a time too. A folder that something is writing to is read again
+  and again; a handler slower than that is called once more when it is done, not once for
+  every time.
+- If you have moved on by the time a `cd`, `hover` or `refresh` handler finishes, what it
+  asked for is thrown away. A branch name worked out for the last folder never lands on this
+  one.
+
+## Letters beside entries
+
+```lua
+dhd.tag("git", { ["/home/me/project/main.rs"] = "M" })   -- show them
+dhd.tag("git", nil)                                      -- take them away
+```
+
+A few letters beside an entry's name, in the theme's `.files .row .tag` colour: git's `M`
+beside a changed file, say. Each call replaces all that was shown under that name, so a
+handler for `cd` (and for `refresh`, where they can go out of date) says what there is to say
+of the folder in front and nothing else needs clearing up. See
+[`dhd.tag`](Plugin-API.md#dhdtag), and `git-status.lua` among the
+[examples](Plugin-examples.md#git-statuslua).
 
 ## Status-bar text
 

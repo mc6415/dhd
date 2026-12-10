@@ -115,6 +115,7 @@ pub const PARTS: &[PartSpec] = &[
     part(&["files", "row", "name"], &[], false),
     part(&["files", "row", "size"], &[], false),
     part(&["files", "row", "date"], &[], false),
+    part(&["files", "row", "tag"], &[], false),
     part(&["files", "row", "match"], &[], true),
     part(&["parent"], &[], true),
     part(&["parent", "row"], &["hover", "current", "folder"], true),

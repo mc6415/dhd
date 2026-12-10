@@ -647,6 +647,76 @@ fn folders_are_listed_for_plugins() {
 }
 
 #[test]
+fn letters_are_put_beside_entries_under_a_name() {
+    let (host, _dir) = host(&[(
+        "tags.lua",
+        r#"
+        dhd.command { name = "tag", run = function()
+            dhd.tag("git", {
+                ["/a/one"] = "M",
+                two = "  ?? ",
+                ["/a/long"] = "ABCDEFG",
+                ["/a/blank"] = "   ",
+                ["/a/count"] = 7,
+            })
+            dhd.tag("gone", nil)
+            dhd.tag("none", {})
+        end }
+        dhd.command { name = "odd", run = function()
+            dhd.tag("git", { ["/a/one"] = true })
+        end }
+        dhd.on("refresh", function(ctx)
+            dhd.tag("seen", { [ctx.cwd .. "/here"] = "R" })
+        end)
+        "#,
+    )]);
+    assert_eq!(host.errors(), &[] as &[String]);
+
+    // Each name's letters take the place of all it had: a path is from
+    // the folder in front unless it is whole, the letters are cut to what
+    // a row has room for, and what would show nothing is left out.
+    let tag = |path: &str, text: &str| (PathBuf::from(path), text.to_string());
+    assert_eq!(
+        host.run("tag", context("/a")).unwrap(),
+        [
+            Effect::Tags {
+                name: "git".into(),
+                tags: vec![
+                    tag("/a/count", "7"),
+                    tag("/a/long", "ABCD"),
+                    tag("/a/one", "M"),
+                    tag("/a/two", "??"),
+                ],
+            },
+            // With none, they are taken away.
+            Effect::Tags {
+                name: "gone".into(),
+                tags: Vec::new(),
+            },
+            Effect::Tags {
+                name: "none".into(),
+                tags: Vec::new(),
+            },
+        ]
+    );
+    let odd = host.run("odd", context("/a")).unwrap_err();
+    assert!(
+        odd.contains("dhd.tag: what is shown beside a path is a string"),
+        "{odd}"
+    );
+
+    // A plugin is told when the folder in front is read again.
+    assert!(host.listens("refresh"));
+    assert_eq!(
+        host.emit("refresh", context("/b")),
+        Ok(vec![Effect::Tags {
+            name: "seen".into(),
+            tags: vec![tag("/b/here", "R")],
+        }])
+    );
+}
+
+#[test]
 fn the_example_plugins_load() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
     let host = Host::start(&examples, &["refresh", "quit"]);
@@ -720,7 +790,7 @@ fn plugins_hear_of_events_and_add_to_the_sidebar_and_status_bar() {
     assert_eq!(
         host.errors(),
         [
-            r#"plugin c: dhd.on: there is no event "resize"; there is cd, hover, open, done"#,
+            r#"plugin c: dhd.on: there is no event "resize"; there is cd, hover, open, done, refresh"#,
             r#"plugin d: dhd.place: "somewhere" must be a whole path, from / or ~"#,
         ]
     );

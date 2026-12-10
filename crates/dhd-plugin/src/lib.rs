@@ -49,7 +49,7 @@ const EVENT_LIMIT: Duration = Duration::from_secs(2);
 ///   application's name when one was chosen.
 /// - `done`: a file operation finished; `ctx.message` is what the status bar
 ///   says of it and `ctx.failed` whether anything went wrong.
-pub const EVENTS: &[&str] = &["cd", "hover", "open", "done"];
+pub const EVENTS: &[&str] = &["cd", "hover", "open", "done", "refresh"];
 /// How long one preview may take.
 const PREVIEW_LIMIT: Duration = Duration::from_secs(3);
 /// How long a job's function may take over one line, or over the end.
@@ -109,6 +109,13 @@ pub enum Effect {
     /// `dhd.segment(name, text)`: show text in the status bar under this
     /// name until it is changed, or with no text, take it away.
     Segment { name: String, text: Option<String> },
+    /// `dhd.tag(name, tags)`: show a few letters beside these entries
+    /// wherever they are listed, in place of all that was shown under
+    /// this name before. With none, take them away.
+    Tags {
+        name: String,
+        tags: Vec<(PathBuf, String)>,
+    },
     /// `dhd.prompt { title, default, run }`: ask for a line of text. What is
     /// typed goes back through [`Host::answer`] under this number.
     Prompt {

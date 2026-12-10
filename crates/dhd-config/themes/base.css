@@ -68,6 +68,7 @@
 .files .row:folder .icon { color: var(--accent); }
 .files .row:marked .icon { color: var(--marked); }
 .files .row .size, .files .row .date { color: var(--muted); }
+.files .row .tag { color: var(--accent); }
 .files .row .match { background: var(--search); }
 
 /* The parent folder's column in the "miller" layout. */
