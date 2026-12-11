@@ -1875,6 +1875,9 @@ pub struct App {
     /// cancelled.
     pub(crate) search: Option<String>,
     pub(crate) pending: Vec<Chord>,
+    /// A number typed before a key, as in vim: how far the key that comes
+    /// next is to move.
+    pub(crate) count: Option<usize>,
     /// Counts the prefixes begun, to tell a wait that is over from one for
     /// keys since abandoned.
     hint_round: u64,
@@ -2226,6 +2229,7 @@ impl App {
             yanked: None,
             search: None,
             pending: Vec::new(),
+            count: None,
             hint_round: 0,
             hints_due: false,
             prompt: None,
@@ -2460,7 +2464,7 @@ impl App {
     /// each list on screen is scrolled back to where it was: the toolkit
     /// keeps scroll positions by place in the window, not by list.
     fn layout_changed(&mut self) -> Task<Message> {
-        self.pending.clear();
+        self.forget_keys();
         for browser in self.tabs.iter_mut().flat_map(|tab| tab.panes.iter_mut()) {
             browser.viewport_height = None;
         }
@@ -2971,7 +2975,7 @@ impl App {
                     && self.prompt.is_none()
                     && self.picker.is_none()
                 {
-                    self.pending.clear();
+                    self.forget_keys();
                     self.prompt = Some(Prompt::Admin {
                         request,
                         why: done.message.clone(),
@@ -4587,7 +4591,7 @@ impl App {
             keys: keys.to_string(),
             what,
         };
-        self.pending.clear();
+        self.forget_keys();
         self.menu = Some(Menu {
             at: Some(at),
             items: vec![
@@ -4671,7 +4675,7 @@ impl App {
             .iter()
             .position(|item| *item != MenuItem::Line)
             .unwrap_or(0);
-        self.pending.clear();
+        self.forget_keys();
         self.menu = Some(Menu {
             at,
             items,
@@ -5115,7 +5119,7 @@ impl App {
             _ => None,
         };
         self.menu = None;
-        self.pending.clear();
+        self.forget_keys();
         self.last_job_id += 1;
         let id = self.last_job_id;
         let control = Arc::new(Control::new());
@@ -5660,7 +5664,7 @@ impl App {
         };
         self.reading = Some(id);
         self.menu = None;
-        self.pending.clear();
+        self.forget_keys();
         operation::snap_to(OUTPUT_ID, to)
     }
 
@@ -5968,7 +5972,7 @@ impl App {
         tab.focus = pane;
         tab.panes[pane].cursor = index;
         tab.panes[pane].untouched = false;
-        self.pending.clear();
+        self.forget_keys();
         true
     }
 
@@ -5979,6 +5983,15 @@ impl App {
             return Task::none();
         };
 
+        // A number begun is for the file list, and for nothing over it.
+        if self.menu.is_some()
+            || self.props.is_some()
+            || self.picker.is_some()
+            || self.prompt.is_some()
+            || self.reading.is_some()
+        {
+            self.count = None;
+        }
         if self.menu.is_some() {
             return self.on_menu_key(chord);
         }
@@ -5999,15 +6012,31 @@ impl App {
             return Task::none();
         }
 
+        // A number typed first says how far, as in vim: `5 j` goes down
+        // five. Only where the digit is bound to nothing itself, and a
+        // nought begins no number.
+        if self.pending.is_empty()
+            && let Some(digit) = digit_of(&chord)
+            && (self.count.is_some() || digit != 0)
+            && matches!(self.keymap.lookup(&[chord]), Lookup::Unbound)
+        {
+            let so_far = self.count.unwrap_or(0);
+            self.count = Some((so_far * 10 + digit).min(MOST_COUNTED));
+            return Task::none();
+        }
+
         self.pending.push(chord);
         match self.keymap.lookup(&self.pending) {
             Lookup::Action(action) => {
                 self.pending.clear();
-                self.run(action)
+                match self.count.take() {
+                    Some(count) => self.run_counted(action, count),
+                    None => self.run(action),
+                }
             }
             Lookup::Command(name) => {
                 let name = name.to_string();
-                self.pending.clear();
+                self.forget_keys();
                 self.run_command(name)
             }
             Lookup::Prefix => {
@@ -6031,9 +6060,38 @@ impl App {
                 }
             }
             Lookup::Unbound => {
-                self.pending.clear();
+                self.forget_keys();
                 Task::none()
             }
+        }
+    }
+
+    /// Drops the keys of a binding begun and not finished, and a number
+    /// typed before it.
+    fn forget_keys(&mut self) {
+        self.pending.clear();
+        self.count = None;
+    }
+
+    /// Does what a key does after a number was typed before it. The keys
+    /// that move the cursor go that far; the keys for the first and the
+    /// last entry go to the entry of that number, as `5 G` goes to the
+    /// fifth line in vim. Anything else is done once, as if no number had
+    /// been typed: nothing is trashed five times over by a slip.
+    fn run_counted(&mut self, action: Action, count: usize) -> Task<Message> {
+        let in_grid = self.grid(self.browser()).is_some();
+        let far = count as isize;
+        match action {
+            Action::CursorDown => self.move_rows(far),
+            Action::CursorUp => self.move_rows(-far),
+            Action::CursorLeft | Action::LeftOrParent if in_grid => self.move_cursor(-far),
+            Action::CursorRight | Action::RightOrOpen if in_grid => self.move_cursor(far),
+            Action::PageDown => self.move_rows(self.page_rows() * far),
+            Action::PageUp => self.move_rows(-self.page_rows() * far),
+            Action::CursorTop | Action::CursorBottom => self.set_cursor(count - 1),
+            // Taking the number back is all the key for that does.
+            Action::Cancel => Task::none(),
+            other => self.run(other),
         }
     }
 
@@ -8794,7 +8852,7 @@ impl App {
             self.unsized_in.insert(listing.path.clone());
         }
         if moved && focused {
-            self.pending.clear();
+            self.forget_keys();
             if !self.status.is_error {
                 self.status = Status::default();
             }
@@ -9330,8 +9388,14 @@ impl App {
         }
     }
 
+    /// The keys of a binding begun, after the number typed before them.
     pub(crate) fn pending_keys(&self) -> String {
-        display_sequence(&self.pending)
+        let keys = display_sequence(&self.pending);
+        match self.count {
+            Some(count) if keys.is_empty() => count.to_string(),
+            Some(count) => format!("{count} {keys}"),
+            None => keys,
+        }
     }
 
     /// What the panel of key hints is headed with.
@@ -10542,6 +10606,21 @@ fn open_externally(path: &Path) -> std::io::Result<()> {
 fn open_externally(path: &Path) -> std::io::Result<()> {
     tests::OPENED.with_borrow_mut(|opened| opened.push(path.to_path_buf()));
     Ok(())
+}
+
+/// The most a number typed before a key can come to: more than any folder
+/// holds, and far from where sums with it could go wrong.
+const MOST_COUNTED: usize = 999_999;
+
+/// The digit a key stands for, when it is a digit and nothing is held
+/// with it.
+fn digit_of(chord: &Chord) -> Option<usize> {
+    match chord.key {
+        dhd_config::KeyName::Char(digit) if !chord.ctrl && !chord.alt => {
+            digit.to_digit(10).map(|digit| digit as usize)
+        }
+        _ => None,
+    }
 }
 
 /// Seconds since the Unix epoch.

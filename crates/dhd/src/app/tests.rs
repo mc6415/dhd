@@ -3478,6 +3478,122 @@ fn a_file_named_at_the_start_is_shown_in_its_folder() {
 }
 
 #[test]
+fn a_number_typed_first_says_how_far_to_go() {
+    let mut h = Harness::new();
+    let root = h.root.clone();
+    for number in 10..40 {
+        fs::write(root.join(format!("file-{number}.txt")), "").unwrap();
+    }
+    h.keys("ctrl+r g g");
+    let at = |h: &Harness| h.app.browser().cursor;
+    let last = h.app.browser().entries.len() - 1;
+    assert!(last > 30);
+    assert_eq!(at(&h), 0);
+
+    // Down and up by a number, with the letters and with the arrows. The
+    // number is shown while it waits for its key, and gone once used.
+    h.keys("5");
+    assert_eq!((h.app.count, h.app.pending_keys().as_str()), (Some(5), "5"));
+    let _ = h.app.view();
+    h.keys("j");
+    assert_eq!((at(&h), h.app.count), (5, None));
+    h.keys("1 2 down");
+    assert_eq!(at(&h), 17);
+    h.keys("3 k");
+    assert_eq!(at(&h), 14);
+    h.keys("1 0 up");
+    assert_eq!(at(&h), 4);
+    // Without a number the keys go one, as ever.
+    h.keys("j");
+    assert_eq!(at(&h), 5);
+    // Further than there is to go is as far as there is.
+    h.keys("9 9 9 j");
+    assert_eq!(at(&h), last);
+    h.keys("9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 k");
+    assert_eq!(at(&h), 0);
+
+    // The keys for the first and the last entry go to the one of that
+    // number, counted from one. The number comes before the whole binding.
+    h.keys("7 G");
+    assert_eq!(at(&h), 6);
+    h.keys("1 2 g");
+    assert_eq!(h.app.pending_keys(), "12 g");
+    assert_eq!(h.app.hint_heading(), "12 g …");
+    h.keys("g");
+    assert_eq!((at(&h), h.app.count), (11, None));
+    h.keys("G");
+    assert_eq!(at(&h), last);
+
+    // A nought begins no number, and counts inside one.
+    h.keys("g g 0");
+    assert_eq!(h.app.count, None);
+    h.keys("j");
+    assert_eq!(at(&h), 1);
+    h.keys("g g 2 0 j");
+    assert_eq!(at(&h), 20);
+
+    // Escape takes the number back and does no more: the marks stay.
+    h.keys("g g space");
+    assert_eq!(h.app.browser().marked.len(), 1);
+    h.keys("4 esc");
+    assert_eq!(h.app.count, None);
+    assert_eq!(h.app.browser().marked.len(), 1);
+    h.keys("j");
+    assert_eq!(at(&h), 2);
+    h.keys("esc");
+    assert!(h.app.browser().marked.is_empty());
+
+    // A key that does not move is done once, whatever the number: five
+    // things are not trashed by a slip.
+    h.keys("g g");
+    let first = h.under_cursor().to_string();
+    let listed = h.app.browser().entries.len();
+    h.keys("5 d");
+    assert_eq!(h.app.browser().entries.len(), listed - 1);
+    assert!(!h.names().contains(&first.as_str()));
+    assert_eq!(h.app.count, None);
+    h.keys("u");
+    // A key bound to nothing drops the number with itself.
+    h.keys("g g 5 K j");
+    assert_eq!(at(&h), 1);
+
+    // A number is not carried into a question, a list or a menu.
+    h.keys("g g 6 :");
+    assert!(h.app.picker.is_some());
+    h.keys("esc");
+    assert_eq!(h.app.count, None);
+    h.keys("j");
+    assert_eq!(at(&h), 1);
+
+    // A digit bound to something is that, and no number.
+    h.write_config("[keymap.bind]\n\"3\" = \"cursor_bottom\"\n");
+    h.keys("g g 3");
+    assert_eq!((at(&h), h.app.count), (last, None));
+    h.keys("g g 2 j");
+    assert_eq!(at(&h), 2);
+
+    // In a grid the keys that go along a row count too, and the ones
+    // that go down go that many rows.
+    h.write_config("");
+    h.keys(", g g g 3 l");
+    assert_eq!(at(&h), 3);
+    h.keys("2 h");
+    assert_eq!(at(&h), 1);
+    let (_, columns) = h.app.pitch(h.app.browser());
+    assert!(columns > 1);
+    h.keys("2 j");
+    assert_eq!(at(&h), 1 + 2 * columns);
+    h.keys(", g");
+
+    // The other keys count the same.
+    h.write_config("[keymap]\npreset = \"conventional\"\n");
+    h.keys("home 4 down");
+    assert_eq!(at(&h), 4);
+    h.keys("9 home");
+    assert_eq!(at(&h), 8);
+}
+
+#[test]
 fn a_prefix_key_shows_what_can_follow() {
     let mut h = Harness::new();
     assert!(h.app.key_hints().is_empty());

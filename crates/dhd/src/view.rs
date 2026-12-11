@@ -2345,7 +2345,7 @@ impl App {
             facts.push(format!("only \u{201c}{}\u{201d}", filter.trim()));
         }
         let mut right = Row::new().spacing(SIDE_PADDING).align_y(Alignment::Center);
-        if !self.pending.is_empty() {
+        if !self.pending.is_empty() || self.count.is_some() {
             right = right.push(self.words(&inside("keys", &[]), self.pending_keys()));
         }
         right = right.push(self.words(&inside("facts", &[]), facts.join(" · ")));

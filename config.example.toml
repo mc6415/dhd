@@ -205,6 +205,8 @@ preset = "vim"
 # Keys: a character (j, G, .), or a name: enter esc backspace delete tab space
 # up down left right home end pageup pagedown f1..f24. Prefix with ctrl+, alt+
 # or shift+. Separate the keys of a sequence with spaces ("g g").
+# The digits are bound to nothing, so that a number typed first says how far
+# to go ("5 j"); a digit bound here stops beginning numbers.
 #
 # Actions: cursor_down cursor_up cursor_top cursor_bottom page_down page_up
 # cursor_left cursor_right left_or_parent right_or_open

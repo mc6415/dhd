@@ -51,6 +51,9 @@ These are the vim keys, which DHD starts with. The arrow keys work as well.
 
 `g g` is two keys, one after the other. Keys written with a `+` are held together.
 
+A number typed first goes that far, as in vim: `5 j` moves five down, `3 k` three up, and
+`12 G` goes to the twelfth item. See [Keys](Keys.md#a-number-first).
+
 ## Opening things
 
 `enter` on a file opens it with the application your desktop uses for that kind of file. `O`

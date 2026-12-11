@@ -30,6 +30,24 @@ included, and pressing the first key of a pair and waiting shows what can follow
 | `left_or_parent` | In a grid, move left. In a list, go up to the parent folder | `h`, `left` | |
 | `right_or_open` | In a grid, move right. In a list, go into the folder or open the file | `l`, `right` | |
 
+### A number first
+
+Type a number and then one of these keys, as in vim, and it goes that far:
+
+| Keys | Does |
+| --- | --- |
+| `5 j`, `5 down` | five down; `5 k` or `5 up`, five up |
+| `3 ctrl+d` | three pages down; `3 ctrl+u`, three up |
+| `12 G`, `12 g g` | to the twelfth item |
+| `4 l`, `4 h` | in a grid, four along the row |
+
+- The number shows at the right of the status bar while it waits for its key. `esc` takes it
+  back and does nothing else.
+- Further than there is to go stops at the first or the last item.
+- It works in both keymaps: `5 down` and `12 home` in the conventional one.
+- Any other key is done once and the number is dropped. `5 d` trashes one thing, not five.
+- A digit you bind to something yourself is that, and no longer begins a number.
+
 ## Going places
 
 | Action | Does | Vim | Conventional |
@@ -204,6 +222,8 @@ you take it away with `"none"`.
 - Put `ctrl+`, `alt+` or `shift+` in front for modifiers, in any combination: `ctrl+shift+n`.
 - Shift with a letter is the capital: `shift+g` and `G` are the same key.
 - A sequence is its keys with spaces between them: `"g g"`, `", n"`.
+- The digits are bound to nothing, so that [a number can come first](#a-number-first). Bind
+  one (`"1" = "sort_name"`) and it stops beginning numbers.
 
 ### What can go wrong
 

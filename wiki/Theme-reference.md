@@ -204,7 +204,7 @@ icon: only `color` and the font properties do anything on them, and DHD says so 
 | `.status .message` | | `error` | What DHD last said |
 | `.status .progress` | | | The progress of a running operation |
 | `.status .prompt` | | `danger` | A question asked in the bar. `danger` is one that destroys something |
-| `.status .keys` | | | The keys pressed so far of a longer binding |
+| `.status .keys` | | | The keys pressed so far of a longer binding, and a number typed before a key |
 | `.status .facts` | | | The right-hand side: plugins' text, the item count, free space |
 
 ### What floats over the window
