@@ -1717,6 +1717,30 @@ impl App {
         }
     }
 
+    /// The number beside the entry at `index` of a list, where the lists
+    /// are numbered: how far it is from the cursor, or its place counted
+    /// from one. The entry under the cursor has its place either way, as
+    /// in vim with both of its settings on: that is the number for `G`.
+    pub(crate) fn row_number(&self, browser: &Browser, index: usize) -> Option<usize> {
+        use dhd_config::Numbers;
+        match self.config.layout.numbers {
+            Numbers::Off => None,
+            Numbers::Relative if index != browser.cursor => Some(index.abs_diff(browser.cursor)),
+            Numbers::Relative | Numbers::Absolute => Some(index + 1),
+        }
+    }
+
+    /// How wide the numbers beside the entries of a list are, when there
+    /// are any: room for the place of the last entry, and for two digits
+    /// at the least so that a short list does not shift as it grows.
+    fn number_column(&self, browser: &Browser) -> Option<f32> {
+        if self.config.layout.numbers == dhd_config::Numbers::Off {
+            return None;
+        }
+        let digits = browser.entries.len().max(10).to_string().len();
+        Some(self.style.font_size * 0.62 * digits as f32)
+    }
+
     fn list_padding(&self) -> Padding {
         Padding {
             top: 0.0,
@@ -2685,10 +2709,14 @@ impl App {
                 .on_press(Message::SortBy(sort))
         };
         let grid = self.grid(browser);
+        // And past the numbers, where the entries have them.
+        let numbers = self
+            .number_column(browser)
+            .map_or(0.0, |width| width + ICON_GAP);
         let mut titles = row![click(
             container(title("Name", dhd_config::Sort::Name))
                 .padding(Padding {
-                    left: self.icon_size() + ICON_GAP,
+                    left: numbers + self.icon_size() + ICON_GAP,
                     ..Padding::ZERO
                 })
                 .width(Length::Fill)
@@ -3199,14 +3227,24 @@ impl App {
         };
 
         let columns = self.columns();
-        let mut line = row![
-            row![icon, container(name).width(Length::Fill).clip(true)]
-                .spacing(ICON_GAP)
-                .align_y(Alignment::Center)
-                .width(Length::Fill)
-        ]
-        .spacing(SIDE_PADDING)
-        .align_y(Alignment::Center);
+        let mut named = Row::new()
+            .spacing(ICON_GAP)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+        // How far to go to reach it, for a number typed before a key.
+        if let (Some(number), Some(width)) =
+            (self.row_number(browser, index), self.number_column(browser))
+        {
+            named = named.push(
+                self.words(&inside("number"), number.to_string())
+                    .width(width)
+                    .align_x(Alignment::End),
+            );
+        }
+        named = named
+            .push(icon)
+            .push(container(name).width(Length::Fill).clip(true));
+        let mut line = row![named].spacing(SIDE_PADDING).align_y(Alignment::Center);
         // What a plugin has to say of it, in a few letters: "M" from git.
         if let Some(tag) = self.tag_of(&entry.path) {
             line = line.push(self.words(&inside("tag"), tag));

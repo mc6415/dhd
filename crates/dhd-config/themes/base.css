@@ -64,6 +64,8 @@
 .files .row:selected:unfocused { background: var(--border); }
 .files .row:drop { background: color-mix(in srgb, var(--accent) 22%, var(--background)); border: 1px solid var(--accent); }
 .files .row:marked { color: var(--marked); }
+.files .row .number { color: var(--muted); }
+.files .row:selected .number { color: var(--accent); }
 .files .row .icon { color: var(--muted); }
 .files .row:folder .icon { color: var(--accent); }
 .files .row:marked .icon { color: var(--marked); }

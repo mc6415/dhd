@@ -307,7 +307,7 @@ The names:
 | Going places | `open` `open_with` `open_folder_with` `parent_dir` `go_home` `go_to` `back` `forward` `devices` `places` `bookmark` `set_letter` `go_to_letter` `go_trash` `go_recent` `jump` `recent` `find_file` `find_in_files` `connect` `eject` `terminal` |
 | Marking and the clipboard | `toggle_mark` `mark_all` `invert_marks` `mark_pattern` `yank` `cut` `paste` `paste_link` `copy_path` `copy_name` |
 | Changing files | `trash` `delete` `restore` `empty_trash` `undo` `redo` `rename` `new_dir` `new_file` `extract` `extract_to` `extract_trash` `compress` `checksum` |
-| The view | `toggle_hidden` `toggle_preview` `toggle_grid` `grid_bigger` `grid_smaller` `sort_name` `sort_size` `sort_modified` `sort_reverse` `refresh` `search` `search_next` `search_prev` `filter` `themes` `menu` `properties` `command_palette` |
+| The view | `toggle_hidden` `toggle_preview` `toggle_grid` `toggle_numbers` `grid_bigger` `grid_smaller` `sort_name` `sort_size` `sort_modified` `sort_reverse` `refresh` `search` `search_next` `search_prev` `filter` `themes` `menu` `properties` `command_palette` |
 | Tabs and panes | `new_tab` `close_tab` `next_tab` `prev_tab` `toggle_split` `switch_pane` `compare` |
 | Operations | `toggle_progress` `results` `go_on` `pause` `stop` |
 | The rest | `cancel` `quit` `choose` `next_filter` |

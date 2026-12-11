@@ -138,6 +138,7 @@ the desktop when the window opens, so the desktop's title bar comes or goes at t
 | `preview_width` | number, 60 to 2000 | `300` | Width of the preview pane. |
 | `parent_width` | number, 60 to 2000 | `200` | Width of the parent column in `"miller"` mode. |
 | `view` | `"list"`, `"grid"` | `"list"` | How a folder is shown until you switch it: a line for each thing, or a grid of icons. A folder switched with `, g` (`ctrl+shift+g`) stays switched. See [Getting around](Getting-around.md#the-grid). |
+| `numbers` | `"off"`, `"relative"`, `"absolute"` | `"off"` | Numbers beside the entries of a list, to go by when [a number is typed before a key](Keys.md#a-number-first). `"relative"`: how far each entry is from the cursor, with the entry under the cursor showing its place in the list. `"absolute"`: each entry's place, counted from the top. `, #` (`ctrl+alt+l`) steps through the three for the run. A grid has none. |
 | `grid_icon_size` | number, 32 to 512 | `96` | How many pixels across the icons of the grid start out. `+` and `-` (`ctrl+=`, `ctrl+-`) change it, and the size they leave is remembered between runs. Changing this number starts again from it. |
 
 Changing `mode` to or from `"dual"` splits or unsplits the tabs that are open. A single view

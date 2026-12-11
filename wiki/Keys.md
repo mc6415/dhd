@@ -43,6 +43,10 @@ Type a number and then one of these keys, as in vim, and it goes that far:
 
 - The number shows at the right of the status bar while it waits for its key. `esc` takes it
   back and does nothing else.
+- `, #` (`ctrl+alt+l`) numbers the entries so that there is nothing to count by eye: each has
+  how far it is from the cursor, and the one under the cursor its place in the list, which is
+  the number for `G`. Press it again for places counted from the top, and again for none.
+  `numbers` under `[layout]` in the [config](Configuration.md#layout) says how DHD starts.
 - Further than there is to go stops at the first or the last item.
 - It works in both keymaps: `5 down` and `12 home` in the conventional one.
 - Any other key is done once and the number is dropped. `5 d` trashes one thing, not five.
@@ -144,6 +148,7 @@ Type a number and then one of these keys, as in vim, and it goes that far:
 | `toggle_hidden` | Show or hide hidden files | `.` | `ctrl+h` |
 | `toggle_preview` | Show or hide the preview pane, for this run | `, p` | `f11` |
 | `toggle_grid` | Show this folder as a grid of icons, or as a list again | `, g` | `ctrl+shift+g` |
+| `toggle_numbers` | Number the entries of a list: from the cursor, from the top, or not at all. For this run | `, #` | `ctrl+alt+l` |
 | `grid_bigger` | Bigger icons in the grid; the size is remembered | `+`, `=` | `ctrl++`, `ctrl+=` |
 | `grid_smaller` | Smaller icons in the grid; the size is remembered | `-` | `ctrl+-` |
 | `sort_name` | Sort by name; again to turn it round | `, n` | `ctrl+1` |

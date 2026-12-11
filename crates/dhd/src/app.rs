@@ -7314,6 +7314,19 @@ impl App {
             | Action::LeftOrParent
             | Action::RightOrOpen => Task::none(),
             Action::ToggleGrid => self.toggle_grid(),
+            // For this run, as the preview pane is: the config says how
+            // it starts.
+            Action::ToggleNumbers => {
+                use dhd_config::Numbers;
+                let numbers = self.config.layout.numbers.next();
+                self.config.layout.numbers = numbers;
+                self.status = Status::info(match numbers {
+                    Numbers::Relative => "Entries are numbered from the cursor",
+                    Numbers::Absolute => "Entries are numbered from the top",
+                    Numbers::Off => "Entries are not numbered",
+                });
+                Task::none()
+            }
             Action::Results => self.read_account(),
             Action::GoOn => self.go_on(),
             Action::ToggleProgress => {

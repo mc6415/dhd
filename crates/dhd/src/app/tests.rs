@@ -3594,6 +3594,75 @@ fn a_number_typed_first_says_how_far_to_go() {
 }
 
 #[test]
+fn the_entries_can_be_numbered_to_count_by() {
+    use dhd_config::Numbers;
+    let mut h = Harness::new();
+    let numbers = |h: &Harness| -> Vec<Option<usize>> {
+        let browser = h.app.browser();
+        (0..browser.entries.len())
+            .map(|index| h.app.row_number(browser, index))
+            .collect()
+    };
+    let listed = h.app.browser().entries.len();
+    assert!(listed >= 5);
+    h.keys("g g");
+
+    // None, until asked for.
+    assert_eq!(h.app.config.layout.numbers, Numbers::Off);
+    assert!(numbers(&h).iter().all(Option::is_none));
+
+    // From the cursor: each entry has how far it is, and the one under
+    // the cursor its place in the list. They follow the cursor.
+    h.keys(", #");
+    assert_eq!(h.app.status.text, "Entries are numbered from the cursor");
+    assert_eq!(numbers(&h)[..4], [Some(1), Some(1), Some(2), Some(3)]);
+    let _ = h.app.view();
+    h.keys("2 j");
+    assert_eq!(
+        numbers(&h)[..5],
+        [Some(2), Some(1), Some(3), Some(1), Some(2)]
+    );
+    // What a number says is how far the keys go.
+    let wanted = h.app.browser().entries[4].name.clone();
+    h.keys("2 j");
+    assert_eq!(h.under_cursor(), wanted);
+    let _ = h.app.view();
+
+    // From the top: each entry's place, wherever the cursor is.
+    h.keys(", #");
+    assert_eq!(h.app.status.text, "Entries are numbered from the top");
+    assert_eq!(numbers(&h), (1..=listed).map(Some).collect::<Vec<_>>());
+    let wanted = h.app.browser().entries[2].name.clone();
+    h.keys("3 G");
+    assert_eq!(h.under_cursor(), wanted);
+    let _ = h.app.view();
+    // A grid has none to draw, and is drawn as ever.
+    h.keys(", g");
+    let _ = h.app.view();
+    h.keys(", g");
+
+    // And none again.
+    h.keys(", #");
+    assert_eq!(h.app.status.text, "Entries are not numbered");
+    assert!(numbers(&h).iter().all(Option::is_none));
+
+    // The config says how it starts, and the key is for the run.
+    h.write_config("[layout]\nnumbers = \"relative\"\n");
+    assert_eq!(h.app.config.layout.numbers, Numbers::Relative);
+    assert_eq!(
+        numbers(&h)[h.app.browser().cursor],
+        Some(h.app.browser().cursor + 1)
+    );
+    h.write_config("[layout]\nnumbers = \"sideways\"\n");
+    assert!(h.app.status.is_error, "{}", h.app.status.text);
+    h.write_config("[keymap]\npreset = \"conventional\"\n");
+    assert_eq!(h.app.config.layout.numbers, Numbers::Off);
+    h.keys("ctrl+alt+l");
+    assert_eq!(h.app.config.layout.numbers, Numbers::Relative);
+    let _ = h.app.view();
+}
+
+#[test]
 fn a_prefix_key_shows_what_can_follow() {
     let mut h = Harness::new();
     assert!(h.app.key_hints().is_empty());
@@ -10344,6 +10413,17 @@ fn renders_the_place_of_the_files_opened_lately() {
     desktop_opened(&h, &opened);
     h.keys("g L j j");
     shoot_sized(&h, "recent-place", README_WINDOW);
+}
+
+/// Draws a list with its entries numbered from the cursor, for looking at.
+#[test]
+#[ignore = "writes a picture to target/screenshots for looking at"]
+fn renders_rows_numbered_from_the_cursor() {
+    let mut h = readme_scene("miller");
+    h.keys(", # 4 j");
+    shoot_sized(&h, "numbers", README_WINDOW);
+    h.keys(", #");
+    shoot_sized(&h, "numbers-from-the-top", README_WINDOW);
 }
 
 /// Draws a list with git's letters beside the entries, for looking at.

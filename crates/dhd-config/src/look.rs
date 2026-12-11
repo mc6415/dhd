@@ -111,6 +111,7 @@ pub const PARTS: &[PartSpec] = &[
         &["hover", "selected", "unfocused", "marked", "folder", "drop"],
         true,
     ),
+    part(&["files", "row", "number"], &[], false),
     part(&["files", "row", "icon"], &[], false),
     part(&["files", "row", "name"], &[], false),
     part(&["files", "row", "size"], &[], false),

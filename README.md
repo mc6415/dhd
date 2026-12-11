@@ -144,6 +144,7 @@ Press `:` for the command palette: it lists every action with its keys. The vim 
 | `h j k l`, arrows | move; `l` or `enter` opens, `h` goes up a folder |
 | `g g`, `G`, `ctrl+d`, `ctrl+u` | first, last, a page down, a page up |
 | `5 j`, `3 k`, `12 G` | a number first goes that far: five down, three up, to the twelfth item |
+| `, #` | number the entries: how far each is from the cursor, its place from the top, or not at all |
 | `H`, `L` | back, forward (the thumb buttons of a mouse do the same) |
 | `/`, `n`, `N` | search this folder |
 | `, f` | show only the names that fit what you type (`*.jpg` works too); `esc` shows everything |

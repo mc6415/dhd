@@ -264,6 +264,32 @@ pub enum View {
     Grid,
 }
 
+/// The numbers beside the entries of a list, for a number typed before a
+/// key that moves the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Numbers {
+    /// None.
+    #[default]
+    Off,
+    /// How far each entry is from the cursor, as vim's `relativenumber`.
+    /// The entry under the cursor has its place in the list.
+    Relative,
+    /// Each entry's place in the list, counted from one.
+    Absolute,
+}
+
+impl Numbers {
+    /// The one the key for them turns to after this.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Relative,
+            Self::Relative => Self::Absolute,
+            Self::Absolute => Self::Off,
+        }
+    }
+}
+
 /// The icon sizes the grid steps through.
 pub const GRID_ICON_SIZES: [u32; 6] = [48, 64, 96, 128, 192, 256];
 
@@ -282,6 +308,8 @@ pub struct Layout {
     pub view: View,
     /// How many pixels across the icons of the grid are, to start with.
     pub grid_icon_size: u32,
+    /// The numbers beside the entries of a list.
+    pub numbers: Numbers,
 }
 
 impl Default for Layout {
@@ -294,6 +322,7 @@ impl Default for Layout {
             parent_width: 200.0,
             view: View::List,
             grid_icon_size: 96,
+            numbers: Numbers::Off,
         }
     }
 }

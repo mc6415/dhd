@@ -96,6 +96,7 @@ actions! {
     ToggleHidden, "toggle_hidden", "Show or hide hidden files";
     TogglePreview, "toggle_preview", "Show or hide the preview pane";
     ToggleGrid, "toggle_grid", "Show this folder as a grid of icons, or as a list";
+    ToggleNumbers, "toggle_numbers", "Number the entries: from the cursor, from the top, or not";
     GridBigger, "grid_bigger", "Bigger icons in the grid";
     GridSmaller, "grid_smaller", "Smaller icons in the grid";
     SortName, "sort_name", "Sort by name";
@@ -376,6 +377,7 @@ impl Preset {
                 (".", ToggleHidden),
                 (", p", TogglePreview),
                 (", g", ToggleGrid),
+                (", #", ToggleNumbers),
                 (", o", ToggleProgress),
                 ("g r", Results),
                 ("g f", GoOn),
@@ -471,6 +473,7 @@ impl Preset {
                 ("ctrl+h", ToggleHidden),
                 ("f11", TogglePreview),
                 ("ctrl+shift+g", ToggleGrid),
+                ("ctrl+alt+l", ToggleNumbers),
                 ("ctrl+shift+j", ToggleProgress),
                 ("ctrl+shift+l", Results),
                 ("ctrl+alt+g", GoOn),
