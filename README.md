@@ -1,32 +1,65 @@
+<div align="center">
+
+<img src="dist/dhd.svg" width="112" alt="DHD's icon: a folder with a dial on it, three of its seven keys lit">
+
 # DHD
 
-<img src="dist/dhd.svg" width="96" alt="DHD's icon: a folder with a dial on it, three of its seven keys lit" align="right">
+**A keyboard-first file manager for Wayland, written in Rust with iced.**
 
-A keyboard-first file manager for Wayland, written in Rust with iced. Named after the Stargate
-Dial-Home Device. Built for KDE Plasma and niri; other Wayland desktops are best effort.
+Named after the Stargate Dial-Home Device.<br>
+Built for KDE Plasma and niri; other Wayland desktops are best effort.
+
+<img src="https://img.shields.io/badge/Rust-2024_edition-b7410e?logo=rust&logoColor=white&style=flat-square" alt="Written in Rust, 2024 edition">
+<img src="https://img.shields.io/badge/iced-0.14-3645ff?logo=iced&logoColor=white&style=flat-square" alt="Drawn with iced 0.14">
+<img src="https://img.shields.io/badge/plugins-Lua_5.4-2c2d72?logo=lua&logoColor=white&style=flat-square" alt="Plugins in Lua 5.4">
+<img src="https://img.shields.io/badge/themes-CSS-663399?logo=css&logoColor=white&style=flat-square" alt="Themes in CSS">
+<br>
+<img src="https://img.shields.io/badge/Linux-222222?logo=linux&logoColor=white&style=flat-square" alt="For Linux">
+<img src="https://img.shields.io/badge/Wayland-only-ffbc00?logo=wayland&logoColor=black&style=flat-square" alt="Wayland only">
+<img src="https://img.shields.io/badge/made_on-KDE_Plasma_·_niri-1d99f3?logo=kdeplasma&logoColor=white&style=flat-square" alt="Made on KDE Plasma and niri">
+<a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-3da639?logo=gnu&logoColor=white&style=flat-square" alt="Licence: GPL 3.0 or later"></a>
+
+[Features](#features) · [A look round](#a-look-round) · [Install](#install) · [Keys](#keys) ·
+[Configure](#configure) · [Themes](#themes) · [Plugins](#plugins) · [The manual](wiki/Home.md)
+
+</div>
 
 <p align="center">
   <img src="assets/screenshots/hero.png" alt="DHD showing a project's source folder: places, bookmarks and drives on the left, three tabs, two files marked, and a syntax-highlighted preview of the Rust file under the cursor">
 </p>
 
-- **Every action has a key, and every key can be rebound.** Vim-style keys by default, a
-  conventional set (arrows, Ctrl+C/V, F2) one config line away.
-- **Themes are small CSS files**: a few colours to begin with, rules for any part of the window
-  when you want more. Thirteen come built in, and by default DHD follows your desktop's colours
-  (Matugen and the like) with no setup.
-- **Lua plugins** add commands, previewers, places in the sidebar, items in the menus and
-  letters beside entries (git's `M` and `?`, say).
-- **Finding things**: fuzzy file finding, search inside files, frecency jumping, the files
-  opened lately, a filter on names, a command palette.
-- **Careful with files**: undo and redo, a long copy that can be paused, stopped and gone on
-  with after a full disk, a list of all that an operation left out, SHA-256 checksums, and a
-  comparison of two folders side by side.
-- **Room to work**: tabs, split panes, Miller columns, a grid of thumbnails, previews of text, code, pictures, PDFs,
-  video and archives.
-- **Part of the desktop**: drives and servers, the trash, drag and drop, a clipboard shared with
-  other programs. It can stand in for the system's Open and Save dialogs. A long copy shows its
-  progress in the window, and in Plasma's notifications (or your notification program's) when
-  the window is behind another.
+## Features
+
+<table>
+  <tr>
+    <td width="27%"><b>Every action has a key</b></td>
+    <td>And every key can be rebound. Vim-style keys by default, a conventional set (arrows, Ctrl+C/V, F2) one config line away.</td>
+  </tr>
+  <tr>
+    <td><b>Themes are small CSS files</b></td>
+    <td>A few colours to begin with, rules for any part of the window when you want more. Thirteen come built in, and by default DHD follows your desktop's colours (Matugen and the like) with no setup.</td>
+  </tr>
+  <tr>
+    <td><b>Lua plugins</b></td>
+    <td>Add commands, previewers, places in the sidebar, items in the menus and letters beside entries (git's <code>M</code> and <code>?</code>, say).</td>
+  </tr>
+  <tr>
+    <td><b>Finding things</b></td>
+    <td>Fuzzy file finding, search inside files, frecency jumping, the files opened lately, a filter on names, a command palette.</td>
+  </tr>
+  <tr>
+    <td><b>Careful with files</b></td>
+    <td>Undo and redo, a long copy that can be paused, stopped and gone on with after a full disk, a list of all that an operation left out, SHA-256 checksums, and a comparison of two folders side by side.</td>
+  </tr>
+  <tr>
+    <td><b>Room to work</b></td>
+    <td>Tabs, split panes, Miller columns, a grid of thumbnails, previews of text, code, pictures, PDFs, video and archives.</td>
+  </tr>
+  <tr>
+    <td><b>Part of the desktop</b></td>
+    <td>Drives and servers, the trash, drag and drop, a clipboard shared with other programs. It can stand in for the system's Open and Save dialogs. A long copy shows its progress in the window, and in Plasma's notifications (or your notification program's) when the window is behind another.</td>
+  </tr>
+</table>
 
 ## A look round
 
@@ -90,28 +123,18 @@ own](#themes) is a few lines of CSS, or a few minutes in the theme editor.
 The pictures, moving ones included, are drawn by the test suite from the same code that draws
 the window, of a pretend home folder. `dist/screenshots.sh` draws them again.
 
-## Documentation
+## Install
 
-This page is the short version. The manual is the wiki, in [`wiki/`](wiki/Home.md): using DHD
-day to day, every config key and action, the theme and plugin references with examples, how to
-install it, how it is put together, and what to do when something is not right.
-
-## Build and run
+### Build and run
 
 ```sh
 cargo build --release
 ./target/release/dhd            # or: dhd ~/Projects ~/Downloads   (a tab each)
 ```
 
-Doing what was refused as administrator needs polkit (`pkexec`) and a polkit agent;
-`dist/admin-policy.sh enable` has the password remembered for a few minutes.
-Extras, all optional: `ffmpegthumbnailer` (video previews), `pdftoppm` (PDF previews), `bsdtar`
-(extracting, compressing and looking inside archives, and their previews). Drives need UDisks2; network places need gvfs or kio-fuse, and so do phones and cameras
-(kio-extras with kio-fuse, or gvfs-mtp).
+### For yourself
 
-## Install
-
-For yourself: everything goes under your home folder, and nothing needs root.
+Everything goes under your home folder, and nothing needs root.
 
 ```sh
 dist/install.sh                        # programs, launcher entry, icon
@@ -123,8 +146,12 @@ dist/uninstall.sh                      # takes it all out again
 Each script says at the top exactly what it changes. `portal.sh status` and
 `default-file-manager.sh status` show where things stand.
 
-Or as a pacman package, for the whole system (Arch and its relatives). Use one way or the
-other, not both:
+### As a pacman package
+
+For the whole system, on Arch and its relatives.
+
+> [!NOTE]
+> Install it this way or with the scripts above, not both.
 
 ```sh
 cd dist && makepkg -si                 # builds, runs the tests, installs with pacman
@@ -135,9 +162,53 @@ cd dist && makepkg -si                 # builds, runs the tests, installs with p
 `dist/PKGBUILD` builds from the checkout it sits in; its first lines say how to point it at a
 published release instead, for a package repository or a distribution of your own.
 
+### What else it can use
+
+All optional: each gives what is beside it, and DHD does without where it is missing.
+
+| With | DHD can |
+| --- | --- |
+| polkit (`pkexec`) and a polkit agent | do what was refused, as administrator. `dist/admin-policy.sh enable` has the password remembered for a few minutes |
+| UDisks2 | mount, unmount and eject drives |
+| gvfs or kio-fuse | go to network places |
+| kio-extras with kio-fuse, or gvfs-mtp | open phones and cameras |
+| `bsdtar` | extract, compress and look inside archives, and preview them |
+| `pdftoppm` | preview PDFs |
+| `ffmpegthumbnailer` | preview video |
+
+## Documentation
+
+This page is the short version. The manual is the wiki, in [`wiki/`](wiki/Home.md).
+
+| To | Read |
+| --- | --- |
+| get it going | [Installing](wiki/Installing.md), then [First steps](wiki/First-steps.md) |
+| use it day to day | [Getting around](wiki/Getting-around.md), [Files and folders](wiki/Files-and-folders.md), [Opening things](wiki/Opening-things.md), [The mouse](wiki/Mouse.md), [Drives and servers](wiki/Drives-and-servers.md), [File dialogs](wiki/File-dialogs.md) |
+| make it yours | [Configuration](wiki/Configuration.md) (every config key), [Keys](wiki/Keys.md) (every action), [Themes](wiki/Themes.md), [Theme reference](wiki/Theme-reference.md), [Icons](wiki/Icons.md) |
+| write a plugin | [Plugins](wiki/Plugins.md), [Plugin API](wiki/Plugin-API.md), [Plugin examples](wiki/Plugin-examples.md) |
+| see how it is put together | [Architecture](wiki/Architecture.md) |
+| put something right | [Troubleshooting](wiki/Troubleshooting.md) |
+
 ## Keys
 
-Press `:` for the command palette: it lists every action with its keys. The vim preset in brief:
+Press <kbd>:</kbd> for the command palette: it lists every action with its keys. Press a
+prefix key such as <kbd>g</kbd> and wait a moment to see what can follow it. The vim preset,
+to begin with:
+
+| Keys | Does |
+| --- | --- |
+| `h j k l`, arrows | move; `l` or `enter` opens, `h` goes up a folder |
+| `5 j`, `3 k`, `12 G` | a number first goes that far: five down, three up, to the twelfth item |
+| `/`, `f`, `z` | search this folder; find a file under it (fuzzy); jump to a folder you have visited |
+| `space`, `y`, `x`, `p` | mark, copy, cut, paste |
+| `d`, `u`, `U` | trash; undo the last file operation, and do it again |
+| `r`, `a`, `A` | rename, new folder, new file |
+| `t`, `w`, `tab` | new tab, split the view, switch pane |
+| `T`, `q` | choose a theme; quit |
+
+<details>
+<summary><b>All of the vim preset</b></summary>
+<br>
 
 | Keys | Does |
 | --- | --- |
@@ -180,51 +251,61 @@ Press `:` for the command palette: it lists every action with its keys. The vim 
 | `T` | choose a theme |
 | `q` | quit |
 
+</details>
+
 `[keymap] preset = "conventional"` swaps these for arrows, `ctrl+c/x/v`, `delete`, `f2`, `f5`.
+Every action and how to rebind it is in [Keys](wiki/Keys.md).
 
-Opening a program (a binary, an AppImage, a runnable script, a `.desktop` launcher) asks before
-running it, in a dialog over the window: `enter` or `y` runs it, `t` runs it in a terminal that
-waits to be read, `n` or `esc` leaves it, and the buttons do the same. A downloaded AppImage
-that is not yet marked as runnable is marked when you say yes.
-`[general] programs = "run"` skips the question.
+### How it behaves
 
-What is copied or cut also goes on the desktop's clipboard, so it can be pasted in another file
-manager, and files copied there are pasted here with `p`. `[general] clipboard = false` keeps
-copy and paste inside DHD. `P` pastes links to the files in place of the files themselves, and
-a copy keeps the date its source was last changed.
+**Running programs.** Opening a program (a binary, an AppImage, a runnable script, a
+`.desktop` launcher) asks before running it, in a dialog over the window: `enter` or `y` runs
+it, `t` runs it in a terminal that waits to be read, `n` or `esc` leaves it, and the buttons
+do the same. A downloaded AppImage that is not yet marked as runnable is marked when you say
+yes. `[general] programs = "run"` skips the question.
 
-Pasting where a name is taken asks what to do: keep both (`enter`), replace (`r`), skip (`s`) or
-cancel (`n`). What is replaced goes to the trash, and a folder pasted onto a folder is merged
-into it.
+**The clipboard.** What is copied or cut also goes on the desktop's clipboard, so it can be
+pasted in another file manager, and files copied there are pasted here with `p`.
+`[general] clipboard = false` keeps copy and paste inside DHD. `P` pastes links to the files in
+place of the files themselves, and a copy keeps the date its source was last changed.
 
-The trash is a place in the sidebar. It lists what is in every drive's trash under the names
-the things had, and says where the one under the cursor was. There `R` puts things back and `d`
-deletes them for good, after asking.
+**A name that is taken.** Pasting where a name is taken asks what to do: keep both (`enter`),
+replace (`r`), skip (`s`) or cancel (`n`). What is replaced goes to the trash, and a folder
+pasted onto a folder is merged into it.
 
-A right click on a file, on the empty part of a list, or on a folder, drive or server in the sidebar brings up a
-menu of what can be done there, each item with its key. A click with `ctrl` held marks or
-unmarks the row, and one with `shift` marks everything from the cursor to it.
+**The trash** is a place in the sidebar. It lists what is in every drive's trash under the
+names the things had, and says where the one under the cursor was. There `R` puts things back
+and `d` deletes them for good, after asking.
 
-`g i` shows the properties of what is under the cursor or marked: what it is, where, how much a
-folder holds, its dates and owner, and nine switches for who may read, write and run it. `h j k
-l` move over the switches and `space` changes one, at once.
+**The mouse.** A right click on a file, on the empty part of a list, or on a folder, drive or
+server in the sidebar brings up a menu of what can be done there, each item with its key. A
+click with `ctrl` held marks or unmarks the row, and one with `shift` marks everything from
+the cursor to it.
 
-Files can be dragged out of the window, into a browser's upload box or another file manager, and
-files dropped on the window are copied into the list they are dropped on, or into the folder
-whose row they are dropped on. Dragging one of several marked files takes them all. Files can
-also be dragged within the window, onto a folder in the list, a place or bookmark in the
-sidebar or, with the view split, the other pane: where they would land is lit, and a small menu where they are dropped asks whether
-to move or copy. `[general] drag_and_drop = false` turns it off.
+**Properties.** `g i` shows the properties of what is under the cursor or marked: what it is,
+where, how much a folder holds, its dates and owner, and nine switches for who may read, write
+and run it. `h j k l` move over the switches and `space` changes one, at once.
+
+**Drag and drop.** Files can be dragged out of the window, into a browser's upload box or
+another file manager, and files dropped on the window are copied into the list they are
+dropped on, or into the folder whose row they are dropped on. Dragging one of several marked
+files takes them all. Files can also be dragged within the window, onto a folder in the list,
+a place or bookmark in the sidebar or, with the view split, the other pane: where they would
+land is lit, and a small menu where they are dropped asks whether to move or copy.
+`[general] drag_and_drop = false` turns it off.
 
 ## Configure
 
 `~/.config/dhd/config.toml`; every key is optional and edits apply while DHD runs.
-`dhd --check` prints everything wrong with it, its keys, the theme and the plugins.
-`config.example.toml` lists them all with their defaults: sorting, the panes and their order
-and widths, the layout (single, dual, Miller), the window frame, the sidebar's places, the
-keymap. Press a prefix key such as `g` and wait a moment to see what can follow it.
+
+- [`config.example.toml`](config.example.toml) lists every key with its default: sorting, the
+  panes and their order and widths, the layout (single, dual, Miller), the window frame, the
+  sidebar's places, the keymap.
+- `dhd --check` prints everything wrong with the config, its keys, the theme and the plugins.
 
 ## Themes
+
+### The theme editor
 
 `dhd-theme` (or `dhd --theme-editor`) opens the theme editor: the colours with an opacity
 for each, the font and sizes, and where the key hints and the command palette come up, on
@@ -249,6 +330,8 @@ go. Any change can be taken back (`ctrl+z`). Or write one by hand.
   </tr>
 </table>
 
+### By hand
+
 A theme is a CSS file of custom properties:
 
 ```css
@@ -259,7 +342,12 @@ A theme is a CSS file of custom properties:
 }
 ```
 
-Those three are enough. Everything a theme can set:
+Those three are enough: colours left out are worked out from the three that are there.
+Colours may be `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()` or `hsl()`.
+
+<details>
+<summary><b>Everything a theme can set</b></summary>
+<br>
 
 | Property | What it colours |
 | --- | --- |
@@ -280,13 +368,16 @@ Those three are enough. Everything a theme can set:
 | `--hints-position`, `--jobs-position`, `--picker-position` | where the key hints, the running operations and the command palette come up: `top-left`, `bottom`, `center` and so on |
 | `--blur` | `off` to leave the desktop sharp behind a see-through window |
 
-Icons are DHD's own drawings, tinted by the theme. `icons = "desktop"` under `[theme]` in the
-config uses your desktop's icon theme for files, folders and places instead, and
+</details>
+
+`var(--name)` works, so a file can define its own palette and refer to it, and so does
+`@import`. GTK's `@define-color` lines under libadwaita's names are read too, so a colour file
+made for GTK 4 is a DHD theme as it stands.
+
+**Icons** are DHD's own drawings, tinted by the theme. `icons = "desktop"` under `[theme]` in
+the config uses your desktop's icon theme for files, folders and places instead, and
 `icons = "Papirus"` any installed theme by name. A theme can name the icons that go with it,
 `--icons: Papirus;`, which the config's word overrides.
-
-Colours left out are worked out from the three that are there. Colours may be `#rgb`,
-`#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()` or `hsl()`.
 
 **See-through windows.** A colour that is not solid lets what is under it show:
 `--background: #1a1b26cc` clears the file list to the desktop, `--surface` the header,
@@ -294,11 +385,7 @@ sidebar, preview and status bar, each for itself. The desktop blurs what shows w
 (KWin, niri 26.04 and later). Menus and dialogs stay solid unless `--popup` says otherwise.
 [Themes](wiki/Themes.md#see-through-windows) has the detail.
 
- `var(--name)` works, so a file can define its own palette and
-refer to it, and so does `@import`. GTK's `@define-color` lines under libadwaita's names are
-read too, so a colour file made for GTK 4 is a DHD theme as it stands.
-
-Where they go and how to pick one:
+### Where themes go, and picking one
 
 - Save yours as `~/.config/dhd/themes/<name>.css`. Start from a built-in one:
   `dhd --print-theme nord > ~/.config/dhd/themes/mine.css`. `dhd --themes` lists them all.
@@ -311,7 +398,7 @@ Where they go and how to pick one:
 
 Built in: `dhd-dark`, `dhd-light`, `catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark`,
 `gruvbox-light`, `nord`, `tokyo-night`, `dracula`, `rose-pine`, `solarized-dark`,
-`solarized-light`, `everforest`. `docs/themes.png` shows them side by side.
+`solarized-light`, `everforest`. [`docs/themes.png`](docs/themes.png) shows them side by side.
 
 ### Rules for parts of the window
 
@@ -326,6 +413,14 @@ at a time with ordinary CSS rules:
 .status { background: var(--accent); color: var(--background); }
 ```
 
+**`dhd --print-theme base`** prints the rules every theme starts from. It is the list of every
+part and state there is, and the place to copy a rule from; a rule of yours always wins over
+one of those for the same part. The [Theme reference](wiki/Theme-reference.md) describes each.
+
+<details>
+<summary><b>What a rule may say</b></summary>
+<br>
+
 - A selector is one or more of DHD's parts from the outside in, each with the states it must be
   in: `.files .row:selected .size`. Several may share a rule, separated by commas.
 - A rule may set `background`, `color`, `border` (`2px solid <colour>`), `border-color`,
@@ -336,49 +431,56 @@ at a time with ordinary CSS rules:
   `color-mix(in srgb, <colour> <percent>, <colour>)`. `var()` reaches the theme's eleven colours
   as they ended up (`var(--accent)`), `--radius`, `--font-size`, `--row-height`, and any
   property of your own.
-- **`dhd --print-theme base`** prints the rules every theme starts from. It is the list of
-  every part and state there is, and the place to copy a rule from. A rule of yours always
-  wins over one of those for the same part.
 - A selector, state or property DHD does not have is said in the status bar, with the file and
   line; the rest of the theme still applies. Spare custom properties are never complained of.
 - Sizes and spacing are not a theme's to set: this is DHD's parts restyled, not a layout
   engine. Where three floating panels come up is the one thing of that kind there is, with
   the `--…-position` properties above. Text fields (the prompt, the picker's search) keep the look the colours give them.
 
+</details>
+
 ### Matugen
 
 Out of the box DHD follows the colours Matugen's GTK template writes. For exact control, use the
-template in `dist/matugen/dhd.css`, which writes `~/.config/dhd/theme.css`; the steps are at the
-top of that file.
+template in [`dist/matugen/dhd.css`](dist/matugen/dhd.css), which writes
+`~/.config/dhd/theme.css`; the steps are at the top of that file.
 
 ## Plugins
 
-Lua files in `~/.config/dhd/plugins/`. They add commands (bound to keys by name, listed in
-the palette, and with `menu = true` offered in the right-click menu) and previewers. A command can ask for a line of text or for a choice from a list,
-and simply wait for the answer:
+Lua files in `~/.config/dhd/plugins/`. They add commands (bound to keys by name, listed in the
+palette, and with `menu = true` offered in the right-click menu) and previewers. A command can
+ask for a line of text or for a choice from a list, and simply wait for the answer:
 
 ```lua
 local name = dhd.prompt("Name:", "untitled")   -- nil if escape was pressed
 local kind = dhd.pick("Kind:", { "note", "script" })
 ```
 
-A plugin can also be told when the folder in front changes or is read again, when the cursor
-moves, a file is opened or an operation ends; put text in the status bar and letters beside
-entries (`dhd.tag`); mark files; and add folders to the
-sidebar, among your places or under a heading of its own (`dhd.place { group = "Work", … }`).
-A plugin can leave a program running, too: a build, a sync, anything that takes a while. It
-is listed with the file operations that are running, it can be stopped, and what it prints
-can be read as it comes (`dhd.job`).
+A plugin can also:
 
-`examples/plugins/` has six to copy: `example.lua` (copy a name, a database previewer, and every
-function named in a comment), `terminal.lua` (a terminal here, as a plugin: DHD has its own on
-`g s`), `templates.lua` (a new file from `~/Templates`, on `g n`), `git-branch.lua` (the git
-branch in the status bar), `git-status.lua` (git's `M`, `A` and `?` beside the entries) and
-`claude.lua`: press `g a`, ask
-[Claude Code](https://claude.com/claude-code) a question about the folder being shown, and
-read the answer as it is written. It may read the folder and nothing more, and it is only
-there if you copy it in;
-[what it sends and what it may do](wiki/Plugin-examples.md#claudelua) is written down.
+- be told when the folder in front changes or is read again, when the cursor moves, a file is
+  opened or an operation ends;
+- put text in the status bar and letters beside entries (`dhd.tag`), and mark files;
+- add folders to the sidebar, among your places or under a heading of its own
+  (`dhd.place { group = "Work", … }`);
+- leave a program running: a build, a sync, anything that takes a while. It is listed with the
+  file operations that are running, it can be stopped, and what it prints can be read as it
+  comes (`dhd.job`).
+
+[`examples/plugins/`](examples/plugins/) has six to copy:
+
+| Plugin | What it does |
+| --- | --- |
+| `example.lua` | copies a name, previews a database, and names every function in a comment |
+| `terminal.lua` | a terminal here, as a plugin (DHD has its own on `g s`) |
+| `templates.lua` | a new file from `~/Templates`, on `g n` |
+| `git-branch.lua` | the git branch in the status bar |
+| `git-status.lua` | git's `M`, `A` and `?` beside the entries |
+| `claude.lua` | press `g a`, ask [Claude Code](https://claude.com/claude-code) a question about the folder being shown, and read the answer as it is written |
+
+> [!NOTE]
+> `claude.lua` may read the folder and nothing more, and it is only there if you copy it in;
+> [what it sends and what it may do](wiki/Plugin-examples.md#claudelua) is written down.
 
 ## Picking files for other programs
 
