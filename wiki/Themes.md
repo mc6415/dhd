@@ -100,8 +100,11 @@ dhd-theme nord       # begin from a theme by name
 
 It is also in the launcher as "DHD Themes". On the left are the controls; on the right a
 sample DHD window wearing the theme as you change it. The sample is the real window, drawn
-over a made-up home folder: what you see is what DHD will look like. It is only for looking
-at, and clicks and keys do nothing in it.
+over a made-up home folder: what you see is what DHD will look like. Keys do nothing in it,
+and a click does one thing: **click anything in the sample to open the colour it is painted
+with**. A name opens Text, a folder's icon Accent, the row under the cursor Selection, an
+empty stretch of the list Background, and so on. What is not in one of the theme's colours
+(code in the preview, a picture) opens what it is drawn on.
 
 The top of the panel stays put: the theme's **Name**, what it began from, the buttons to
 save it, and **Undo** and **Redo**. Beside "Theme" it says whether what you see is saved.
@@ -115,13 +118,19 @@ theme is copied, under a name such as `my-nord`; change the name in **Name**.
 makes it again, as far back as the theme was begun from. A slider dragged is one change
 however far it went. Saving does not take away what can be taken back.
 
-**Colours.** The eleven colours a theme has. Click one to open it: type a colour as hex, or
-move the sliders for hue, saturation and lightness, each with what it stands at beside it.
-**Reset** puts the colour back as it was when the theme was opened or last saved. Only
-background, text and accent have to be given. The other eight can be left for DHD to work out from those: "Work it out" does
-that, and the row then says "worked out" and shows what it came to. Under the list the
-editor says when two colours that sit on one another are too alike to read, text on the
-background for one.
+**Colours.** The eleven colours a theme has. Click one to open it, or click what it paints
+in the sample. Then type a colour as hex; or drag in the square, which is every shade of
+the colour's hue, stronger to the right and brighter towards the top; or move the sliders
+for hue, saturation and lightness, each with what it stands at beside it. **Reset** puts
+the colour back as it was when the theme was opened or last saved. Only background, text
+and accent have to be given. The other eight can be left for DHD to work out from those:
+"Work it out" does that, and the row then says "worked out" and shows what it came to.
+
+**How well it reads.** Under the colours is a line for each pair that is written one on the
+other: text on the background, on the surface, on the selection and on popups, and muted
+text and the accent on the background. Each shows the pair as it looks and its contrast, as
+so many to 1. Text reads comfortably from 4.5, and dim text and icons from 3; a pair under
+that is marked "hard to read". The figures follow as you change a colour.
 
 **Opacity.** The fourth slider under each colour makes it thin: at 100% it is solid, and
 below that what is under it shows through. Each colour's opacity is its own, whatever the

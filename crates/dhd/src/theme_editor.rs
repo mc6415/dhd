@@ -13,7 +13,7 @@ mod sample;
 #[cfg(test)]
 mod tests;
 
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, PI};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,13 +22,14 @@ use dhd_config::draft::{self, Draft};
 use dhd_config::themes::{self, COLORS};
 use dhd_config::{Color, Config, Place};
 use iced::overlay::menu;
+use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{
-    Column, Row, Space, button, checkbox, column, combo_box, container, pick_list, row, scrollable,
-    slider, stack, text, text_input, themer,
+    Column, Row, Space, button, checkbox, column, combo_box, container, mouse_area, pick_list, row,
+    scrollable, slider, stack, text, text_input, themer,
 };
 use iced::{
-    Alignment, Background, Border, Element, Font, Length, Radians, Size, Subscription, Task, Theme,
-    event, gradient, keyboard, window,
+    Alignment, Background, Border, Element, Font, Length, Point, Radians, Size, Subscription, Task,
+    Theme, event, gradient, keyboard, mouse, window,
 };
 
 use crate::app::{self, App};
@@ -46,6 +47,19 @@ const GAP: f32 = 18.0;
 const DESK_EDGE: f32 = 16.0;
 /// How tall the two rows of scene buttons are, with the room over them.
 const SCENES: f32 = 84.0;
+/// The square a colour's saturation and brightness are chosen in at once:
+/// as wide as the card it is in.
+const SQUARE: (f32, f32) = (PANEL - 52.0, 124.0);
+/// How far apart the colours of the panel's list are, top to top, and how
+/// tall the card of sliders under the open one is: for scrolling to it.
+const COLOUR_PITCH: f32 = 44.5;
+const TUNER_HEIGHT: f32 = 280.0;
+/// How tall the top of the panel is, down to where its page begins.
+const PAGE_TOP: f32 = 222.0;
+/// How unlike two pixels of the window can be, a channel, and still be
+/// the same paint; and how unlike what is behind something drawn is.
+const SAME_PAINT: i32 = 6;
+const DRAWN: f32 = 8.0;
 /// How many changes can be taken back.
 const MOST_UNDONE: usize = 200;
 /// Changes to the same thing that follow each other this closely are one
@@ -170,9 +184,13 @@ enum Edit {
 
 fn edit_of(message: &Msg, open: Option<usize>) -> Option<Edit> {
     match message {
-        Msg::Hue(_) | Msg::Saturation(_) | Msg::Lightness(_) | Msg::Opacity(_) | Msg::Hex(_) => {
-            open.map(Edit::Colour)
-        }
+        Msg::Hue(_)
+        | Msg::Saturation(_)
+        | Msg::Lightness(_)
+        | Msg::Opacity(_)
+        | Msg::Hex(_)
+        | Msg::ShadeAt(_)
+        | Msg::ShadeHeld(_) => open.map(Edit::Colour),
         Msg::Size(setting, _) => Some(Edit::Size(*setting)),
         Msg::FontTyped(_) => Some(Edit::Font),
         Msg::Unset(_)
@@ -207,6 +225,16 @@ pub enum Msg {
     Lightness(f32),
     /// How solid the open colour is, from nought (clear) to one.
     Opacity(f32),
+    /// Where the pointer is in the open colour's square, and whether its
+    /// button is down there: held, the colour follows the pointer.
+    ShadeAt(Point),
+    ShadeHeld(bool),
+    /// Where the pointer is over the sample window, from its corner.
+    Pointed(Point),
+    /// The sample was clicked: find the colour it is painted with there.
+    Pick,
+    /// The window as drawn, and where in it the click was.
+    Picked(window::Screenshot, Point),
     Hex(String),
     /// Leave a colour out of the theme.
     Unset(usize),
@@ -286,6 +314,15 @@ pub struct Editor {
     /// Hue (0 to 360), saturation and lightness (0 to 1) of that colour.
     /// Kept apart from the colour so that a grey does not lose its hue.
     hsl: (f32, f32, f32),
+    /// Where that colour is in its square: how far across (saturation)
+    /// and how far up (brightness), each from nought to one. Kept apart
+    /// from the colour so that black does not lose where it was across.
+    shade: (f32, f32),
+    /// Where the pointer is in the square, and whether it is held there.
+    shade_at: Option<Point>,
+    shading: bool,
+    /// Where the pointer is in the editor's window.
+    pointed: Option<Point>,
     /// What is typed in its hex field.
     hex: String,
     /// What is typed in the font field, where there is no list of fonts
@@ -499,6 +536,16 @@ fn sky(blurred: bool) -> gradient::Linear {
 /// What is in the wallpaper's sky, each as (how far across, how far down,
 /// how wide): a sun low over the hills, and stars.
 const SUN: (f32, f32, f32) = (0.66, 0.44, 150.0);
+const SUNLIGHT: (u8, u8, u8) = (0xff, 0xf1, 0xc9);
+/// The sun as blurring leaves it: discs one on another, each as (how many
+/// times the sun's width, how strong), the widest first.
+const GLOW: [(f32, f32); 5] = [
+    (2.2, 0.05),
+    (1.9, 0.06),
+    (1.6, 0.07),
+    (1.3, 0.09),
+    (1.0, 0.12),
+];
 const STARS: [(f32, f32, f32); 12] = [
     (0.06, 0.07, 4.0),
     (0.15, 0.22, 3.0),
@@ -617,6 +664,10 @@ impl Editor {
             complaint: None,
             open: None,
             hsl: (0.0, 0.0, 0.0),
+            shade: (0.0, 0.0),
+            shade_at: None,
+            shading: false,
+            pointed: None,
             hex: String::new(),
             scene: Scene::Files,
             sample,
@@ -733,7 +784,112 @@ impl Editor {
         } else {
             (hue, saturation, lightness)
         };
+        self.shade = to_shade(self.hsl.1, self.hsl.2);
         self.hex = colour.to_string();
+    }
+
+    /// The pointer is held in the square: the open colour becomes the one
+    /// under it, of the hue it has.
+    fn shade_here(&mut self) {
+        let (Some(index), Some(at)) = (self.open, self.shade_at) else {
+            return;
+        };
+        let across = (at.x / SQUARE.0).clamp(0.0, 1.0);
+        let up = 1.0 - (at.y / SQUARE.1).clamp(0.0, 1.0);
+        self.shade = (across, up);
+        let (saturation, lightness) = from_shade(across, up);
+        self.hsl = (self.hsl.0, saturation, lightness);
+        let colour = from_hsl(self.hsl, self.colour(index).a);
+        self.draft.colors[index] = Some(colour);
+        self.hex = colour.to_string();
+        self.changed();
+    }
+
+    /// Opens a colour's sliders, on the page of colours, and scrolls the
+    /// page as little as shows all of them.
+    fn open_colour(&mut self, index: usize) -> Task<Msg> {
+        self.tab = Tab::Colours;
+        self.open = Some(index);
+        self.shading = false;
+        self.tune_to(index);
+        operation::scroll_to(
+            PAGE,
+            AbsoluteOffset {
+                x: 0.0,
+                y: self.scrolled_for(index),
+            },
+        )
+    }
+
+    /// How far down the page of colours is scrolled for all of a colour's
+    /// card to show: as little as does it.
+    pub(crate) fn scrolled_for(&self, index: usize) -> f32 {
+        // How tall things are is reckoned, not measured: near enough.
+        let mut top = PAGE_TOP;
+        if !self.note.text.is_empty() {
+            top += 28.0;
+        }
+        if self.complaint.is_some() {
+            top += 44.0;
+        }
+        let mut lead = 30.0;
+        if self.draft.import.is_some() {
+            lead += 58.0;
+        }
+        let foot = lead + (index + 1) as f32 * COLOUR_PITCH + TUNER_HEIGHT + 10.0;
+        (foot - (self.window.height - top)).max(0.0)
+    }
+
+    /// The colours as they are seen in the window. One that is not solid
+    /// is seen mixed with what is under it: under the file list and the
+    /// bars is the desktop, and under everything else the file list, as
+    /// often as not. Where the desktop's colour is not known, the file
+    /// list and the bars are taken as solid.
+    fn seen(&self, desktop: Option<Color>) -> [Color; 11] {
+        let under_window = |index: usize| match desktop {
+            Some(desktop) => laid_over(self.colour(index), desktop),
+            None => Color {
+                a: 255,
+                ..self.colour(index)
+            },
+        };
+        let list = under_window(0);
+        std::array::from_fn(|index| match index {
+            0 | 1 => under_window(index),
+            _ => laid_over(self.colour(index), list),
+        })
+    }
+
+    /// The made-up wallpaper's colour at a place in the editor's window,
+    /// given its sky on that row: the sky, with the sun over it.
+    fn wallpaper_at(&self, sky: Color, at: Point) -> Color {
+        let size = self.sample_size();
+        let (across, down) = (size.width + 2.0 * DESK_EDGE, size.height + 2.0 * DESK_EDGE);
+        let (x, y, wide) = SUN;
+        let from_sun = ((at.x - DESK_AT.0 - x * across).powi(2)
+            + (at.y - DESK_AT.1 - y * down).powi(2))
+        .sqrt();
+        let lit = |on: Color, strength: f32| {
+            laid_over(
+                Color {
+                    r: SUNLIGHT.0,
+                    g: SUNLIGHT.1,
+                    b: SUNLIGHT.2,
+                    a: (strength * 255.0).round() as u8,
+                },
+                on,
+            )
+        };
+        if !self.sample.style.blur {
+            return if from_sun <= wide / 2.0 {
+                lit(sky, 1.0)
+            } else {
+                sky
+            };
+        }
+        GLOW.iter()
+            .filter(|(grown, _)| from_sun <= wide * grown / 2.0)
+            .fold(sky, |on, (_, strength)| lit(on, *strength))
     }
 
     /// A slider moved: the open colour becomes what the three now say.
@@ -742,6 +898,7 @@ impl Editor {
             return;
         };
         set(&mut self.hsl);
+        self.shade = to_shade(self.hsl.1, self.hsl.2);
         let colour = from_hsl(self.hsl, self.colour(index).a);
         self.draft.colors[index] = Some(colour);
         self.hex = colour.to_string();
@@ -993,10 +1150,68 @@ impl Editor {
                 if self.open == Some(index) {
                     self.open = None;
                 } else if index < COLORS.len() {
-                    self.open = Some(index);
-                    self.tune_to(index);
+                    return self.open_colour(index);
                 }
                 Task::none()
+            }
+            Msg::ShadeAt(at) => {
+                self.shade_at = Some(at);
+                if self.shading {
+                    self.shade_here();
+                }
+                Task::none()
+            }
+            Msg::ShadeHeld(held) => {
+                self.shading = held;
+                if held {
+                    self.shade_here();
+                }
+                Task::none()
+            }
+            Msg::Pointed(at) => {
+                self.pointed = Some(Point::new(at.x + SAMPLE_AT.0, at.y + SAMPLE_AT.1));
+                Task::none()
+            }
+            // What is under the pointer is read off the window as it was
+            // drawn: nothing else knows what every pixel of it is.
+            Msg::Pick => {
+                let Some(at) = self.pointed else {
+                    return Task::none();
+                };
+                window::latest()
+                    .and_then(window::screenshot)
+                    .map(move |shot| Msg::Picked(shot, at))
+            }
+            Msg::Picked(shot, at) => {
+                let scale = shot.scale_factor;
+                let (wide, tall) = (shot.size.width as i32, shot.size.height as i32);
+                let pixel = |x: i32, y: i32| -> Option<[u8; 3]> {
+                    if !(0..wide).contains(&x) || !(0..tall).contains(&y) {
+                        return None;
+                    }
+                    let first = ((y * wide + x) * 4) as usize;
+                    let found = shot.rgba.get(first..first + 3)?;
+                    Some([found[0], found[1], found[2]])
+                };
+                let (x, y) = ((at.x * scale) as i32, (at.y * scale) as i32);
+                let near = (2.0 * scale).round().max(1.0) as i32;
+                let mut around = Vec::new();
+                for row in (y - near)..=(y + near) {
+                    for column in (x - near)..=(x + near) {
+                        around.extend(pixel(column, row));
+                    }
+                }
+                // Behind a see-through window is the made-up wallpaper.
+                // Its sky is the same all along a row, and is there to be
+                // read beside the sample, where nothing is over it.
+                let desktop = pixel(((DESK_AT.0 + DESK_EDGE / 2.0) * scale) as i32, y)
+                    .map(|[r, g, b]| self.wallpaper_at(Color { r, g, b, a: 255 }, at));
+                let Some(index) = painted_with(&around, &self.seen(desktop)) else {
+                    self.note = Note::info("Nothing of the theme's is painted just there");
+                    return Task::none();
+                };
+                self.last_edit = None;
+                self.open_colour(index)
             }
             Msg::Hue(hue) => {
                 self.slide(|hsl| hsl.0 = hue);
@@ -1178,6 +1393,7 @@ impl Editor {
             rule(),
             container(self.tabs()).padding([10, 16]),
             scrollable(page)
+                .id(PAGE)
                 .direction(scrollable::Direction::Vertical(
                     scrollable::Scrollbar::new().width(6).scroller_width(6),
                 ))
@@ -1201,6 +1417,15 @@ impl Editor {
             Some(self.sample.theme()),
             self.sample.view().map(|_| Msg::Ignored),
         );
+        // Over it, something to take the clicks: a click on any part of
+        // the sample opens the colour that part is painted with.
+        let sample = stack![
+            sample,
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                .on_move(Msg::Pointed)
+                .on_press(Msg::Pick)
+                .interaction(mouse::Interaction::Crosshair),
+        ];
         // A theme that is see-through is shown over something to see: a
         // made-up wallpaper, as the desktop would be behind the window.
         let behind: Element<'_, Msg> = if self.sample.is_see_through() {
@@ -1211,6 +1436,7 @@ impl Editor {
         let on_desk = stack![
             behind,
             container(sample)
+                .id(DESK)
                 .padding(DESK_EDGE)
                 .width(Length::Fill)
                 .height(Length::Fill),
@@ -1263,16 +1489,10 @@ impl Editor {
                 }
             }),
         );
-        let sunlight = iced::Color::from_rgb8(0xff, 0xf1, 0xc9);
+        let sunlight = iced::Color::from_rgb8(SUNLIGHT.0, SUNLIGHT.1, SUNLIGHT.2);
         if blurred {
             let (x, y, wide) = SUN;
-            for (grown, strength) in [
-                (2.2, 0.05),
-                (1.9, 0.06),
-                (1.6, 0.07),
-                (1.3, 0.09),
-                (1.0, 0.12),
-            ] {
+            for (grown, strength) in GLOW {
                 layers = layers.push(disc(
                     (x, y, wide * grown),
                     iced::Color {
@@ -1304,11 +1524,14 @@ impl Editor {
             }
             line
         };
-        tray(
+        // As tall as the sample window is told there is room under.
+        container(tray(
             column![line(&Scene::ALL[..half]), line(&Scene::ALL[half..])]
                 .spacing(4)
                 .into(),
-        )
+        ))
+        .height(SCENES - GAP)
+        .into()
     }
 
     /// The pages of the panel, to turn to.
@@ -1417,6 +1640,9 @@ impl Editor {
                  as that file has it."
             )));
         }
+        page = page.push(small(
+            "Click a colour, or anything in the sample, to change it.".to_string(),
+        ));
         let mut colours = Column::new().spacing(2).width(Length::Fill);
         for index in 0..COLORS.len() {
             colours = colours.push(if self.open == Some(index) {
@@ -1437,8 +1663,66 @@ impl Editor {
             });
         }
         page = page.push(colours);
-        for warning in self.hard_to_read() {
-            page = page.push(text(warning).size(12).color(chrome::WARNING));
+
+        // How well each thing written reads on what it is written on.
+        page = page.push(Space::new().height(2));
+        page = page.push(heading("How well it reads"));
+        let mut reads = Column::new().spacing(5).width(Length::Fill);
+        for read in self.reads() {
+            let (ink, paper) = (paint(read.ink), paint(read.paper));
+            let sample = container(text("Aa").size(12).color(ink))
+                .width(34)
+                .height(20)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| container::Style {
+                    background: Some(paper.into()),
+                    border: Border {
+                        color: chrome::BORDER,
+                        width: 1.0,
+                        radius: 5.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+            let colour = if read.is_enough() {
+                chrome::TEXT
+            } else {
+                chrome::WARNING
+            };
+            reads = reads.push(
+                row![
+                    sample,
+                    text(read.title())
+                        .size(13)
+                        .width(Length::Fill)
+                        .color(colour),
+                    text(if read.is_enough() {
+                        format!("{:.1}", read.ratio)
+                    } else {
+                        format!("hard to read  {:.1}", read.ratio)
+                    })
+                    .size(12)
+                    .font(Font::MONOSPACE)
+                    .color(colour),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        }
+        page = page.push(reads);
+        page = page.push(small(
+            "Contrast, to 1. Text reads comfortably from 4.5; dim text and icons from 3."
+                .to_string(),
+        ));
+        if self.sample.is_see_through() {
+            page = page.push(
+                text(
+                    "Part of the window is see-through: how well things read there depends \
+                     on what is behind the window too.",
+                )
+                .size(12)
+                .color(chrome::WARNING),
+            );
         }
         page = page.push(
             checkbox(self.shown.blur)
@@ -1850,9 +2134,66 @@ impl Editor {
             .spacing(8)
             .align_y(Alignment::Center)
         }
+        // Saturation across and brightness up, of the hue the colour has:
+        // white to the hue, with black coming up from the foot over it.
+        let layer = |colours: gradient::Linear| {
+            container(Space::new().width(SQUARE.0).height(SQUARE.1)).style(move |_| {
+                container::Style {
+                    background: Some(Background::Gradient(colours.into())),
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }
+            })
+        };
+        const RING: f32 = 14.0;
+        let ring =
+            container(Space::new().width(RING).height(RING)).style(move |_| container::Style {
+                background: Some(solid.into()),
+                border: Border {
+                    color: iced::Color::WHITE,
+                    width: 2.0,
+                    radius: (RING / 2.0).into(),
+                },
+                shadow: iced::Shadow {
+                    color: iced::Color::BLACK,
+                    offset: iced::Vector::ZERO,
+                    blur_radius: 3.0,
+                },
+                ..container::Style::default()
+            });
+        let (shade_across, shade_up) = self.shade;
+        let square = mouse_area(
+            container(stack![
+                layer(across(&[
+                    (0.0, iced::Color::WHITE),
+                    (1.0, at((hue, 1.0, 0.5))),
+                ])),
+                layer(
+                    gradient::Linear::new(Radians(PI))
+                        .add_stop(0.0, iced::Color::TRANSPARENT)
+                        .add_stop(1.0, iced::Color::BLACK)
+                ),
+                container(ring).padding(iced::Padding {
+                    left: (shade_across * SQUARE.0 - RING / 2.0).clamp(0.0, SQUARE.0 - RING),
+                    top: ((1.0 - shade_up) * SQUARE.1 - RING / 2.0).clamp(0.0, SQUARE.1 - RING),
+                    ..iced::Padding::ZERO
+                }),
+            ])
+            .width(SQUARE.0)
+            .height(SQUARE.1),
+        )
+        .on_move(Msg::ShadeAt)
+        .on_press(Msg::ShadeHeld(true))
+        .on_release(Msg::ShadeHeld(false))
+        .on_exit(Msg::ShadeHeld(false))
+        .interaction(mouse::Interaction::Crosshair);
         container(
             column![
                 top,
+                square,
                 slide(
                     "Hue",
                     format!("{hue:.0}°"),
@@ -1958,9 +2299,9 @@ impl Editor {
         )
     }
 
-    /// Pairs of colours that are put one on the other and are too alike
-    /// to read: what to say about each.
-    pub(crate) fn hard_to_read(&self) -> Vec<String> {
+    /// How well each thing that is written reads on what it is written
+    /// on: the pairs of colours that are put one on the other.
+    pub(crate) fn reads(&self) -> Vec<Read> {
         // (what is written, what it is written on, the least that reads)
         let pairs = [
             (2, 0, 4.5),
@@ -1970,42 +2311,155 @@ impl Editor {
             (4, 0, 3.0),
             (2, 10, 4.5),
         ];
-        // A colour that is not solid is seen mixed with what is under it.
-        // Under the background and the surface is the desktop, which
-        // cannot be known: they are judged as if solid. The selection is
-        // a row of the file list, over the background, and a popup floats
-        // over the file list as often as not.
-        let solid = |index: usize| Color {
-            a: 255,
-            ..self.colour(index)
-        };
-        let mut said: Vec<String> = pairs
+        // The desktop behind a see-through window cannot be known: the
+        // file list and the bars are judged as if solid.
+        let seen = self.seen(None);
+        pairs
             .into_iter()
-            .filter_map(|(over, under, least)| {
-                let beneath = if under == 5 || under == 10 {
-                    laid_over(self.colour(under), solid(0))
-                } else {
-                    solid(under)
-                };
-                let ratio = contrast(laid_over(self.colour(over), beneath), beneath);
-                (ratio < least).then(|| {
-                    format!(
-                        "{} on {} is hard to read: {ratio:.1} to 1, where {least} is comfortable",
-                        COLOUR_NAMES[over].0,
-                        COLOUR_NAMES[under].0.to_lowercase(),
-                    )
-                })
+            .map(|(over, under, least)| {
+                let paper = seen[under];
+                let ink = laid_over(self.colour(over), paper);
+                Read {
+                    over,
+                    under,
+                    ink,
+                    paper,
+                    ratio: contrast(ink, paper),
+                    least,
+                }
             })
-            .collect();
-        if self.sample.is_see_through() {
-            said.push(
-                "Part of the window is see-through: how well things read there depends on \
-                 what is behind the window too"
-                    .to_string(),
-            );
-        }
-        said
+            .collect()
     }
+}
+
+/// One thing written on another, and how well it reads there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Read {
+    /// Which of the colours is written, and which it is written on.
+    over: usize,
+    under: usize,
+    /// The two as they are seen, one on the other.
+    ink: Color,
+    paper: Color,
+    /// Their contrast, to one, and the least that reads.
+    pub(crate) ratio: f32,
+    least: f32,
+}
+
+impl Read {
+    pub(crate) fn title(&self) -> String {
+        format!(
+            "{} on {}",
+            COLOUR_NAMES[self.over].0,
+            COLOUR_NAMES[self.under].0.to_lowercase()
+        )
+    }
+
+    pub(crate) fn is_enough(&self) -> bool {
+        self.ratio >= self.least
+    }
+}
+
+/// The page of the panel, for scrolling it.
+const PAGE: &str = "page";
+/// Where the desk the sample window stands on begins in the editor's
+/// window: beside the panel and under the scene buttons.
+const DESK_AT: (f32, f32) = (PANEL + 1.0 + GAP, SCENES + GAP);
+const DESK: &str = "desk";
+/// And where the sample window itself does.
+const SAMPLE_AT: (f32, f32) = (DESK_AT.0 + DESK_EDGE, DESK_AT.1 + DESK_EDGE);
+
+/// Where a colour is in the square of its hue: how far across (its
+/// saturation as a painter has it) and how far up (its brightness).
+pub(crate) fn to_shade(saturation: f32, lightness: f32) -> (f32, f32) {
+    let up = lightness + saturation * lightness.min(1.0 - lightness);
+    let across = if up <= 0.0 {
+        0.0
+    } else {
+        2.0 * (1.0 - lightness / up)
+    };
+    (across.clamp(0.0, 1.0), up.clamp(0.0, 1.0))
+}
+
+/// And back: the saturation and lightness of a place in the square.
+pub(crate) fn from_shade(across: f32, up: f32) -> (f32, f32) {
+    let lightness = up * (1.0 - across / 2.0);
+    let room = lightness.min(1.0 - lightness);
+    let saturation = if room <= 0.0 {
+        0.0
+    } else {
+        (up - lightness) / room
+    };
+    (saturation.clamp(0.0, 1.0), lightness.clamp(0.0, 1.0))
+}
+
+/// Which of the theme's colours a spot of the window is painted with, from
+/// the pixels at and around it, given the colours as they are seen.
+///
+/// Most of a spot is what is behind: the list, a bar, a row. If the spot
+/// is all that, that is the answer. Otherwise something is drawn there, a
+/// letter or an icon or a line, and what was pointed at is that. Its edges
+/// are blurred into what is behind, so the pixel least like what is behind
+/// is taken, and of the colours it leans towards, the one it is nearest.
+/// What is drawn in no colour of the theme's (code, a picture) is given
+/// as what is behind it.
+pub(crate) fn painted_with(around: &[[u8; 3]], seen: &[Color; 11]) -> Option<usize> {
+    let paint = |index: usize| [seen[index].r, seen[index].g, seen[index].b];
+    let apart = |one: [u8; 3], other: [u8; 3]| -> i32 {
+        (0..3)
+            .map(|part| (i32::from(one[part]) - i32::from(other[part])).abs())
+            .max()
+            .unwrap_or(0)
+    };
+    let nearest = |pixel: [u8; 3], within: i32| {
+        (0..seen.len())
+            .min_by_key(|index| apart(pixel, paint(*index)))
+            .filter(|index| apart(pixel, paint(*index)) <= within)
+    };
+
+    // What is behind: the colour most of the spot is.
+    let base = around.iter().copied().max_by_key(|pixel| {
+        around
+            .iter()
+            .filter(|other| apart(*pixel, **other) <= SAME_PAINT)
+            .count()
+    })?;
+    let behind = nearest(base, 2 * SAME_PAINT);
+    let lean = |pixel: [u8; 3]| -> [f32; 3] {
+        std::array::from_fn(|part| f32::from(pixel[part]) - f32::from(base[part]))
+    };
+    let long = |lean: [f32; 3]| lean.iter().map(|part| part * part).sum::<f32>().sqrt();
+
+    // The pixel least like it. All alike, there is nothing drawn here.
+    let farthest = around
+        .iter()
+        .copied()
+        .max_by(|one, other| long(lean(*one)).total_cmp(&long(lean(*other))))?;
+    let away = lean(farthest);
+    if long(away) < DRAWN {
+        return behind.or_else(|| nearest(base, 48));
+    }
+    // The colours it leans towards, and is not further gone than: the
+    // edge of a letter is somewhere on the line from what is behind it to
+    // the letter's own colour.
+    let mut drawn: Option<(usize, i32)> = None;
+    for index in (0..seen.len()).filter(|index| Some(*index) != behind) {
+        let whole = lean(paint(index));
+        if long(whole) < DRAWN {
+            continue;
+        }
+        let along: f32 = (0..3).map(|part| away[part] * whole[part]).sum();
+        let alike = along / (long(away) * long(whole));
+        let reach = along / (long(whole) * long(whole));
+        let off = apart(farthest, paint(index));
+        if alike > 0.94 && reach <= 1.25 && drawn.is_none_or(|(_, least)| off < least) {
+            drawn = Some((index, off));
+        }
+    }
+    drawn
+        .map(|(index, _)| index)
+        .or(behind)
+        .or_else(|| nearest(farthest, 48))
 }
 
 fn heading<'a>(words: &'a str) -> Element<'a, Msg> {

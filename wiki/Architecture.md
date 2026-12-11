@@ -39,7 +39,10 @@ The rules these keep:
 - **The theme editor's sample is the window itself.** `theme_editor` holds a real `App` over
   a made-up home folder and draws its `view()`. Every message that view would send is
   dropped, and its subscriptions are not run, so it does nothing but be looked at; what it
-  shows is set by sending it messages (`theme_editor::sample::stage`). The theme being
+  shows is set by sending it messages (`theme_editor::sample::stage`). A click on it is the
+  editor's: nothing knows which colour each part of that view is painted with, so the editor
+  takes a picture of its own window (`window::screenshot`) and tells the colour from the
+  pixels under the pointer (`painted_with`). The theme being
   edited is a file in the sample's own config folder, which the sample reads as DHD reads
   any theme. What the editor can hold of a theme, and how it is written and read back, is
   `dhd_config::draft`, which has no UI in it.

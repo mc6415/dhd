@@ -4,7 +4,7 @@
 //! touches nothing of the real desktop.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use iced::futures::StreamExt;
 use iced_runtime::Action as RuntimeAction;
@@ -376,6 +376,398 @@ fn changes_are_taken_back_and_made_again() {
 }
 
 #[test]
+fn a_colour_is_chosen_in_the_square_of_its_hue() {
+    // Across is how strong, up is how bright; there and back is the same.
+    for (saturation, lightness) in [(0.43, 0.67), (1.0, 0.5), (0.2, 0.1), (0.9, 0.95)] {
+        let (across, up) = to_shade(saturation, lightness);
+        let (back, light) = from_shade(across, up);
+        assert!((back - saturation).abs() < 0.001 && (light - lightness).abs() < 0.001);
+    }
+    assert_eq!(to_shade(1.0, 0.5), (1.0, 1.0));
+    assert_eq!(to_shade(0.0, 1.0), (0.0, 1.0));
+    assert_eq!(to_shade(0.5, 0.0), (0.0, 0.0));
+
+    let mut b = Bench::with("", &[], Some("nord"));
+    b.send(Msg::Colour(4));
+    b.send(Msg::Hue(200.0));
+    let was = b.editor.colour(4);
+    let hue = b.editor.hsl.0;
+    let steps = b.editor.undone.len();
+    // As after a pause: what follows is a change of its own.
+    b.editor.last_edit = None;
+    let (wide, tall) = SQUARE;
+
+    // The pointer over the square changes nothing until it is pressed.
+    b.send(Msg::ShadeAt(Point::new(wide, 0.0)));
+    assert_eq!(b.editor.colour(4), was);
+    // Pressed, the colour is the one under it: the top corner on the
+    // right is the hue itself, at its strongest and brightest.
+    b.send(Msg::ShadeHeld(true));
+    assert_eq!(b.editor.colour(4), from_hsl((hue, 1.0, 0.5), 255));
+    assert_eq!(b.editor.hex, b.editor.colour(4).to_string());
+    assert_eq!(
+        painted(b.editor.colour(4)),
+        b.editor
+            .sample
+            .style
+            .part(&[("files", &[]), ("title", &["focused"])])
+            .color
+    );
+    // Held and moved, the colour follows: white at the top on the left,
+    // black all along the foot.
+    b.send(Msg::ShadeAt(Point::new(0.0, 0.0)));
+    assert_eq!(b.editor.colour(4), rgb("#ffffff"));
+    b.send(Msg::ShadeAt(Point::new(wide * 0.75, tall)));
+    assert_eq!(b.editor.colour(4), rgb("#000000"));
+    // Black keeps where it was across, and its hue, to come back up to.
+    assert_eq!(b.editor.shade, (0.75, 0.0));
+    b.send(Msg::ShadeAt(Point::new(wide * 0.75, tall / 2.0)));
+    assert!((b.editor.hsl.0 - hue).abs() < 0.001);
+    let (_, saturation, lightness) = to_hsl(b.editor.colour(4));
+    let (across, up) = to_shade(saturation, lightness);
+    assert!(
+        (across - 0.75).abs() < 0.02 && (up - 0.5).abs() < 0.02,
+        "{across} {up}"
+    );
+    // The sliders say the same.
+    assert!((b.editor.hsl.1 - saturation).abs() < 0.02);
+    let _ = b.editor.view();
+
+    // Let go, it stays; and so it does when the pointer leaves.
+    b.send(Msg::ShadeHeld(false));
+    let left = b.editor.colour(4);
+    b.send(Msg::ShadeAt(Point::new(0.0, 0.0)));
+    assert_eq!(b.editor.colour(4), left);
+    // How thin it was is kept.
+    b.send(Msg::Opacity(0.5));
+    b.send(Msg::ShadeHeld(true));
+    assert_eq!(b.editor.colour(4).a, 128);
+    b.send(Msg::ShadeHeld(false));
+
+    // The whole of a drag is one change to take back.
+    assert_eq!(b.editor.undone.len(), steps + 1);
+    b.send(Msg::Undo);
+    assert_eq!(b.editor.colour(4), was);
+    // A slider moved puts the ring where the colour now is.
+    b.send(Msg::Saturation(1.0));
+    b.send(Msg::Lightness(0.5));
+    assert_eq!(b.editor.shade, (1.0, 1.0));
+}
+
+/// A spot of the window as a click reads it: all one colour but for some
+/// pixels that are other ones.
+fn spot(behind: Color, others: &[Color]) -> Vec<[u8; 3]> {
+    let mut spot = vec![[behind.r, behind.g, behind.b]; 81];
+    for (place, other) in others.iter().enumerate() {
+        spot[place * 3 + 1] = [other.r, other.g, other.b];
+    }
+    spot
+}
+
+#[test]
+fn what_a_spot_is_painted_with_is_told_from_its_pixels() {
+    let b = Bench::with("", &[], Some("nord"));
+    let seen = b.editor.seen(None);
+    let half = |over: Color, under: Color| laid_over(Color { a: 128, ..over }, under);
+    let (list, bar, text, dim, accent) = (seen[0], seen[1], seen[2], seen[3], seen[4]);
+
+    // Nothing drawn there: it is what is behind.
+    assert_eq!(painted_with(&spot(list, &[]), &seen), Some(0));
+    assert_eq!(painted_with(&spot(bar, &[]), &seen), Some(1));
+    assert_eq!(painted_with(&spot(seen[5], &[]), &seen), Some(5));
+    // A letter: its edges are part way to its colour, and it is known by
+    // the pixel furthest gone, whatever it is written on.
+    let letter = [half(text, list), text, half(text, list)];
+    assert_eq!(painted_with(&spot(list, &letter), &seen), Some(2));
+    let letter = [half(text, seen[5]), text];
+    assert_eq!(painted_with(&spot(seen[5], &letter), &seen), Some(2));
+    // Dim text is on the way from the list to the text's colour, and is
+    // not taken for it; nor is a thin letter of the text's taken for dim.
+    let letter = [half(dim, list), dim];
+    assert_eq!(painted_with(&spot(list, &letter), &seen), Some(3));
+    let most = laid_over(Color { a: 215, ..text }, list);
+    assert_eq!(painted_with(&spot(list, &[most]), &seen), Some(2));
+    // An icon, a line between panes, a marked name.
+    assert_eq!(
+        painted_with(&spot(list, &[half(accent, list), accent]), &seen),
+        Some(4)
+    );
+    assert_eq!(painted_with(&spot(list, &[seen[8]]), &seen), Some(8));
+    assert_eq!(painted_with(&spot(list, &[seen[6]]), &seen), Some(6));
+    assert_eq!(painted_with(&spot(bar, &[seen[9]]), &seen), Some(9));
+    // What is in no colour of the theme's is given as what it is on.
+    assert_eq!(painted_with(&spot(bar, &[rgb("#19e63c")]), &seen), Some(1));
+    // And a spot that is nothing of the theme's at all is not guessed at.
+    assert_eq!(painted_with(&spot(rgb("#19e63c"), &[]), &seen), None);
+    assert_eq!(painted_with(&[], &seen), None);
+
+    // See-through, the list and the bars are known by what is behind.
+    let mut thin = Bench::with("", &[], Some("nord"));
+    thin.send(Msg::Colour(0));
+    thin.send(Msg::Opacity(0.5));
+    let sky = rgb("#e8875d");
+    let seen = thin.editor.seen(Some(sky));
+    assert_eq!(seen[0], laid_over(thin.editor.colour(0), sky));
+    assert_eq!(seen[1], thin.editor.colour(1));
+    assert_eq!(painted_with(&spot(seen[0], &[]), &seen), Some(0));
+    assert_eq!(painted_with(&spot(seen[0], &[seen[2]]), &seen), Some(2));
+}
+
+#[test]
+fn a_click_on_the_sample_opens_what_is_painted_there() {
+    let mut b = Bench::with("", &[], Some("nord"));
+    b.send(Msg::Tab(Tab::Places));
+    // The window as it would be drawn, all the file list's colour but for
+    // a letter of the dim text's where the click is.
+    let (wide, tall) = (WINDOW.0 as u32, WINDOW.1 as u32);
+    let (list, dim) = (b.editor.colour(0), b.editor.colour(3));
+    let at = Point::new(900.0, 500.0);
+    let mut drawn: Vec<u8> = (0..wide * tall)
+        .flat_map(|_| [list.r, list.g, list.b, 255])
+        .collect();
+    let shot = |drawn: &[u8]| window::Screenshot::new(drawn.to_vec(), Size::new(wide, tall), 1.0);
+
+    // Where the pointer is over the sample is kept as where in the
+    // window that is, for the click to be looked up at.
+    b.send(Msg::Pointed(Point::new(
+        at.x - SAMPLE_AT.0,
+        at.y - SAMPLE_AT.1,
+    )));
+    assert_eq!(b.editor.pointed, Some(at));
+    // In a window this tall the first colours open without scrolling, and
+    // the last ones scroll the page to show their sliders.
+    assert_eq!(b.editor.scrolled_for(0), 0.0);
+    assert!(b.editor.scrolled_for(10) > b.editor.scrolled_for(8));
+
+    // Nothing there but the list: its colour is opened, on its page.
+    b.send(Msg::Picked(shot(&drawn), at));
+    assert_eq!((b.editor.tab, b.editor.open), (Tab::Colours, Some(0)));
+    assert_eq!(b.editor.hex, list.to_string());
+    let _ = b.editor.view();
+
+    // A letter there: the colour it is written in.
+    let first = ((at.y as u32 * wide + at.x as u32 + 1) * 4) as usize;
+    drawn[first..first + 3].copy_from_slice(&[dim.r, dim.g, dim.b]);
+    b.send(Msg::Picked(shot(&drawn), at));
+    assert_eq!(b.editor.open, Some(3));
+    // Clicked again, it stays open.
+    b.send(Msg::Picked(shot(&drawn), at));
+    assert_eq!(b.editor.open, Some(3));
+    // Nothing is changed by looking.
+    assert!(!b.editor.can_undo());
+    assert_eq!(b.editor.draft, b.editor.began);
+
+    // A click with nowhere known to be, or off the picture, does nothing.
+    b.send(Msg::Picked(shot(&drawn), Point::new(-50.0, 90000.0)));
+    assert_eq!(b.editor.open, Some(3));
+    assert_eq!(
+        b.editor.note.text,
+        "Nothing of the theme's is painted just there"
+    );
+}
+
+/// Draws the editor as it stands and gives the picture back, as a click
+/// on the sample is given it, with where each of these texts is drawn.
+fn drawn_with(b: &Bench, name: &str, texts: &[&str]) -> (window::Screenshot, Vec<iced::Rectangle>) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+    fs::create_dir_all(&directory).unwrap();
+    for entry in fs::read_dir(&directory).unwrap().flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file.starts_with(&format!("{name}-")) {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(WINDOW.0, WINDOW.1),
+        b.editor.view(),
+    );
+    // The desk the sample stands on is where clicks are reckoned from.
+    let desk = ui.find(iced_test::selector::id(DESK)).unwrap().bounds();
+    assert!(
+        (desk.x - DESK_AT.0).abs() <= 1.0 && (desk.y - DESK_AT.1).abs() <= 1.0,
+        "{desk:?}"
+    );
+    let places = texts
+        .iter()
+        .map(|text| {
+            ui.find(*text)
+                .unwrap_or_else(|_| panic!("{text} is not drawn"))
+                .bounds()
+        })
+        .collect();
+    let snapshot = ui.snapshot(&b.editor.theme()).unwrap();
+    assert!(snapshot.matches_image(directory.join(name)).unwrap());
+    let file = fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}-"))
+        })
+        .unwrap();
+    let picture = image::open(file.path()).unwrap().to_rgba8();
+    let size = Size::new(picture.width(), picture.height());
+    let scale = picture.width() as f32 / WINDOW.0;
+    (
+        window::Screenshot::new(picture.into_raw(), size, scale),
+        places,
+    )
+}
+
+/// The real thing: the sample drawn, and clicks on parts of it. Run with
+///
+/// ```text
+/// ICED_TEST_BACKEND=tiny-skia cargo test -p dhd -- --ignored picks_colours_off_the_sample
+/// ```
+#[test]
+#[ignore = "draws the window; run it by name"]
+fn picks_colours_off_the_sample() {
+    // On a letter of a text: a little in from where it begins.
+    let on = |place: iced::Rectangle| Point::new(place.x + 3.0, place.center_y());
+    let texts = [
+        "readme.txt",
+        "main.rs",
+        "Modified",
+        "Bookmarks",
+        "stars.json",
+        "nas (smb)",
+        "assets",
+    ];
+    let clicks = |places: &[iced::Rectangle]| {
+        vec![
+            ("a name in the list", on(places[0]), 2),
+            ("the name under the cursor", on(places[1]), 2),
+            (
+                "the row under the cursor",
+                Point::new(places[1].x + 200.0, places[1].center_y()),
+                5,
+            ),
+            ("a heading of the list", on(places[2]), 3),
+            ("a heading of the sidebar", on(places[3]), 3),
+            (
+                "the list, where it is empty",
+                Point::new(places[4].x + 60.0, places[4].y + 150.0),
+                0,
+            ),
+            (
+                "the sidebar, where it is empty",
+                Point::new(places[5].x, places[5].y + 150.0),
+                1,
+            ),
+            (
+                "a folder's icon",
+                Point::new(places[6].x - 17.0, places[6].center_y()),
+                4,
+            ),
+        ]
+    };
+    let mut wrong = Vec::new();
+    let mut tried = |b: &mut Bench, name: &str, also: &[(&str, Point, usize)]| {
+        let (shot, places) = drawn_with(b, name, &texts);
+        let mut all = clicks(&places);
+        all.extend_from_slice(also);
+        for (what, at, colour) in all {
+            b.send(Msg::Colour(9));
+            b.send(Msg::Picked(shot.clone(), at));
+            if b.editor.open != Some(colour) {
+                wrong.push(format!(
+                    "{name}: {what} at {at:?} is {:?}, not {colour}",
+                    b.editor.open
+                ));
+            }
+        }
+    };
+
+    let mut b = Bench::with("", &[], Some("nord"));
+    tried(&mut b, "theme-editor-picked", &[]);
+
+    // As a hand does it: the pointer over a name in the sample, and a
+    // click. The editor is told where, and to look.
+    b.send(Msg::Colour(9));
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(WINDOW.0, WINDOW.1),
+        b.editor.view(),
+    );
+    let name = on(ui.find("readme.txt").unwrap().bounds());
+    ui.point_at(name);
+    let _ = ui.simulate(iced_test::simulator::click());
+    let said: Vec<Msg> = ui.into_messages().collect();
+    assert!(matches!(said.last(), Some(Msg::Pick)), "{said:?}");
+    let Some(Msg::Pointed(from_corner)) = said.iter().find(|msg| matches!(msg, Msg::Pointed(_)))
+    else {
+        panic!("{said:?}");
+    };
+    b.send(Msg::Pointed(*from_corner));
+    let pointed = b.editor.pointed.unwrap();
+    assert!(
+        (pointed.x - name.x).abs() <= 1.0 && (pointed.y - name.y).abs() <= 1.0,
+        "{pointed:?} {name:?}"
+    );
+    let (shot, _) = drawn_with(&b, "theme-editor-picked", &[]);
+    b.send(Msg::Picked(shot, pointed));
+    assert_eq!(b.editor.open, Some(2));
+
+    // And in the square of the colour now open: pressed in its top
+    // corner on the right, the text is the hue itself.
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(WINDOW.0, WINDOW.1),
+        b.editor.view(),
+    );
+    let hue = ui.find("Hue").unwrap().bounds();
+    ui.point_at(Point::new(
+        hue.x + SQUARE.0 - 1.0,
+        hue.y - 7.0 - SQUARE.1 + 1.0,
+    ));
+    let _ = ui.simulate(iced_test::simulator::click());
+    let said: Vec<Msg> = ui.into_messages().collect();
+    assert!(
+        said.iter().any(|msg| matches!(msg, Msg::ShadeHeld(true))),
+        "{said:?}"
+    );
+    for msg in said {
+        b.send(msg);
+    }
+    let (_, saturation, lightness) = to_hsl(b.editor.colour(2));
+    assert!(
+        saturation > 0.97 && (lightness - 0.5).abs() < 0.02,
+        "{saturation} {lightness}"
+    );
+    assert!(!b.editor.shading);
+    let mut light = Bench::with("", &[], Some("solarized-light"));
+    tried(&mut light, "theme-editor-picked-light", &[]);
+
+    // See-through, over the made-up wallpaper: blurred and sharp, and
+    // where the sun is behind the list.
+    let mut thin = Bench::with("", &[], Some("nord"));
+    thin.send(Msg::Colour(1));
+    thin.send(Msg::Opacity(0.6));
+    thin.send(Msg::Colour(0));
+    thin.send(Msg::Opacity(0.7));
+    let size = thin.editor.sample_size();
+    let sun = Point::new(
+        DESK_AT.0 + SUN.0 * (size.width + 2.0 * DESK_EDGE),
+        DESK_AT.1 + SUN.1 * (size.height + 2.0 * DESK_EDGE) + 40.0,
+    );
+    tried(
+        &mut thin,
+        "theme-editor-picked-thin",
+        &[("the list over the sun", sun, 0)],
+    );
+    thin.send(Msg::Blur(false));
+    tried(
+        &mut thin,
+        "theme-editor-picked-sharp",
+        &[("the list over the sun", sun, 0)],
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn the_panel_has_a_page_for_each_kind_of_thing() {
     let mut b = Bench::with("", &[], Some("nord"));
     assert_eq!(b.editor.tab, Tab::Colours);
@@ -703,15 +1095,24 @@ fn closing_with_changes_unsaved_is_said_first() {
 #[test]
 fn colours_too_alike_to_read_are_pointed_out() {
     let mut b = Bench::with("", &[], Some("nord"));
-    assert_eq!(b.editor.hard_to_read(), Vec::<String>::new());
+    let hard = |b: &Bench| -> Vec<String> {
+        let reads = b.editor.reads();
+        reads
+            .iter()
+            .filter(|read| !read.is_enough())
+            .map(Read::title)
+            .collect()
+    };
+    // Every pair is told of, with how well it reads.
+    let reads = b.editor.reads();
+    assert_eq!(reads.len(), 6);
+    assert_eq!(reads[0].title(), "Text on background");
+    assert!((reads[0].ratio - 9.1).abs() < 0.3, "{}", reads[0].ratio);
+    assert_eq!(hard(&b), Vec::<String>::new());
     b.send(Msg::Colour(2));
     b.send(Msg::Hex("#3b4252".to_string()));
-    let said = b.editor.hard_to_read();
-    assert!(
-        said.iter()
-            .any(|line| line.starts_with("Text on background is hard to read")),
-        "{said:?}"
-    );
+    let said = hard(&b);
+    assert!(said.contains(&"Text on background".to_string()), "{said:?}");
     let _ = b.editor.view();
 }
 
@@ -729,9 +1130,7 @@ fn a_colour_can_be_made_see_through() {
     assert_eq!(b.editor.sample.style.background, painted(rgb("#2e3440cc")));
     assert!(b.editor.sample.is_see_through());
     assert_eq!(b.editor.sample.clear_colour(), iced::Color::TRANSPARENT);
-    let said = b.editor.hard_to_read();
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("Part of the window is see-through"));
+    assert!(b.editor.reads().iter().all(Read::is_enough));
     let _ = b.editor.view();
 
     // The other sliders leave it as thin as it was, and typing sets it.
@@ -790,13 +1189,14 @@ fn a_colour_can_be_made_see_through() {
     // Text that is thin is judged over what it is written on: at a third
     // it is hard to read.
     b.send(Msg::Colour(2));
-    assert_eq!(b.editor.hard_to_read().len(), 1);
+    assert!(b.editor.reads().iter().all(Read::is_enough));
     b.send(Msg::Opacity(0.3));
-    let said = b.editor.hard_to_read();
+    let reads = b.editor.reads();
     assert!(
-        said.iter()
-            .any(|line| line.starts_with("Text on background is hard to read")),
-        "{said:?}"
+        reads
+            .iter()
+            .any(|read| read.title() == "Text on background" && !read.is_enough()),
+        "{reads:?}"
     );
     b.send(Msg::Opacity(1.0));
 
@@ -1019,6 +1419,29 @@ fn draws_the_theme_editor() {
     shoot(&moved, "theme-editor-commands-center");
     // The other pages of the panel.
     shoot(&moved, "theme-editor-page-colours");
+    // A colour low in the list, opened: the page scrolled as far as the
+    // editor scrolls it, which is to show all of its card and no further.
+    let small = Msg::Resized(Size::new(README_WINDOW.0, README_WINDOW.1));
+    let mut low = Bench::with("", &[], Some("nord"));
+    low.send(small.clone());
+    low.send(Msg::Colour(10));
+    let scrolled = low.editor.scrolled_for(10);
+    assert!(scrolled > 0.0);
+    shoot_scrolled(&mut low, "theme-editor-page-colours-low", scrolled);
+    let mut said = Bench::with("", &[], Some("nord"));
+    said.send(small);
+    said.send(Msg::Save);
+    said.send(Msg::Colour(7));
+    let scrolled = said.editor.scrolled_for(7);
+    shoot_scrolled(&mut said, "theme-editor-page-colours-said", scrolled);
+    // All of that page, in a window tall enough for it: a colour open,
+    // one pair hard to read, and part of the window see-through.
+    let mut tall = Bench::with("", &[], Some("nord"));
+    tall.send(Msg::Colour(3));
+    tall.send(Msg::Lightness(0.36));
+    tall.send(Msg::Colour(0));
+    tall.send(Msg::Opacity(0.8));
+    shoot_at(&tall, "theme-editor-page-colours-whole", 1400.0);
     moved.send(Msg::Tab(Tab::Places));
     shoot(&moved, "theme-editor-page-places");
     moved.send(Msg::Tab(Tab::Shape));
