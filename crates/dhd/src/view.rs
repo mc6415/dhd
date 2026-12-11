@@ -876,10 +876,7 @@ impl App {
             .map(|(_, _, message)| message.clone())
             .expect("a question has answers");
         let last = answers.len() - 1;
-        let mut buttons = Row::new()
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(Space::new().width(Length::Fill));
+        let mut buttons = Row::new().spacing(8).align_y(Alignment::Center);
         for (index, (label, key, message)) in answers.into_iter().enumerate() {
             let states = when(index == last, &["primary"]);
             let (idle, hover) = self.pressable(&dialog, "button", states);
@@ -916,7 +913,7 @@ impl App {
                 self.words(&look, about).wrapping(text::Wrapping::Word),
                 container(self.words(&note, detail)).clip(true),
                 Space::new().height(6),
-                buttons,
+                answer_lines(buttons),
             ]
             .spacing(10),
         )
@@ -1034,10 +1031,7 @@ impl App {
             Message::OutputClose,
             true,
         ));
-        let mut buttons = Row::new()
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(Space::new().width(Length::Fill));
+        let mut buttons = Row::new().spacing(8).align_y(Alignment::Center);
         for (label, key, message, primary) in answers {
             let states = when(primary, &["primary"]);
             let (idle, hover) = self.pressable(&dialog, "button", states);
@@ -1068,7 +1062,7 @@ impl App {
             );
         }
 
-        let panel = container(column![heading, said, buttons].spacing(14))
+        let panel = container(column![heading, said, answer_lines(buttons)].spacing(14))
             .width(Length::Fill)
             .max_width(OUTPUT_WIDTH)
             .max_height(OUTPUT_HEIGHT)
@@ -3512,6 +3506,21 @@ fn when<'a>(on: bool, states: &'a [&'a str]) -> &'a [&'a str] {
 }
 
 /// A part that holds others, as a container draws it.
+/// The buttons at the foot of a panel, against its right edge. Those that
+/// do not fit on one line go on to another, so that none is squeezed out
+/// of sight: the last, which `enter` or `esc` presses, least of all.
+fn answer_lines<'a>(buttons: Row<'a, Message>) -> Element<'a, Message> {
+    container(
+        buttons
+            .wrap()
+            .vertical_spacing(8)
+            .align_x(iced::alignment::Horizontal::Right),
+    )
+    .width(Length::Fill)
+    .align_x(Alignment::End)
+    .into()
+}
+
 fn panel(look: &Part) -> container::Style {
     container::Style {
         background: look.fill(),

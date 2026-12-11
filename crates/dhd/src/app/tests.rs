@@ -10463,6 +10463,24 @@ fn renders_the_output_of_a_plugins_program() {
     h.send(Message::PromptSubmit);
     h.until_ended(1);
     shoot_sized(&h, "output-short", README_WINDOW);
+    // In a window too narrow for its buttons in one line, they take two,
+    // and the last of them is not squeezed out of sight.
+    h.send(Message::Resized(iced::Size::new(520.0, 600.0)));
+    shoot_sized(&h, "output-narrow", (520.0, 600.0));
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(520.0, 600.0),
+        h.app.view(),
+    );
+    let first = ui.find("Ask more").unwrap().bounds();
+    let last = ui.find("Close").unwrap().bounds();
+    assert!(last.y > first.y + first.height, "{first:?} {last:?}");
+    assert!(last.width > 30.0 && last.x + last.width < 520.0, "{last:?}");
+    drop(ui);
+    h.send(Message::Resized(iced::Size::new(
+        README_WINDOW.0,
+        README_WINDOW.1,
+    )));
 
     // One still being written, and long enough to scroll.
     h.keys("esc g a");

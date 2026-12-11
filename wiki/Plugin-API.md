@@ -755,7 +755,8 @@ dhd.show(job)
 ```
 
 Puts the output of a job on show: over the window, with its title, how it is doing, the text,
-and its keys as buttons. It works for a job that has ended too. DHD keeps the output of the
+and its keys as buttons, on a second line where one is too short for them all. It works for
+a job that has ended too. DHD keeps the output of the
 last twelve that ended; of an older one it says "that is no longer kept". Like the other
 requests, it is done when the command ends.
 
