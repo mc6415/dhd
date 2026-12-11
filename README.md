@@ -228,10 +228,11 @@ keymap. Press a prefix key such as `g` and wait a moment to see what can follow 
 
 `dhd-theme` (or `dhd --theme-editor`) opens the theme editor: the colours with an opacity
 for each, the font and sizes, and where the key hints and the command palette come up, on
-one side; a sample window wearing them on the other. Or write one by hand.
+one side; a sample window wearing them on the other. Any change can be taken back
+(`ctrl+z`). Or write one by hand.
 
 <p align="center">
-  <img src="assets/screenshots/editor.png" alt="The theme editor: a list of the theme's colours on the left with the accent colour open, showing a hex box and sliders for hue, saturation, lightness and opacity; on the right a sample DHD window in those colours, with two files marked and a search lit">
+  <img src="assets/screenshots/editor.png" alt="The theme editor: on the left the theme's name with buttons to save and undo, three pages of controls, and the list of colours with the accent colour open, showing a hex box and labelled sliders for hue, saturation, lightness and opacity; on the right a sample DHD window in those colours, with two files marked and a search lit">
 </p>
 
 <table>

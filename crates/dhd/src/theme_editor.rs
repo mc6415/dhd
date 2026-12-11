@@ -16,10 +16,12 @@ mod tests;
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dhd_config::draft::{self, Draft};
 use dhd_config::themes::{self, COLORS};
 use dhd_config::{Color, Config, Place};
+use iced::overlay::menu;
 use iced::widget::{
     Column, Row, Space, button, checkbox, column, combo_box, container, pick_list, row, scrollable,
     slider, stack, text, text_input, themer,
@@ -36,7 +38,7 @@ use sample::{Scene, WORN};
 /// The size the editor's window opens at.
 const WINDOW: (f32, f32) = (1560.0, 900.0);
 /// How wide the panel of controls is.
-const PANEL: f32 = 352.0;
+const PANEL: f32 = 380.0;
 /// The room around the sample window.
 const GAP: f32 = 18.0;
 /// How much of the desk shows around the sample window: where a made-up
@@ -44,6 +46,13 @@ const GAP: f32 = 18.0;
 const DESK_EDGE: f32 = 16.0;
 /// How tall the two rows of scene buttons are, with the room over them.
 const SCENES: f32 = 84.0;
+/// How many changes can be taken back.
+const MOST_UNDONE: usize = 200;
+/// Changes to the same thing that follow each other this closely are one
+/// change to take back: a slider being dragged, a name being typed.
+const SAME_EDIT: Duration = Duration::from_millis(800);
+/// How wide the names of the settings are, so that their controls line up.
+const LABEL: f32 = 96.0;
 /// How many fonts the list to choose from shows at once, and how tall
 /// each is in it: the rest are scrolled to, or typed for.
 const FONTS_SHOWN: usize = 10;
@@ -56,6 +65,8 @@ mod chrome {
 
     pub const DESK: Color = Color::from_rgb8(0x0d, 0x10, 0x14);
     pub const PANEL: Color = Color::from_rgb8(0x17, 0x1c, 0x22);
+    /// Behind what is typed in or chosen from.
+    pub const FIELD: Color = Color::from_rgb8(0x10, 0x14, 0x19);
     pub const RAISED: Color = Color::from_rgb8(0x22, 0x29, 0x32);
     pub const TEXT: Color = Color::from_rgb8(0xd7, 0xdd, 0xe5);
     pub const MUTED: Color = Color::from_rgb8(0x8a, 0x95, 0xa3);
@@ -130,6 +141,51 @@ pub enum Setting {
     Icons,
 }
 
+/// The pages of the panel: a theme is too much to have on show at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Colours,
+    Shape,
+    Places,
+}
+
+impl Tab {
+    const ALL: [(Tab, &'static str); 3] = [
+        (Tab::Colours, "Colours"),
+        (Tab::Shape, "Text and shape"),
+        (Tab::Places, "Placement"),
+    ];
+}
+
+/// What a change is a change to, for taking it back: changes to the same
+/// thing one after another are taken back together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edit {
+    Colour(usize),
+    Size(Setting),
+    Font,
+    /// Done in one go: a box ticked, a thing chosen.
+    Once,
+}
+
+fn edit_of(message: &Msg, open: Option<usize>) -> Option<Edit> {
+    match message {
+        Msg::Hue(_) | Msg::Saturation(_) | Msg::Lightness(_) | Msg::Opacity(_) | Msg::Hex(_) => {
+            open.map(Edit::Colour)
+        }
+        Msg::Size(setting, _) => Some(Edit::Size(*setting)),
+        Msg::FontTyped(_) => Some(Edit::Font),
+        Msg::Unset(_)
+        | Msg::Reset(_)
+        | Msg::Chosen(..)
+        | Msg::Own(..)
+        | Msg::Blur(_)
+        | Msg::Place(..)
+        | Msg::OwnPlace(..) => Some(Edit::Once),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     /// From the sample window's own work, for the sample of this number.
@@ -154,6 +210,13 @@ pub enum Msg {
     Hex(String),
     /// Leave a colour out of the theme.
     Unset(usize),
+    /// Put a colour back as it was when the theme was opened or saved.
+    Reset(usize),
+    /// Turn to another page of the panel.
+    Tab(Tab),
+    /// Take the last change back, and make it again.
+    Undo,
+    Redo,
     FontTyped(String),
     /// What is typed over the list of fonts, to narrow it down.
     FontSought(String),
@@ -232,6 +295,17 @@ pub struct Editor {
     fonts: combo_box::State<String>,
     /// What is typed over that list to narrow it down.
     font_sought: String,
+    /// The page of the panel that is showing.
+    pub(crate) tab: Tab,
+    /// The draft as it was opened or last saved: what a colour is put
+    /// back to.
+    began: Draft,
+    /// The drafts before each change, to take changes back; and the ones
+    /// taken back, to make them again.
+    undone: Vec<Draft>,
+    redone: Vec<Draft>,
+    /// What was last changed, and when.
+    last_edit: Option<(Edit, Instant)>,
     pub(crate) scene: Scene,
     pub(crate) sample: App,
     /// The number of the sample window there is now. Work begun for an
@@ -532,6 +606,11 @@ impl Editor {
             font: opened.draft.font.clone().unwrap_or_default(),
             fonts: combo_box::State::new(setup.fonts.clone()),
             font_sought: String::new(),
+            tab: Tab::Colours,
+            began: opened.draft.clone(),
+            undone: Vec::new(),
+            redone: Vec::new(),
+            last_edit: None,
             draft: opened.draft,
             may_replace: None,
             shown: dhd_config::Theme::default(),
@@ -710,7 +789,11 @@ impl Editor {
                 self.name = opened.name.clone();
                 self.kept = opened.ours.then(|| (opened.name, opened.draft.clone()));
                 self.font = opened.draft.font.clone().unwrap_or_default();
+                self.began = opened.draft.clone();
                 self.draft = opened.draft;
+                self.undone.clear();
+                self.redone.clear();
+                self.last_edit = None;
                 self.open = None;
                 self.note = Note::default();
                 self.changed();
@@ -759,6 +842,7 @@ impl Editor {
             .and_then(|()| write_whole(&file, &self.draft.css(None)))
             .map_err(|error| Note::error(format!("Could not save {}: {error}", file.display())))?;
         self.kept = Some((name.clone(), self.draft.clone()));
+        self.began = self.draft.clone();
         self.may_replace = None;
         self.closing = false;
         self.edited = false;
@@ -791,7 +875,87 @@ impl Editor {
     }
 
     pub fn update(&mut self, message: Msg) -> Task<Msg> {
+        let edit = edit_of(&message, self.open);
+        let before = edit.map(|_| self.draft.clone());
+        let task = self.handle(message);
+        if let (Some(edit), Some(before)) = (edit, before)
+            && before != self.draft
+        {
+            let now = Instant::now();
+            let goes_on = edit != Edit::Once
+                && self
+                    .last_edit
+                    .is_some_and(|(last, at)| last == edit && now.duration_since(at) < SAME_EDIT);
+            if !goes_on {
+                self.undone.push(before);
+                if self.undone.len() > MOST_UNDONE {
+                    self.undone.remove(0);
+                }
+            }
+            self.redone.clear();
+            self.last_edit = Some((edit, now));
+        }
+        task
+    }
+
+    /// After the draft was put back to an earlier one, or on to a later.
+    fn restored(&mut self) {
+        self.font = self.draft.font.clone().unwrap_or_default();
+        self.last_edit = None;
+        self.changed();
+        if let Some(index) = self.open {
+            self.tune_to(index);
+        }
+    }
+
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undone.is_empty()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redone.is_empty()
+    }
+
+    fn handle(&mut self, message: Msg) -> Task<Msg> {
         match message {
+            Msg::Tab(tab) => {
+                self.tab = tab;
+                Task::none()
+            }
+            Msg::Undo => {
+                match self.undone.pop() {
+                    Some(earlier) => {
+                        let later = std::mem::replace(&mut self.draft, earlier);
+                        self.redone.push(later);
+                        self.restored();
+                        self.note = Note::default();
+                    }
+                    None => self.note = Note::info("Nothing to take back"),
+                }
+                Task::none()
+            }
+            Msg::Redo => {
+                match self.redone.pop() {
+                    Some(later) => {
+                        let earlier = std::mem::replace(&mut self.draft, later);
+                        self.undone.push(earlier);
+                        self.restored();
+                        self.note = Note::default();
+                    }
+                    None => self.note = Note::info("Nothing to make again"),
+                }
+                Task::none()
+            }
+            Msg::Reset(index) => {
+                if index < COLORS.len() {
+                    self.draft.colors[index] = self.began.colors[index];
+                    self.changed();
+                    if self.open == Some(index) {
+                        self.tune_to(index);
+                    }
+                }
+                Task::none()
+            }
             Msg::Sample(generation, message) => {
                 if generation != self.generation {
                     return Task::none();
@@ -824,6 +988,8 @@ impl Editor {
                 Task::none()
             }
             Msg::Colour(index) => {
+                // The sliders begin a change of their own each time.
+                self.last_edit = None;
                 if self.open == Some(index) {
                     self.open = None;
                 } else if index < COLORS.len() {
@@ -995,13 +1161,34 @@ impl Editor {
     // --- The window -------------------------------------------------------
 
     pub fn view(&self) -> Element<'_, Msg> {
-        let panel = container(scrollable(self.controls()).height(Length::Fill))
-            .width(PANEL)
-            .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(chrome::PANEL.into()),
+        let page = match self.tab {
+            Tab::Colours => self.colours_page(),
+            Tab::Shape => self.shape_page(),
+            Tab::Places => self.places_page(),
+        };
+        let rule = || {
+            container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style {
+                background: Some(chrome::BORDER.into()),
                 ..container::Style::default()
-            });
+            })
+        };
+        // What is always wanted stays put; only the page under it scrolls.
+        let panel = container(column![
+            self.header(),
+            rule(),
+            container(self.tabs()).padding([10, 16]),
+            scrollable(page)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().width(6).scroller_width(6),
+                ))
+                .height(Length::Fill),
+        ])
+        .width(PANEL)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(chrome::PANEL.into()),
+            ..container::Style::default()
+        });
         let line =
             container(Space::new().width(1).height(Length::Fill)).style(|_| container::Style {
                 background: Some(chrome::BORDER.into()),
@@ -1107,110 +1294,184 @@ impl Editor {
     fn scenes(&self) -> Element<'_, Msg> {
         let half = Scene::ALL.len() / 2;
         let line = |scenes: &[Scene]| {
-            let mut line = Row::new().spacing(6);
+            let mut line = Row::new().spacing(4);
             for scene in scenes {
-                let chosen = *scene == self.scene;
-                line = line.push(
-                    button(text(scene.title()).size(13).center().width(Length::Fill))
-                        .width(Length::FillPortion(1))
-                        .padding([5, 4])
-                        .style(move |_, status| flat_button(chosen, status))
-                        .on_press(Msg::Show(*scene)),
-                );
+                line = line.push(segment(
+                    scene.title(),
+                    *scene == self.scene,
+                    Msg::Show(*scene),
+                ));
             }
             line
         };
-        column![line(&Scene::ALL[..half]), line(&Scene::ALL[half..])]
-            .spacing(6)
-            .height(SCENES - GAP)
-            .into()
+        tray(
+            column![line(&Scene::ALL[..half]), line(&Scene::ALL[half..])]
+                .spacing(4)
+                .into(),
+        )
     }
 
-    /// The panel: the theme's name, its colours, its sizes.
-    fn controls(&self) -> Element<'_, Msg> {
-        let small = |words: String| text(words).size(12).color(chrome::MUTED);
-        let mut panel = Column::new().spacing(8).padding(16).width(Length::Fill);
+    /// The pages of the panel, to turn to.
+    fn tabs(&self) -> Element<'_, Msg> {
+        let mut line = Row::new().spacing(4);
+        for (tab, title) in Tab::ALL {
+            line = line.push(segment(title, tab == self.tab, Msg::Tab(tab)));
+        }
+        tray(line.into())
+    }
 
-        panel = panel.push(heading("Theme"));
-        panel = panel.push(labelled(
-            "Begin from",
-            pick_list(self.listed.clone(), Some(self.from.clone()), Msg::From)
-                .width(Length::Fill)
-                .text_size(14)
-                .into(),
-        ));
-        panel = panel.push(labelled(
-            "Save as",
+    /// The top of the panel, which stays put: the theme's name, where it
+    /// began, saving it, and taking changes back.
+    fn header(&self) -> Element<'_, Msg> {
+        let saved = if self.is_changed() {
+            text("not saved").size(12).color(chrome::WARNING)
+        } else {
+            text("saved").size(12).color(chrome::MUTED)
+        };
+        let mut header = Column::new().spacing(10).padding(16).width(Length::Fill);
+        header = header.push(
+            row![heading("Theme"), Space::new().width(Length::Fill), saved]
+                .align_y(Alignment::Center),
+        );
+        header = header.push(labelled(
+            "Name",
             text_input("a name for it", &self.name)
                 .on_input(Msg::Name)
                 .on_submit(Msg::Save)
                 .size(14)
+                .padding([6, 9])
+                .style(field)
                 .into(),
         ));
-        panel = panel.push(
+        header = header.push(labelled(
+            "Begin from",
+            pick_list(self.listed.clone(), Some(self.from.clone()), Msg::From)
+                .width(Length::Fill)
+                .text_size(14)
+                .padding([6, 9])
+                .style(chooser)
+                .menu_style(menu_look)
+                .into(),
+        ));
+        let quiet_button = |words: &'static str, message: Option<Msg>| {
+            button(text(words).size(13))
+                .padding([6, 11])
+                .style(quiet)
+                .on_press_maybe(message)
+        };
+        header = header.push(
             row![
-                button(text("Save").size(14))
+                button(text("Save").size(13))
                     .padding([6, 14])
+                    .style(primary)
                     .on_press(Msg::Save),
-                button(text("Save and use").size(14))
-                    .padding([6, 14])
-                    .style(button::secondary)
-                    .on_press(Msg::Use),
+                quiet_button("Save and use", Some(Msg::Use)),
+                Space::new().width(Length::Fill),
+                quiet_button("Undo", self.can_undo().then_some(Msg::Undo)),
+                quiet_button("Redo", self.can_redo().then_some(Msg::Redo)),
             ]
-            .spacing(8),
+            .spacing(6)
+            .align_y(Alignment::Center),
         );
         if !self.note.text.is_empty() {
-            panel = panel.push(text(&self.note.text).size(13).color(if self.note.is_error {
+            header = header.push(text(&self.note.text).size(13).color(if self.note.is_error {
                 chrome::DANGER
             } else {
                 chrome::ACCENT
             }));
         }
         if let Some(complaint) = &self.complaint {
-            panel = panel.push(text(complaint).size(13).color(chrome::DANGER));
+            header = header.push(text(complaint).size(13).color(chrome::DANGER));
         }
+        header.into()
+    }
+
+    /// What the user's config has taken out of a theme's hands, said at
+    /// the foot of each page.
+    fn pinned_note(&self) -> Option<Element<'_, Msg>> {
+        (!self.pinned.is_empty()).then(|| {
+            small(format!(
+                "Your config sets {} itself under [theme]. In DHD that stays as the \
+                 config has it, whatever a theme says.",
+                self.pinned.join(", ")
+            ))
+            .into()
+        })
+    }
+
+    /// The page of colours: each with what it is for, and the one that is
+    /// open with its sliders under it.
+    fn colours_page(&self) -> Element<'_, Msg> {
+        let mut page = Column::new()
+            .spacing(10)
+            .padding(iced::Padding {
+                top: 2.0,
+                right: 16.0,
+                bottom: 16.0,
+                left: 16.0,
+            })
+            .width(Length::Fill);
         if let Some(import) = &self.draft.import {
-            panel = panel.push(small(format!(
+            page = page.push(small(format!(
                 "Builds on {import}, which has rules of its own. What is not set here is \
                  as that file has it."
             )));
         }
-        if !self.pinned.is_empty() {
-            panel = panel.push(small(format!(
-                "Your config sets {} itself under [theme]. In DHD that stays as the \
-                 config has it, whatever a theme says.",
-                self.pinned.join(", ")
-            )));
-        }
-
-        panel = panel.push(Space::new().height(6));
-        panel = panel.push(heading("Colours"));
+        let mut colours = Column::new().spacing(2).width(Length::Fill);
         for index in 0..COLORS.len() {
-            panel = panel.push(self.colour_row(index));
-            if self.open == Some(index) {
-                panel = panel.push(self.tuner(index));
-            }
+            colours = colours.push(if self.open == Some(index) {
+                // The open colour and its sliders are one card.
+                container(column![self.colour_row(index), self.tuner(index)])
+                    .width(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(chrome::RAISED.into()),
+                        border: Border {
+                            radius: 8.0.into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    })
+                    .into()
+            } else {
+                self.colour_row(index)
+            });
         }
+        page = page.push(colours);
         for warning in self.hard_to_read() {
-            panel = panel.push(text(warning).size(12).color(chrome::WARNING));
+            page = page.push(text(warning).size(12).color(chrome::WARNING));
         }
-        panel = panel.push(
+        page = page.push(
             checkbox(self.shown.blur)
                 .label("Blur what shows through the window")
                 .size(16)
                 .text_size(13)
+                .style(tick)
                 .on_toggle(Msg::Blur),
         );
         if !self.sample.is_see_through() {
-            panel = panel.push(small(
+            page = page.push(small(
                 "Nothing shows through yet: lower the opacity of the background or the surface."
                     .to_string(),
             ));
         }
+        if let Some(note) = self.pinned_note() {
+            page = page.push(note);
+        }
+        page.into()
+    }
 
-        panel = panel.push(Space::new().height(6));
-        panel = panel.push(heading("Text and shape"));
-        panel = panel.push(small(
+    /// The page of the font, the sizes, the colours for code and the icons.
+    fn shape_page(&self) -> Element<'_, Msg> {
+        let mut page = Column::new()
+            .spacing(12)
+            .padding(iced::Padding {
+                top: 2.0,
+                right: 16.0,
+                bottom: 16.0,
+                left: 16.0,
+            })
+            .width(Length::Fill);
+        page = page.push(small(
             "Ticked, the theme sets it. Unticked, it is left to the config.".to_string(),
         ));
         let draft = &self.draft;
@@ -1221,7 +1482,7 @@ impl Editor {
         } else {
             &shown.font
         };
-        panel = panel.push(self.setting(
+        page = page.push(self.setting(
             Setting::Font,
             "Font",
             draft.font.is_some(),
@@ -1229,6 +1490,8 @@ impl Editor {
                 text_input(font_used, &self.font)
                     .on_input(Msg::FontTyped)
                     .size(14)
+                    .padding([6, 9])
+                    .style(field)
                     .into()
             } else {
                 // A list to choose from, which typing narrows down: there
@@ -1254,13 +1517,16 @@ impl Editor {
                     side: text_input::Side::Right,
                 })
                 .size(14.0)
+                .padding([6, 9])
+                .input_style(field)
+                .menu_style(menu_look)
                 .into()
             },
         ));
         if let Some(missing) = self.font_missing() {
-            panel = panel.push(text(missing).size(12).color(chrome::WARNING));
+            page = page.push(text(missing).size(12).color(chrome::WARNING));
         }
-        panel = panel.push(self.sized(
+        page = page.push(self.sized(
             Setting::FontSize,
             "Text size",
             draft.font_size,
@@ -1268,7 +1534,7 @@ impl Editor {
             (8.0, 28.0),
             0.5,
         ));
-        panel = panel.push(self.sized(
+        page = page.push(self.sized(
             Setting::RowHeight,
             "Row height",
             draft.row_height,
@@ -1276,7 +1542,7 @@ impl Editor {
             (16.0, 60.0),
             1.0,
         ));
-        panel = panel.push(self.sized(
+        page = page.push(self.sized(
             Setting::Radius,
             "Corners",
             draft.radius,
@@ -1289,7 +1555,7 @@ impl Editor {
             .iter()
             .find(|name| name.eq_ignore_ascii_case(&shown.syntax))
             .cloned();
-        panel = panel.push(
+        page = page.push(
             self.setting(
                 Setting::Syntax,
                 "Code colours",
@@ -1299,6 +1565,9 @@ impl Editor {
                 })
                 .width(Length::Fill)
                 .text_size(14)
+                .padding([6, 9])
+                .style(chooser)
+                .menu_style(menu_look)
                 .into(),
             ),
         );
@@ -1306,7 +1575,7 @@ impl Editor {
         if !icons.contains(&shown.icons) {
             icons.push(shown.icons.clone());
         }
-        panel = panel.push(
+        page = page.push(
             self.setting(
                 Setting::Icons,
                 "Icons",
@@ -1316,19 +1585,41 @@ impl Editor {
                 })
                 .width(Length::Fill)
                 .text_size(14)
+                .padding([6, 9])
+                .style(chooser)
+                .menu_style(menu_look)
                 .into(),
             ),
         );
+        if let Some(note) = self.pinned_note() {
+            page = page.push(note);
+        }
+        page.into()
+    }
 
-        panel = panel.push(Space::new().height(6));
-        panel = panel.push(heading("Where things come up"));
-        panel = panel.push(small(
-            "Click a place in the little window. Ticked, the theme says where.".to_string(),
+    /// The page of where the things that float come up.
+    fn places_page(&self) -> Element<'_, Msg> {
+        let mut page = Column::new()
+            .spacing(14)
+            .padding(iced::Padding {
+                top: 2.0,
+                right: 16.0,
+                bottom: 16.0,
+                left: 16.0,
+            })
+            .width(Length::Fill);
+        page = page.push(small(
+            "Click a place in the little window, and the sample shows it there. Ticked, \
+             the theme says where; unticked, it is left to the config."
+                .to_string(),
         ));
         for index in 0..PLACED_NAMES.len() {
-            panel = panel.push(self.placing(index));
+            page = page.push(self.placing(index));
         }
-        panel.into()
+        if let Some(note) = self.pinned_note() {
+            page = page.push(note);
+        }
+        page.into()
     }
 
     /// How many of the fonts fit what is typed over their list, as the
@@ -1365,15 +1656,15 @@ impl Editor {
     /// nine places to click for where it comes up.
     fn placing(&self, index: usize) -> Element<'_, Msg> {
         let now = places(&self.shown)[index];
-        let mut pad = Column::new().spacing(2);
+        let mut pad = Column::new().spacing(3);
         for line in Place::ALL.chunks(3) {
-            let mut cells = Row::new().spacing(2);
+            let mut cells = Row::new().spacing(3);
             for place in line {
                 let chosen = *place == now;
                 cells = cells.push(
                     button(Space::new())
-                        .width(26)
-                        .height(16)
+                        .width(32)
+                        .height(19)
                         .padding(0)
                         .style(move |_, status| {
                             let hovered =
@@ -1401,19 +1692,21 @@ impl Editor {
             }
             pad = pad.push(cells);
         }
-        let pad = container(pad).padding(3).style(|_| container::Style {
+        let pad = container(pad).padding(4).style(|_| container::Style {
+            background: Some(chrome::FIELD.into()),
             border: Border {
                 color: chrome::BORDER,
                 width: 1.0,
-                radius: 5.0.into(),
+                radius: 6.0.into(),
             },
             ..container::Style::default()
         });
         row![
             checkbox(self.draft.places[index].is_some())
                 .on_toggle(move |own| Msg::OwnPlace(index, own))
-                .size(16),
-            text(PLACED_NAMES[index].0).size(14).width(92),
+                .size(16)
+                .style(tick),
+            text(PLACED_NAMES[index].0).size(14).width(LABEL),
             pad,
             text(now.name()).size(13).color(chrome::MUTED),
         ]
@@ -1429,12 +1722,12 @@ impl Editor {
         let own = self.draft.colors[index].is_some();
         let open = self.open == Some(index);
         let swatch =
-            container(Space::new().width(24).height(24)).style(move |_| container::Style {
+            container(Space::new().width(26).height(26)).style(move |_| container::Style {
                 background: Some(paint(colour).into()),
                 border: Border {
                     color: chrome::BORDER,
                     width: 1.0,
-                    radius: 5.0.into(),
+                    radius: 7.0.into(),
                 },
                 ..container::Style::default()
             });
@@ -1464,12 +1757,25 @@ impl Editor {
         )
         .width(Length::Fill)
         .padding([5, 8])
-        .style(move |_, status| flat_button(open, status))
+        .style(move |_, status| {
+            // Open, it is the head of the card its sliders are in.
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: (hovered && !open).then(|| chrome::RAISED.into()),
+                text_color: chrome::TEXT,
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }
+        })
         .on_press(Msg::Colour(index))
         .into()
     }
 
-    /// The open colour's hex field and its three sliders.
+    /// The open colour's hex field and its sliders, each with what it is
+    /// and what it stands at.
     fn tuner(&self, index: usize) -> Element<'_, Msg> {
         let (hue, saturation, lightness) = self.hsl;
         let colour = self.colour(index);
@@ -1496,75 +1802,106 @@ impl Editor {
                 (part, at((part * 360.0, 1.0, 0.5)))
             })
             .collect();
+        let small_button = |words: &'static str, message: Msg| {
+            button(text(words).size(12))
+                .padding([4, 9])
+                .style(quiet)
+                .on_press(message)
+        };
         let mut top = row![
             text_input("#rrggbb", &self.hex)
                 .on_input(Msg::Hex)
                 .font(Font::MONOSPACE)
                 .size(13)
-                .width(112),
+                .padding([5, 8])
+                .width(104)
+                .style(field),
             Space::new().width(Length::Fill),
         ]
+        .spacing(6)
         .align_y(Alignment::Center);
+        // Back to how it was when the theme was opened or last saved.
+        if self.draft.colors[index] != self.began.colors[index] {
+            top = top.push(small_button("Reset", Msg::Reset(index)));
+        }
         if self.can_unset(index) && self.draft.colors[index].is_some() {
             let words = if self.draft.import.is_some() {
                 "As it builds on"
             } else {
                 "Work it out"
             };
-            top = top.push(
-                button(text(words).size(12))
-                    .padding([4, 10])
-                    .style(button::secondary)
-                    .on_press(Msg::Unset(index)),
-            );
+            top = top.push(small_button(words, Msg::Unset(index)));
+        }
+        fn slide<'a>(
+            name: &'static str,
+            stands_at: String,
+            strip: Element<'a, Msg>,
+        ) -> Row<'a, Msg> {
+            row![
+                text(name).size(12).color(chrome::MUTED).width(64),
+                strip,
+                text(stands_at)
+                    .size(12)
+                    .font(Font::MONOSPACE)
+                    .color(chrome::TEXT)
+                    .width(36)
+                    .align_x(Alignment::End),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
         }
         container(
             column![
                 top,
-                strip(
-                    across(&hues),
-                    slider(0.0..=360.0, hue, Msg::Hue).step(1.0_f32)
+                slide(
+                    "Hue",
+                    format!("{hue:.0}°"),
+                    strip(
+                        across(&hues),
+                        slider(0.0..=360.0, hue, Msg::Hue).step(1.0_f32)
+                    ),
                 ),
-                strip(
-                    across(&[
-                        (0.0, at((hue, 0.0, lightness))),
-                        (1.0, at((hue, 1.0, lightness))),
-                    ]),
-                    slider(0.0..=1.0, saturation, Msg::Saturation).step(0.005_f32),
+                slide(
+                    "Saturation",
+                    format!("{:.0}%", saturation * 100.0),
+                    strip(
+                        across(&[
+                            (0.0, at((hue, 0.0, lightness))),
+                            (1.0, at((hue, 1.0, lightness))),
+                        ]),
+                        slider(0.0..=1.0, saturation, Msg::Saturation).step(0.005_f32),
+                    ),
                 ),
-                strip(
-                    across(&[
-                        (0.0, iced::Color::BLACK),
-                        (0.5, at((hue, saturation, 0.5))),
-                        (1.0, iced::Color::WHITE),
-                    ]),
-                    slider(0.0..=1.0, lightness, Msg::Lightness).step(0.005_f32),
+                slide(
+                    "Lightness",
+                    format!("{:.0}%", lightness * 100.0),
+                    strip(
+                        across(&[
+                            (0.0, iced::Color::BLACK),
+                            (0.5, at((hue, saturation, 0.5))),
+                            (1.0, iced::Color::WHITE),
+                        ]),
+                        slider(0.0..=1.0, lightness, Msg::Lightness).step(0.005_f32),
+                    ),
                 ),
-                row![
-                    text("Opacity").size(12).color(chrome::MUTED),
-                    Space::new().width(Length::Fill),
-                    text(format!("{:.0}%", opacity * 100.0))
-                        .size(12)
-                        .font(Font::MONOSPACE)
-                        .color(chrome::MUTED),
-                ],
-                strip(
-                    across(&[(0.0, clear), (1.0, solid)]),
-                    slider(0.0..=1.0, opacity, Msg::Opacity).step(0.01_f32),
+                slide(
+                    "Opacity",
+                    format!("{:.0}%", opacity * 100.0),
+                    strip(
+                        across(&[(0.0, clear), (1.0, solid)]),
+                        slider(0.0..=1.0, opacity, Msg::Opacity).step(0.01_f32),
+                    ),
                 ),
             ]
-            .spacing(8),
+            .spacing(7),
         )
-        .padding([8, 10])
-        .width(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(chrome::RAISED.into()),
-            border: Border {
-                radius: 6.0.into(),
-                ..Border::default()
-            },
-            ..container::Style::default()
+        .padding(iced::Padding {
+            top: 4.0,
+            right: 10.0,
+            bottom: 10.0,
+            left: 10.0,
         })
+        .width(Length::Fill)
         .into()
     }
 
@@ -1579,8 +1916,9 @@ impl Editor {
         row![
             checkbox(own)
                 .on_toggle(move |own| Msg::Own(setting, own))
-                .size(16),
-            text(label).size(14).width(92),
+                .size(16)
+                .style(tick),
+            text(label).size(14).width(LABEL),
             control,
         ]
         .spacing(8)
@@ -1605,7 +1943,9 @@ impl Editor {
             label,
             own.is_some(),
             row![
-                slider(range, shown, move |size| Msg::Size(setting, size)).step(step),
+                slider(range, shown, move |size| Msg::Size(setting, size))
+                    .step(step)
+                    .style(rail),
                 text(format!("{shown}"))
                     .size(13)
                     .font(Font::MONOSPACE)
@@ -1679,11 +2019,235 @@ fn heading<'a>(words: &'a str) -> Element<'a, Msg> {
         .into()
 }
 
+/// A word of explanation, in small grey letters.
+fn small<'a>(words: String) -> iced::widget::Text<'a> {
+    text(words).size(12).color(chrome::MUTED)
+}
+
 fn labelled<'a>(label: &'a str, control: Element<'a, Msg>) -> Element<'a, Msg> {
-    row![text(label).size(14).width(92), control]
+    row![text(label).size(14).width(LABEL), control]
         .spacing(8)
         .align_y(Alignment::Center)
         .into()
+}
+
+/// Something to hold a row or two of [`segment`]s: they read as one
+/// control with one of its parts chosen.
+fn tray<'a>(segments: Element<'a, Msg>) -> Element<'a, Msg> {
+    container(segments)
+        .padding(4)
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(chrome::RAISED.into()),
+            border: Border {
+                radius: 9.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// One of the things a [`tray`] offers. The chosen one is filled.
+fn segment<'a>(title: &'a str, chosen: bool, message: Msg) -> Element<'a, Msg> {
+    button(text(title).size(13).center().width(Length::Fill))
+        .width(Length::FillPortion(1))
+        .padding([5, 4])
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: if chosen {
+                    Some(chrome::ACCENT.into())
+                } else if hovered {
+                    Some(chrome::BORDER.into())
+                } else {
+                    None
+                },
+                text_color: if chosen { chrome::DESK } else { chrome::TEXT },
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }
+        })
+        .on_press(message)
+        .into()
+}
+
+/// A colour a little nearer to white: what is pointed at.
+fn lifted(colour: iced::Color, by: f32) -> iced::Color {
+    iced::Color {
+        r: colour.r + (1.0 - colour.r) * by,
+        g: colour.g + (1.0 - colour.g) * by,
+        b: colour.b + (1.0 - colour.b) * by,
+        a: colour.a,
+    }
+}
+
+/// The button for the thing most likely wanted.
+fn primary(_: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => lifted(chrome::ACCENT, 0.18),
+        button::Status::Disabled => chrome::RAISED,
+        button::Status::Active => chrome::ACCENT,
+    };
+    button::Style {
+        background: Some(background.into()),
+        text_color: if status == button::Status::Disabled {
+            chrome::MUTED
+        } else {
+            chrome::DESK
+        },
+        border: Border {
+            radius: 6.0.into(),
+            ..Border::default()
+        },
+        ..button::Style::default()
+    }
+}
+
+/// A button for the rest. One with nothing to do is greyed.
+fn quiet(_: &Theme, status: button::Status) -> button::Style {
+    let unavailable = status == button::Status::Disabled;
+    button::Style {
+        background: Some(
+            match status {
+                button::Status::Hovered | button::Status::Pressed => chrome::BORDER,
+                _ => chrome::RAISED,
+            }
+            .into(),
+        ),
+        text_color: if unavailable {
+            iced::Color {
+                a: 0.45,
+                ..chrome::MUTED
+            }
+        } else {
+            chrome::TEXT
+        },
+        border: Border {
+            color: if unavailable {
+                iced::Color::TRANSPARENT
+            } else {
+                chrome::BORDER
+            },
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// Somewhere to type.
+fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
+    text_input::Style {
+        background: chrome::FIELD.into(),
+        border: Border {
+            color: match status {
+                text_input::Status::Focused { .. } => chrome::ACCENT,
+                text_input::Status::Hovered => chrome::MUTED,
+                _ => chrome::BORDER,
+            },
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        icon: chrome::MUTED,
+        placeholder: chrome::MUTED,
+        value: chrome::TEXT,
+        selection: iced::Color {
+            a: 0.35,
+            ..chrome::ACCENT
+        },
+    }
+}
+
+/// Something to choose from, shut.
+fn chooser(_: &Theme, status: pick_list::Status) -> pick_list::Style {
+    pick_list::Style {
+        text_color: chrome::TEXT,
+        placeholder_color: chrome::MUTED,
+        handle_color: chrome::MUTED,
+        background: chrome::FIELD.into(),
+        border: Border {
+            color: match status {
+                pick_list::Status::Opened { .. } => chrome::ACCENT,
+                pick_list::Status::Hovered => chrome::MUTED,
+                pick_list::Status::Active => chrome::BORDER,
+            },
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+    }
+}
+
+/// And open.
+fn menu_look(_: &Theme) -> menu::Style {
+    menu::Style {
+        background: chrome::RAISED.into(),
+        border: Border {
+            color: chrome::BORDER,
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        text_color: chrome::TEXT,
+        selected_text_color: chrome::DESK,
+        selected_background: chrome::ACCENT.into(),
+        shadow: iced::Shadow::default(),
+    }
+}
+
+/// A box to tick.
+fn tick(_: &Theme, status: checkbox::Status) -> checkbox::Style {
+    let (ticked, hovered) = match status {
+        checkbox::Status::Active { is_checked } | checkbox::Status::Disabled { is_checked } => {
+            (is_checked, false)
+        }
+        checkbox::Status::Hovered { is_checked } => (is_checked, true),
+    };
+    checkbox::Style {
+        background: if ticked {
+            chrome::ACCENT
+        } else {
+            chrome::FIELD
+        }
+        .into(),
+        icon_color: chrome::DESK,
+        border: Border {
+            color: match (ticked, hovered) {
+                (true, _) => chrome::ACCENT,
+                (false, true) => chrome::MUTED,
+                (false, false) => chrome::BORDER,
+            },
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        text_color: Some(chrome::TEXT),
+    }
+}
+
+/// A slider for a size: filled as far as it has gone.
+fn rail(_: &Theme, status: slider::Status) -> slider::Style {
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (chrome::ACCENT.into(), chrome::BORDER.into()),
+            width: 4.0,
+            border: Border {
+                radius: 2.0.into(),
+                ..Border::default()
+            },
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius: 7.0 },
+            background: match status {
+                slider::Status::Active => chrome::TEXT,
+                _ => iced::Color::WHITE,
+            }
+            .into(),
+            border_width: 2.0,
+            border_color: chrome::PANEL,
+        },
+    }
 }
 
 /// A slider drawn over a strip of the colours it runs through.
@@ -1724,37 +2288,21 @@ fn strip<'a>(
     stack![band, knob].into()
 }
 
-/// A button that is a row of the panel, or one of the scenes: nothing
-/// behind it until it is pointed at or chosen.
-fn flat_button(chosen: bool, status: button::Status) -> button::Style {
-    let background = match (chosen, status) {
-        (true, _) => Some(chrome::RAISED),
-        (false, button::Status::Hovered | button::Status::Pressed) => Some(chrome::BORDER),
-        (false, _) => None,
-    };
-    button::Style {
-        background: background.map(Background::Color),
-        text_color: if chosen { chrome::ACCENT } else { chrome::TEXT },
-        border: Border {
-            color: if chosen {
-                chrome::ACCENT
-            } else {
-                iced::Color::TRANSPARENT
-            },
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        ..button::Style::default()
-    }
-}
-
 fn on_event(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Msg> {
     match event {
         iced::Event::Window(window::Event::Resized(size)) => Some(Msg::Resized(size)),
         iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-            if modifiers.command() && key.as_ref() == keyboard::Key::Character("s") =>
+            if modifiers.command() =>
         {
-            Some(Msg::Save)
+            let keyboard::Key::Character(letter) = key.as_ref() else {
+                return None;
+            };
+            match (letter.to_lowercase().as_str(), modifiers.shift()) {
+                ("s", _) => Some(Msg::Save),
+                ("z", false) => Some(Msg::Undo),
+                ("z", true) | ("y", _) => Some(Msg::Redo),
+                _ => None,
+            }
         }
         _ => None,
     }

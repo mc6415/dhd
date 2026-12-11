@@ -266,6 +266,130 @@ fn a_built_in_theme_is_copied_edited_and_saved() {
 }
 
 #[test]
+fn changes_are_taken_back_and_made_again() {
+    let mut b = Bench::with("", &[], Some("nord"));
+    let accent = b.editor.colour(4);
+    assert!(!b.editor.can_undo() && !b.editor.can_redo());
+    b.send(Msg::Undo);
+    assert_eq!(b.editor.note.text, "Nothing to take back");
+    b.send(Msg::Redo);
+    assert_eq!(b.editor.note.text, "Nothing to make again");
+
+    // A slider dragged is one change, however many steps it took.
+    b.send(Msg::Colour(4));
+    b.send(Msg::Hue(28.0));
+    b.send(Msg::Hue(40.0));
+    b.send(Msg::Saturation(0.3));
+    let dragged = b.editor.colour(4);
+    assert_ne!(dragged, accent);
+    assert_eq!(b.editor.undone.len(), 1);
+    // Something else changed is another.
+    b.send(Msg::Size(Setting::Radius, 2.0));
+    b.send(Msg::Size(Setting::Radius, 3.0));
+    b.send(Msg::Chosen(Setting::Font, "Inter".to_string()));
+    assert_eq!(b.editor.undone.len(), 3);
+    let _ = b.editor.view();
+
+    // Taken back one at a time, the newest first; the sample follows,
+    // and so do the field and the sliders of the colour that is open.
+    b.send(Msg::Undo);
+    assert_eq!(
+        (b.editor.draft.font.as_deref(), b.editor.font.as_str()),
+        (None, "")
+    );
+    assert_eq!(b.editor.draft.radius, Some(3.0));
+    b.send(Msg::Undo);
+    assert_eq!(b.editor.draft.radius, None);
+    assert_eq!(b.editor.colour(4), dragged);
+    b.send(Msg::Undo);
+    assert_eq!(b.editor.colour(4), accent);
+    assert_eq!(b.editor.hex, accent.to_string());
+    assert_eq!(
+        painted(accent),
+        b.editor
+            .sample
+            .style
+            .part(&[("files", &[]), ("title", &["focused"])])
+            .color
+    );
+    assert!(!b.editor.can_undo());
+
+    // And made again, in the order they were made.
+    b.send(Msg::Redo);
+    assert_eq!(b.editor.colour(4), dragged);
+    assert_eq!(b.editor.hex, dragged.to_string());
+    b.send(Msg::Redo);
+    b.send(Msg::Redo);
+    assert_eq!(b.editor.draft.font.as_deref(), Some("Inter"));
+    assert_eq!(b.editor.font, "Inter");
+    assert!(!b.editor.can_redo());
+
+    // A change made after taking some back leaves nothing to make again.
+    b.send(Msg::Undo);
+    b.send(Msg::Blur(false));
+    assert!(!b.editor.can_redo());
+    assert_eq!(b.editor.draft.font, None);
+
+    // The same slider after a pause is a change of its own, and so it is
+    // after the colour was shut and opened again.
+    let steps = b.editor.undone.len();
+    b.send(Msg::Lightness(0.5));
+    b.send(Msg::Lightness(0.6));
+    assert_eq!(b.editor.undone.len(), steps + 1);
+    b.editor.last_edit = b
+        .editor
+        .last_edit
+        .map(|(edit, at)| (edit, at.checked_sub(SAME_EDIT * 2).unwrap_or(at)));
+    b.send(Msg::Lightness(0.7));
+    assert_eq!(b.editor.undone.len(), steps + 2);
+    b.send(Msg::Colour(4));
+    b.send(Msg::Colour(4));
+    b.send(Msg::Lightness(0.8));
+    assert_eq!(b.editor.undone.len(), steps + 3);
+    // What changes nothing is nothing to take back.
+    b.send(Msg::Lightness(0.8));
+    b.send(Msg::Blur(false));
+    assert_eq!(b.editor.undone.len(), steps + 3);
+
+    // A colour is put back as it was when the theme was opened, and once
+    // saved, as it was saved.
+    b.send(Msg::Reset(4));
+    assert_eq!(b.editor.colour(4), accent);
+    assert_eq!(b.editor.hex, accent.to_string());
+    b.send(Msg::Hue(200.0));
+    let saved = b.editor.colour(4);
+    b.send(Msg::Save);
+    b.send(Msg::Colour(4));
+    b.send(Msg::Colour(4));
+    b.send(Msg::Hue(90.0));
+    b.send(Msg::Reset(4));
+    assert_eq!(b.editor.colour(4), saved);
+    // Saving does not take away what can be taken back.
+    assert!(b.editor.can_undo());
+    let _ = b.editor.view();
+
+    // Begun again from another theme, there is nothing to take back.
+    b.send(Msg::From("dracula".to_string()));
+    b.send(Msg::From("dracula".to_string()));
+    assert_eq!(b.editor.from, "dracula");
+    assert!(!b.editor.can_undo() && !b.editor.can_redo());
+}
+
+#[test]
+fn the_panel_has_a_page_for_each_kind_of_thing() {
+    let mut b = Bench::with("", &[], Some("nord"));
+    assert_eq!(b.editor.tab, Tab::Colours);
+    for (tab, _) in Tab::ALL {
+        b.send(Msg::Tab(tab));
+        assert_eq!(b.editor.tab, tab);
+        let _ = b.editor.view();
+    }
+    // Turning the page changes nothing of the theme.
+    assert!(!b.editor.can_undo());
+    assert_eq!(b.editor.draft, b.editor.began);
+}
+
+#[test]
 fn a_font_is_chosen_from_those_installed() {
     let mut b = Bench::with("", &[], Some("nord"));
     assert_eq!(b.editor.fonts.options(), FONTS.map(str::to_string));
@@ -893,8 +1017,14 @@ fn draws_the_theme_editor() {
     shoot(&moved, "theme-editor-commands-bottom-right");
     moved.send(Msg::Place(2, dhd_config::Place::Center));
     shoot(&moved, "theme-editor-commands-center");
-    // The whole of the panel, which a window this short scrolls.
-    shoot_at(&moved, "theme-editor-panel", 1500.0);
+    // The other pages of the panel.
+    shoot(&moved, "theme-editor-page-colours");
+    moved.send(Msg::Tab(Tab::Places));
+    shoot(&moved, "theme-editor-page-places");
+    moved.send(Msg::Tab(Tab::Shape));
+    moved.send(Msg::Chosen(Setting::Font, "Inter".to_string()));
+    moved.send(Msg::Size(Setting::Radius, 3.0));
+    shoot(&moved, "theme-editor-page-shape");
 
     // Each colour for itself: a solid file list between bars that are
     // clear, and the other way about.
@@ -947,6 +1077,7 @@ fn draws_the_fonts_to_choose_from() {
     let mut fonts: Vec<String> = FONTS.iter().map(|font| font.to_string()).collect();
     fonts.extend((1..300).map(|number| format!("Made Up {number}")));
     b.editor.fonts = combo_box::State::new(fonts);
+    b.send(Msg::Tab(Tab::Shape));
     // Tall enough that the font is on show without scrolling to it.
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
@@ -1066,8 +1197,9 @@ fn renders_the_theme_editor_moving_for_the_readme() {
     // command palette down it.
     let mut b = Bench::with("", &[], Some("catppuccin-mocha"));
     let mut film = Film::new("editor-places");
+    b.send(Msg::Tab(Tab::Places));
     b.send(Msg::Show(Scene::KeyHints));
-    shoot_scrolled(&mut b, &film.frame(130), 4000.0);
+    shoot_scrolled(&mut b, &film.frame(130), 0.0);
     for place in [
         Place::Bottom,
         Place::BottomLeft,
@@ -1076,14 +1208,14 @@ fn renders_the_theme_editor_moving_for_the_readme() {
         Place::TopRight,
     ] {
         b.send(Msg::Place(0, place));
-        shoot_scrolled(&mut b, &film.frame(85), 4000.0);
+        shoot_scrolled(&mut b, &film.frame(85), 0.0);
     }
     for place in [Place::Top, Place::Center, Place::Bottom] {
         b.send(Msg::Place(2, place));
         shoot_scrolled(
             &mut b,
             &film.frame(if place == Place::Bottom { 240 } else { 110 }),
-            4000.0,
+            0.0,
         );
     }
     film.finish();

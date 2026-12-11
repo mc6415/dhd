@@ -103,12 +103,22 @@ sample DHD window wearing the theme as you change it. The sample is the real win
 over a made-up home folder: what you see is what DHD will look like. It is only for looking
 at, and clicks and keys do nothing in it.
 
+The top of the panel stays put: the theme's **Name**, what it began from, the buttons to
+save it, and **Undo** and **Redo**. Beside "Theme" it says whether what you see is saved.
+Under that are three pages, **Colours**, **Text and shape** and **Placement**; click one to
+turn to it.
+
 **Begin from** any theme, built in or yours. It starts from the one DHD wears. A built-in
-theme is copied, under a name such as `my-nord`; change the name in **Save as**.
+theme is copied, under a name such as `my-nord`; change the name in **Name**.
+
+**Undo** (`ctrl+z`) takes the last change back, and **Redo** (`ctrl+shift+z`, or `ctrl+y`)
+makes it again, as far back as the theme was begun from. A slider dragged is one change
+however far it went. Saving does not take away what can be taken back.
 
 **Colours.** The eleven colours a theme has. Click one to open it: type a colour as hex, or
-move the sliders for hue, saturation and lightness. Only background, text and accent have to
-be given. The other eight can be left for DHD to work out from those: "Work it out" does
+move the sliders for hue, saturation and lightness, each with what it stands at beside it.
+**Reset** puts the colour back as it was when the theme was opened or last saved. Only
+background, text and accent have to be given. The other eight can be left for DHD to work out from those: "Work it out" does
 that, and the row then says "worked out" and shows what it came to. Under the list the
 editor says when two colours that sit on one another are too alike to read, text on the
 background for one.
@@ -139,7 +149,7 @@ wears it at once. The list is what `fc-list` (fontconfig) gives; where that is n
 the font is typed instead. A theme that names a font this machine does not have keeps the
 name, and the editor says under it that the desktop's font is drawn in its place.
 
-**Where things come up.** The key hints, the list of running operations ("Progress") and
+**Placement.** The key hints, the list of running operations ("Progress") and
 the command palette with the finders ("Commands") each have a little window of nine places.
 Click one and that thing comes up there, and the sample shows it. Ticked, the theme says
 where; unticked, it is where your config has it. See [Where things come
